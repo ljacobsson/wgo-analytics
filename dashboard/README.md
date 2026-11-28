@@ -30,6 +30,14 @@ On boot the app fetches `/config.json` (type `RuntimeConfig` in `src/api/contrac
 
 `public/config.json` holds placeholders for local dev. Set `VITE_CONFIG_URL` (for example in `.env.local`) to load a different file or URL.
 
+An optional `notice` shows a banner at the top of every page, for whoever runs the install to tell its users something
+(`scripts/deploy.sh` never writes one). It is re-read every 30 minutes; users can dismiss it for a day, and a notice with
+a new `id` shows again:
+
+```json
+"notice": { "id": "maintenance-1", "level": "warning", "text": "…", "link": { "label": "Details", "href": "https://…" }, "audience": "admins" }
+```
+
 ## Mock mode
 
 `VITE_MOCK=1 npm run dev` (or `npm run dev:mock`) installs an in-browser mock (`src/mock/`) that patches `fetch` (Cognito and `/api/*`) and `WebSocket`:

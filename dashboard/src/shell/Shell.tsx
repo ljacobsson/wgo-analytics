@@ -12,6 +12,7 @@ import { PullRequestCount } from '../pages/PullRequests';
 import { TimePicker } from './TimePicker';
 import { CommandPalette } from './CommandPalette';
 import { UpdateNotice } from './UpdateNotice';
+import { InstallNotice } from './InstallNotice';
 import { projectsHref } from '../pages/Projects';
 import { ProjectAvatar } from '../ui/ProjectAvatar';
 import { ShowOnKioskButton } from '../kiosk/ShowOnKiosk';
@@ -206,7 +207,7 @@ export function Shell({ page, children }: { page: string; children: ReactNode })
               {!mobile && <a href={DOCS_URL} target="_blank" rel="noopener noreferrer" title="Docs" aria-label="Docs" className="grid h-8 w-8 place-items-center rounded-lg border border-line bg-[var(--hl)] text-muted hover:text-fg"><BookOpen size={15} /></a>}
             </div>
           </header>
-          <main className="min-h-0 flex-1 overflow-y-auto"><div key={page} className="page-in mx-auto w-full max-w-[1680px] p-3 sm:p-4 md:p-6"><RetentionNote page={page} range={range} /><CollectionPausedBanner pid={project.id} paused={!!collection.data?.paused} />{children}</div></main>
+          <main className="min-h-0 flex-1 overflow-y-auto"><div key={page} className="page-in mx-auto w-full max-w-[1680px] p-3 sm:p-4 md:p-6"><InstallNotice admin={!!me.data?.admin} /><RetentionNote page={page} range={range} /><CollectionPausedBanner pid={project.id} paused={!!collection.data?.paused} />{children}</div></main>
         </div>
       </div>
       <CommandPalette open={cmdOpen} onClose={() => setCmdOpen(false)} toggleTheme={toggleTheme} />

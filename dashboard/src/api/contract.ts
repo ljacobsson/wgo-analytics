@@ -32,6 +32,23 @@ export interface RuntimeConfig {
   updateCheck?: boolean;
   /** Where AI assistants connect over MCP (the McpUrl stack output, e.g. https://wgo.example.com/mcp). Whether MCP is on is Me.features.mcp. */
   mcpUrl?: string;
+  /**
+   * An install-wide message shown at the top of the dashboard (shell/InstallNotice.tsx), for whoever runs this install
+   * to tell its users something, e.g. a hosting provider about maintenance or the install's subscription. Absent = none.
+   * scripts/deploy.sh never writes it.
+   */
+  notice?: InstallNotice;
+}
+
+export interface InstallNotice {
+  /** Changes whenever the message does: a dismissal hides only the notice with this id. */
+  id: string;
+  level: 'info' | 'warning';
+  text: string;
+  /** An https link shown after the text. */
+  link?: { label: string; href: string };
+  /** Who sees it. Absent = everyone signed in. */
+  audience?: 'admins' | 'everyone';
 }
 
 // ---------- accounts & projects ----------
