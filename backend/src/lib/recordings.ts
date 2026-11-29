@@ -2,6 +2,7 @@ import type {
   RecordingChunk, RecordingFilters, RecordingResponse, RecordingSettings, RecordingSettingsResponse, RecordingsResponse, RecordingSummary, RecordingTrigger,
   RecordingTriggerType,
 } from '../contract';
+import { DEV_REASON, DEV_URL, REASON_SQL } from './bots';
 import { query } from './db';
 import { eventTime, clockSkew, type WireBatch } from './events';
 import { HttpError } from './http';
@@ -300,11 +301,13 @@ export async function summarize(pid: string, recs: RecordingRow[]): Promise<Reco
   const params: unknown[] = [pid, w.from, w.to];
   const ids = inList(params, recs.map((r) => r.session_id));
   const [replays, events] = await Promise.all([
-    rawQuery<{ session_id: string; first: Date; last: Date }>(pid, w,
-      `SELECT session_id, min(ts) AS first, max(ts + to_milliseconds(dur::BIGINT)) AS last
+    // dev: every page it recorded is on a development host (catches recordings whose events are missing)
+    rawQuery<{ session_id: string; first: Date; last: Date; dev: boolean | null }>(pid, w,
+      `SELECT session_id, min(ts) AS first, max(ts + to_milliseconds(dur::BIGINT)) AS last,
+              bool_and(${DEV_URL}) FILTER (WHERE url IS NOT NULL) AS dev
          FROM replays WHERE project_id = $1 AND ts >= $2 AND ts < $3 AND session_id IN ${ids} GROUP BY session_id`, params),
     rawQuery<{ session_id: string; pages: number; clicks: number; rage: number; errors: number; other: number; user_id: string | null; entry: string | null;
-      paths: string[] | null; browser: string | null; os: string | null; device: string | null; country: string | null; city: string | null }>(pid, w,
+      paths: string[] | null; browser: string | null; os: string | null; device: string | null; country: string | null; city: string | null; bot: string | null }>(pid, w,
       `SELECT session_id,
               count(*) FILTER (WHERE type = 'pageview') AS pages,
               count(*) FILTER (WHERE type = 'click') AS clicks,
@@ -315,7 +318,9 @@ export async function summarize(pid: string, recs: RecordingRow[]): Promise<Reco
               max(user_id) AS user_id,
               arg_min(path, ts) FILTER (WHERE type = 'pageview') AS entry,
               any_value(browser) AS browser, any_value(os) AS os, any_value(device) AS device,
-              any_value(country) AS country, any_value(city) AS city
+              any_value(country) AS country, any_value(city) AS city,
+              -- flagged only when all of it is: one stray flagged batch doesn't hide a person's recording
+              CASE WHEN bool_and(${REASON_SQL} IS NOT NULL) THEN max(${REASON_SQL}) END AS bot
          FROM events WHERE project_id = $1 AND ts >= $2 AND ts < $3 AND session_id IN ${ids} GROUP BY session_id`, params),
   ]);
   const rep = new Map(replays.map((r) => [r.session_id, r]));
@@ -346,6 +351,7 @@ export async function summarize(pid: string, recs: RecordingRow[]): Promise<Reco
       device: e?.device ?? null,
       country: e?.country ?? null,
       city: e?.city ?? null,
+      bot: e?.bot ?? (x?.dev ? DEV_REASON : null),
     };
   });
   await backfillActive(pid, recs, out);
@@ -388,6 +394,8 @@ export function parseFilters(q: Record<string, string | undefined>): RecordingFi
     identified: flag(q.identified),
     inactive: flag(q.inactive),
     q: q.q?.trim().toLowerCase() || undefined,
+    bots: flag(q.bots),
+    dev: flag(q.dev),
   };
 }
 
@@ -412,11 +420,13 @@ export const showsInactive = (f: RecordingFilters) => !!(f.inactive || f.errors)
 
 /**
  * Whether a recording is listed under the given filters (always: it has data and lasts at least 3 seconds; unless
- * showsInactive, the visitor did something in it).
+ * showsInactive, the visitor did something in it; unless bots/dev, it is a person's, not a bot's or your own
+ * development traffic).
  */
 export function matchesFilters(r: RecordingSummary, f: RecordingFilters): boolean {
   if (!r.endedAt || r.durationMs < MIN_RECORDING_MS) return false;
   if (!r.active && !showsInactive(f)) return false;
+  if (r.bot && !(r.bot === DEV_REASON ? f.dev : f.bots)) return false;
   if (f.minDuration !== undefined && r.durationMs < f.minDuration * 1000) return false;
   if (f.maxDuration !== undefined && r.durationMs > f.maxDuration * 1000) return false;
   if (f.errors && !r.errors) return false;

@@ -9,7 +9,7 @@ import { navigate, pageHref, useRoute, useSetParams } from '../lib/router';
 import { resolveRange, type TimeRange } from '../lib/time';
 import { useTheme } from '../shell/Shell';
 import { Button, Card, Delta, Segmented, Skeleton } from '../ui/kit';
-import { Logo } from '../ui/Logo';
+import { LogoLockup } from '../ui/Logo';
 import { ProjectAvatar } from '../ui/ProjectAvatar';
 
 const RANGES = ['24h', '7d', '30d'] as const;
@@ -110,7 +110,7 @@ export function ProjectsPage({ projects, email }: { projects: Project[]; email: 
     <div className="bg-atmos h-full overflow-y-auto">
       <header className="sticky top-0 z-30 border-b border-line bg-[color-mix(in_srgb,var(--bg)_70%,transparent)] backdrop-blur-xl">
         <div className="mx-auto flex h-14 w-full max-w-[1280px] items-center justify-between gap-3 px-4 md:px-6">
-          <Logo />
+          <LogoLockup size={30} />
           <div className="flex items-center gap-2">
             <button onClick={toggleTheme} title="Toggle theme" className="grid h-8 w-8 place-items-center rounded-lg border border-line bg-[var(--hl)] text-muted hover:text-fg cursor-pointer">{theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}</button>
             <span className="hidden max-w-[220px] truncate text-[12px] text-muted sm:block" title={email}>{email}</span>

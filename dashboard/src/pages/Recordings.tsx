@@ -9,6 +9,7 @@ import { useTime } from '../lib/time';
 import { Button, Card, Dialog, EmptyState, ErrorState, Field, Mono, Skeleton, Switch, useDebounced, useToast } from '../ui/kit';
 import { fmtClock } from '../replay/Player';
 import { RowsSkeleton, TableHead } from './common';
+import { TrafficMenu } from '../ui/FilterBar';
 
 const TRIGGERS: Record<RecordingTriggerType, { label: string; placeholder: string; hint: string }> = {
   page: { label: 'Visits a page', placeholder: '/checkout*', hint: 'Path; * matches anything' },
@@ -159,6 +160,9 @@ function filtersFrom(params: Route['params']): RecordingFilters {
     identified: get(P.users) === '1' || undefined,
     inactive: get(P.inactive) === '1' || undefined,
     q: get(P.q),
+    // the traffic switches every page shares (TrafficMenu)
+    bots: get('bots') === '1' || undefined,
+    dev: get('dev') === '1' || undefined,
   };
 }
 
@@ -200,6 +204,7 @@ function FilterBar({ params }: { params: Route['params'] }) {
         {toggle(P.rage, 'With rage clicks')}
         {toggle(P.users, 'Logged-in users')}
         <span title="Recordings in which the visitor never clicked, tapped, scrolled, typed or hovered anything: mostly tabs left open">{toggle(P.inactive, 'Include inactive')}</span>
+        <TrafficMenu heading="Include in the list" />
       </div>
       {active && (
         <button onClick={() => set(Object.fromEntries(Object.values(P).map((k) => [k, null])))} className="ml-auto inline-flex items-center gap-1 text-[12px] text-muted hover:text-fg cursor-pointer">

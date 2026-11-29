@@ -1149,6 +1149,8 @@ export interface RecordingSummary {
   device: string | null;
   country: string | null;
   city: string | null;
+  /** flagged traffic: 'development' (localhost, development hosts) or the bot reason, when all its events are; null = a person */
+  bot: string | null;
 }
 
 /**
@@ -1160,6 +1162,8 @@ export interface RecordingSummary {
  * - inactive=1: also list recordings in which the visitor did nothing (see RecordingSummary.active), which are
  *   hidden otherwise (mostly tabs left open); errors=1 lists them too
  * - q: text in the user, visitor id, pages, location, browser, OS or reason
+ * - bots=1, dev=1: also list bot / development recordings (RecordingSummary.bot), as the analytics endpoints' traffic
+ *   switches; hidden otherwise
  */
 export interface RecordingFilters {
   minDuration?: number;
@@ -1172,6 +1176,8 @@ export interface RecordingFilters {
   identified?: boolean;
   inactive?: boolean;
   q?: string;
+  bots?: boolean;
+  dev?: boolean;
 }
 
 export interface RecordingsResponse {

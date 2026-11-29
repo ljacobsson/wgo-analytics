@@ -1,7 +1,7 @@
 import { useEffect, type MouseEvent, type ReactNode } from 'react';
 import { BookOpen, Github } from 'lucide-react';
 import { useAuth } from '../auth/cognito';
-import { Logo } from '../ui/Logo';
+import { Logo, LogoLockup } from '../ui/Logo';
 import { Button } from '../ui/kit';
 import { CodeBlock } from '../ui/CodeBlock';
 import { navigate, useRoute } from '../lib/router';
@@ -54,7 +54,7 @@ export function SiteHeader() {
     <header className="sticky top-0 z-30 border-b border-line bg-[color-mix(in_srgb,var(--bg)_78%,transparent)] backdrop-blur-xl">
       <div className="mx-auto flex h-16 max-w-[1200px] items-center justify-between gap-4 px-6">
         <div className="flex items-center gap-6">
-          <a href="#/docs" aria-label="WGO docs"><Logo size={28} /></a>
+          <a href="#/docs" aria-label="WGO Analytics docs" className="shrink-0"><LogoLockup /></a>
           <nav className="flex items-center gap-0.5 text-[13.5px]">
             {NAV.map((n) => (
               <a key={n.label} href={n.href} className={cn('rounded-lg px-3 py-1.5 transition-colors hover:bg-[var(--hl)] hover:text-fg', sub === n.page ? 'text-fg' : 'text-muted')}>{n.label}</a>

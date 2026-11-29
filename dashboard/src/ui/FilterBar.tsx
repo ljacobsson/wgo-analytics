@@ -157,8 +157,9 @@ function useRecordFilterUse(pid: string, scope: FilterScope, filters: Filter[]) 
 /**
  * Bot traffic (scrapers, crawlers, automation) and development traffic (localhost, private addresses, the project's
  * development hosts) are left out of the numbers unless included here. Both live in the URL (bots=1, dev=1).
+ * The Recordings page uses it for its list (`heading`).
  */
-function TrafficMenu() {
+export function TrafficMenu({ heading = 'Include in the numbers' }: { heading?: string }) {
   const route = useRoute();
   const set = useSetParams();
   const { project } = useProject();
@@ -180,7 +181,7 @@ function TrafficMenu() {
         <Bot size={12} />{label}<ChevronDown size={12} className="-mr-0.5 opacity-70" />
       </button>
       <Popover anchor={anchor} open={open} onClose={() => setOpen(false)} width={320}>
-        <p className="px-2 pb-1 pt-0.5 text-[12px] text-muted">Include in the numbers</p>
+        <p className="px-2 pb-1 pt-0.5 text-[12px] text-muted">{heading}</p>
         {row(bots, 'bots', 'Bots', 'Scrapers, crawlers and automated browsers.')}
         {row(dev, 'dev', 'Development traffic', <>Localhost, private addresses and <a className="text-accent hover:underline" href={`#/p/${project.id}/settings`} onClick={() => setOpen(false)}>your development hosts</a>.</>)}
       </Popover>

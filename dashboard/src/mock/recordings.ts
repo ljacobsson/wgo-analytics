@@ -130,7 +130,7 @@ function summary(block: number, sk: number, evs: AnalyticsEvent[]): RecordingSum
     active: evs.some((x) => x.type === 'click') || evs.filter((x) => x.type === 'pageview').length > 1,
     rageClicks: evs.filter((x) => x.type === 'click' && x.props?.rage).length * 3,
     paths: [...new Set(evs.map((x) => x.path).filter((p): p is string => !!p))].slice(0, 20),
-    browser: e.browser, os: e.os, device: e.device, country: e.country, city: e.city,
+    browser: e.browser, os: e.os, device: e.device, country: e.country, city: e.city, bot: e.bot ?? null,
   };
 }
 
@@ -138,6 +138,7 @@ function summary(block: number, sk: number, evs: AnalyticsEvent[]): RecordingSum
 function matches(r: RecordingSummary, f: RecordingFilters): boolean {
   if (!r.endedAt || r.durationMs < 3000) return false;
   if (!r.active && !f.inactive && !f.errors) return false;
+  if (r.bot && !(r.bot === 'development' ? f.dev : f.bots)) return false;
   if (f.minDuration && r.durationMs < f.minDuration * 1000) return false;
   if (f.errors && !r.errors) return false;
   if (f.rage && !r.rageClicks) return false;

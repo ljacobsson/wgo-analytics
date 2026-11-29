@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { ArrowRight, Check, Radio, Rocket } from 'lucide-react';
 import { useCreateProject } from '../api/hooks';
 import type { Project } from '../api/contract';
-import { LogoMark } from '../ui/Logo';
+import { LogoLockup } from '../ui/Logo';
 import { Button, Card } from '../ui/kit';
 import { Install } from './Install';
 import { LiveProvider } from '../live/LiveProvider';
@@ -36,7 +36,7 @@ export function Onboarding({ first, onBack, project, setProject, onDone }: { fir
   return (
     <div className="bg-atmos min-h-full overflow-y-auto">
       <div className="mx-auto max-w-[720px] px-6 py-14">
-        <div className="mb-10 flex items-center justify-between"><div className="flex items-center gap-2.5"><LogoMark size={30} /><span className="text-[17px] font-semibold">WGO</span></div>
+        <div className="mb-10 flex items-center justify-between"><LogoLockup />
           {!first && !project && <Button variant="ghost" onClick={onBack}>Cancel</Button>}</div>
         {!project ? (
           <div className="anim-pop">

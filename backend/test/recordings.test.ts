@@ -73,7 +73,7 @@ describe('recording filters', () => {
   const rec = (over: Partial<RecordingSummary> = {}): RecordingSummary => ({
     sessionId: 's', startedAt: '2026-11-18T10:00:00Z', endedAt: '2026-11-18T10:01:00Z', durationMs: 60_000, reason: 'sample',
     anonId: 'anon-1', userId: null, entryPath: '/', pages: 2, clicks: 4, rageClicks: 0, errors: 0, events: 4, active: true, paths: ['/', '/checkout/pay'],
-    browser: 'Chrome', os: 'macOS', device: 'desktop', country: 'SE', city: 'Stockholm', ...over,
+    browser: 'Chrome', os: 'macOS', device: 'desktop', country: 'SE', city: 'Stockholm', bot: null, ...over,
   });
   const ok = (q: Record<string, string>, over: Partial<RecordingSummary> = {}) => matchesFilters(rec(over), parseFilters(q));
 
@@ -88,6 +88,15 @@ describe('recording filters', () => {
     expect(ok({}, idle)).toBe(false);
     expect(ok({ inactive: '1' }, idle)).toBe(true);
     expect(ok({ errors: '1' }, { ...idle, errors: 1 })).toBe(true);
+  });
+
+  it('hides development and bot recordings unless their traffic switch is on', () => {
+    expect(ok({}, { bot: 'development' })).toBe(false);
+    expect(ok({ dev: '1' }, { bot: 'development' })).toBe(true);
+    expect(ok({ bots: '1' }, { bot: 'development' })).toBe(false);
+    expect(ok({}, { bot: 'crawler' })).toBe(false);
+    expect(ok({ bots: '1' }, { bot: 'crawler' })).toBe(true);
+    expect(ok({ dev: '1' }, { bot: 'crawler' })).toBe(false);
   });
 
   it('tells which sessions of a batch interacted', () => {

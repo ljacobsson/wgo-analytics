@@ -11,6 +11,22 @@ export function LogoMark({ size = 26 }: { size?: number }) {
     </svg>
   );
 }
+/** Mark, name and what WGO stands for. Same lockup as the homepage header and its logo PNGs. */
+export function LogoLockup({ size = 34 }: { size?: number }) {
+  return (
+    <div className="flex items-center gap-2.5">
+      <LogoMark size={size} />
+      <div className="flex flex-col gap-[3px] leading-none">
+        <span className="text-[15.5px] font-semibold tracking-tight text-fg">WGO Analytics</span>
+        <span className="text-[11.5px] font-medium text-muted">
+          <b className="font-semibold text-accent">W</b>hat’s{' '}
+          <b className="font-semibold text-[color-mix(in_srgb,var(--accent)_50%,var(--accent2))]">G</b>oing{' '}
+          <b className="font-semibold text-accent2">O</b>n
+        </span>
+      </div>
+    </div>
+  );
+}
 export function Logo({ size = 26 }: { size?: number }) {
   return <div className="flex items-center gap-2.5"><LogoMark size={size} /><span className="text-[15px] font-semibold tracking-tight">WGO</span></div>;
 }

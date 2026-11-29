@@ -35,10 +35,10 @@ d('frustration and heatmap (PostgreSQL)', async () => {
   let n = 0;
   type E = { t: string; at: number; path?: string; d?: object };
   const rows: unknown[] = [];
-  const session = (s: string, ua: string, evs: E[]) => {
+  const session = (s: string, ua: string, evs: E[], origin = 'https://shop.test') => {
     rows.push(...normalizeBatch(pid, {
       k: 'k', a: `anon-${s}`, sentAt: now, ctx: { ua },
-      e: evs.map((e) => ({ id: randomUUID(), t: e.t, ts: t0 + n * 60_000 + e.at, s, url: `https://shop.test${e.path ?? '/home'}`, path: e.path ?? '/home', ...(e.d ? { d: e.d } : {}) })),
+      e: evs.map((e) => ({ id: randomUUID(), t: e.t, ts: t0 + n * 60_000 + e.at, s, url: `${origin}${e.path ?? '/home'}`, path: e.path ?? '/home', ...(e.d ? { d: e.d } : {}) })),
     } as never, now));
     n++;
   };
@@ -46,7 +46,7 @@ d('frustration and heatmap (PostgreSQL)', async () => {
   const err = (at: number): E => ({ t: 'error', at, d: { msg: 'boom', kind: 'error' } });
   const httpErr = (at: number): E => ({ t: 'http_error', at, d: { method: 'GET', url: 'https://api.test/x', status: 500, dur: 10, kind: 'fetch' } });
   const pv = (at: number): E => ({ t: 'pageview', at });
-  const recorded = ['r-rage', 'r-err', 'r-desk-old', 'r-desk-new', 'r-mobile'];
+  const recorded = ['r-rage', 'r-err', 'r-desk-old', 'r-desk-new', 'r-mobile', 'r-local'];
 
   beforeAll(async () => {
     const admin = new Client({ connectionString: BASE });
@@ -82,6 +82,8 @@ d('frustration and heatmap (PostgreSQL)', async () => {
     session('s-scroll-wide', chrome, [pv(0), scroll(5000, { pv: 'pw', y: 5000, vw: 1900 })]); // other width
     session('s-scroll-mobile', iphone, [pv(0), scroll(5000, { pv: 'pm', y: 3000, vw: 390, vh: 700 })]);
     session('s-scroll-bot', googlebot, [pv(0), scroll(5000, { pv: 'pbot', y: 9000 })]);
+    // the newest recorded visit to /home, but on a development server: never the snapshot by default
+    session('r-local', chrome, [pv(0)], 'http://localhost:3000');
     await writeRows('events', rows as never);
 
     // r-desk-new's pageview is newer than r-desk-old's (sessions start a minute apart); s-desk-wide has no recording
@@ -141,8 +143,10 @@ d('frustration and heatmap (PostgreSQL)', async () => {
 
   it('picks the newest recorded session that viewed the page as the snapshot', async () => {
     const h = await heatmap(pid, { ...range, path: '/home', device: 'desktop' });
-    expect(h.snapshot).toEqual({ sessionId: 'r-desk-new', at: expect.any(Number) });
+    expect(h.snapshot).toEqual({ sessionId: 'r-desk-new', at: expect.any(Number) }); // not the newer one on localhost
     expect(h.snapshot!.at).toBeGreaterThan(t0);
+    expect((await scrollmap(pid, { ...range, path: '/home' })).snapshot).toMatchObject({ sessionId: 'r-desk-new' });
+    expect((await heatmap(pid, { ...range, path: '/home', dev: '1' })).snapshot).toMatchObject({ sessionId: 'r-local' }); // asked for
     const none = await heatmap(pid, { ...range, path: '/other', device: 'desktop' });
     expect(none.snapshot).toBeNull(); // viewed only by an unrecorded session
     expect(none.points).toEqual([{ x: 0, y: 0, n: 1 }]);

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { ChevronsUpDown, Check, Plus, LayoutGrid, Search, RefreshCw, Sun, Moon, BookOpen, LogOut, PanelLeft, History, Menu, X } from 'lucide-react';
-import { Logo, LogoMark } from '../ui/Logo';
+import { LogoLockup, LogoMark } from '../ui/Logo';
 import { NAV_GROUPS, PAGES, useProject } from '../lib/project';
 import { navigate, pageHref, useRoute } from '../lib/router';
 import { resolveRange, TimeCtx, type TimeRange } from '../lib/time';
@@ -154,7 +154,7 @@ export function Shell({ page, children }: { page: string; children: ReactNode })
           mobile ? cn('fixed inset-y-0 left-0 z-50 w-[260px] max-w-[85vw] bg-[var(--raised)] p-3 shadow-2xl transition-transform duration-200', navOpen ? 'translate-x-0' : '-translate-x-full')
             : cn('relative bg-[color-mix(in_srgb,var(--bg)_88%,transparent)] transition-[width] duration-200', collapsed ? 'w-[60px] p-2' : 'w-[232px] p-3'))}>
           <div className={cn('mb-4 flex items-center px-1 pt-1', collapsed ? 'justify-center' : 'justify-between')}>
-            <a href={'#' + projectsHref(route.params)} title="All projects">{collapsed ? <LogoMark /> : <Logo />}</a>
+            <a href={'#' + projectsHref(route.params)} title="All projects">{collapsed ? <LogoMark /> : <LogoLockup size={32} />}</a>
             {mobile ? <button onClick={() => setNavOpen(false)} className="rounded-md p-1 text-faint hover:text-fg cursor-pointer" title="Close menu"><X size={17} /></button>
               : !collapsed && <button onClick={() => setForceOpen(false)} className="rounded-md p-1 text-faint hover:text-fg cursor-pointer" title="Collapse"><PanelLeft size={15} /></button>}
           </div>

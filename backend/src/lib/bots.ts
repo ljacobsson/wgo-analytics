@@ -22,7 +22,8 @@ export const DEV_REASON = 'development';
  * were flagged at ingest are left out as well. test/devTraffic.test.ts keeps it in step with isDevUrl.
  */
 export const DEV_URL_PATTERN = String.raw`^(file:|https?://([^/?#@]*@)?(localhost|[^/?#:.\[]*|[^/?#:\[]*\.(localhost|local|internal|lan|home|corp)|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|169\.254\.\d+\.\d+|0\.\d+\.\d+\.\d+|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+|\[[^\]]*\])\.?(:\d*)?([/?#]|$))`;
-const DEV_URL = `coalesce(regexp_matches(url, '${DEV_URL_PATTERN}', 'i'), false)`;
+/** The row's `url` is on a built-in development host (any table with a `url` column). */
+export const DEV_URL = `coalesce(regexp_matches(url, '${DEV_URL_PATTERN}', 'i'), false)`;
 /** Development traffic: flagged at ingest, or on a built-in development host (events stored before flagging). */
 export const DEV_SQL = `(coalesce(bot, '') = '${DEV_REASON}' OR ${DEV_URL})`;
 /** Human traffic: neither a bot nor development traffic. */

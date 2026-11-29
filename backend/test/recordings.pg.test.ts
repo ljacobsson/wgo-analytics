@@ -147,6 +147,24 @@ d('session recordings (PostgreSQL)', async () => {
     expect(await ids()).toEqual(['s1', 's5']);
   });
 
+  it('hides recordings of development traffic unless dev=1, also when their events are missing', async () => {
+    const local = 'http://localhost:5173/';
+    const localChunk = (s: string, ago: number, q = 0) => ({ ...chunk(s, ago, [[1, 0, 5, 5], [6, 10, 1]], q), url: local });
+    for (const s of ['s7', 's8']) {
+      await query(`INSERT INTO recordings (project_id, session_id, started_at, reason, active) VALUES ($1, $2, $3, 'sample', true)`, [pid, s, new Date(now - 50_000)]);
+    }
+    // s7: events and chunks on localhost; s8: only chunks
+    await post({ k: key, a: 'anon-s7', sentAt: now, e: [localChunk('s7', 40_000), localChunk('s7', 10_000, 1), ev('s7', 'pageview', 40_000, { url: local, path: '/' })] });
+    await post({ k: key, a: 'anon-s8', sentAt: now, e: [localChunk('s8', 40_000), localChunk('s8', 10_000, 1)] });
+    const range = { from: new Date(now - 3600_000).toISOString(), to: new Date(now + 60_000).toISOString() };
+    const list = async (f: Record<string, string> = {}) => (await R.listRecordings(pid, { ...range, ...f })).recordings;
+    expect((await list()).map((r) => r.sessionId).sort()).toEqual(['s1', 's5']);
+    const dev = await list({ dev: '1' });
+    expect(dev.filter((r) => r.bot).map((r) => [r.sessionId, r.bot]).sort()).toEqual([['s7', 'development'], ['s8', 'development']]);
+    expect(dev.find((r) => r.sessionId === 's1')!.bot).toBeNull();
+    expect((await R.getRecording(pid, 's7', {})).chunks).toHaveLength(2); // a direct link still plays
+  });
+
   it('stops storing as soon as recording is turned off', async () => {
     await settings({ enabled: false });
     expect(await R.publicConfig(key)).toEqual({ on: false });

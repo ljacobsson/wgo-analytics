@@ -2,7 +2,7 @@ import type { FrustrationRow, FrustrationSample, HeatmapResponse, ScrollmapRespo
 import { parseRange } from './analytics';
 import { aliasMap } from './clickAliases';
 import { query } from './db';
-import { filtersFrom } from './filters';
+import { filtersFrom, flaggedSql } from './filters';
 import { HttpError } from './http';
 import { inList, rawQuery } from './store/duck';
 
@@ -206,7 +206,11 @@ export function reachOf(hist: Array<{ i: number; n: number }>): { views: number;
   return { views: reach[0] ?? 0, reach };
 }
 
-/** The newest recorded session of this device type that viewed `path` in the range. */
+/**
+ * The newest recorded session of this device type that viewed `path` in the range, leaving out the flagged traffic
+ * the data leaves out: a recording made on localhost would draw the page with stylesheets from the viewer's own
+ * machine (missing, or behind the browser's local network permission prompt).
+ */
 async function snapshotFor(pid: string, r: { from: Date; to: Date }, path: string, devices: string[], p: Params): Promise<{ sessionId: string; at: number } | null> {
   const recorded = await recordedSessions(pid, r.from, r.to);
   if (!recorded.length) return null;
@@ -215,10 +219,9 @@ async function snapshotFor(pid: string, r: { from: Date; to: Date }, path: strin
   const ids = inList(params, recorded);
   const [row] = await rawQuery<{ session_id: string; ts: Date }>(pid, r,
     `SELECT session_id, ts FROM events
-      WHERE project_id = $1 AND type = 'pageview' AND ts >= $2 AND ts < $3 AND path = $4 AND device IN ${dev} AND session_id IN ${ids}
+      WHERE project_id = $1 AND type = 'pageview' AND ts >= $2 AND ts < $3 AND path = $4 AND device IN ${dev} AND session_id IN ${ids}${flaggedSql(p)}
       ORDER BY ts DESC LIMIT 1`,
     params,
   );
-  void p;
   return row ? { sessionId: row.session_id, at: iso(row.ts) } : null;
 }
