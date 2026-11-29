@@ -20,6 +20,7 @@ import { signOut } from '../auth/cognito';
 import { Kbd, Switch } from '../ui/kit';
 import { cn } from '../lib/format';
 import { useLive } from '../live/store';
+import { recordVisit, useFrequentPages } from '../lib/frequentPages';
 
 const DOCS_URL = 'https://wgo-analytics.com/docs/';
 
@@ -133,6 +134,11 @@ export function Shell({ page, children }: { page: string; children: ReactNode })
     group: g,
     items: [...PAGES.filter((p) => p.group === g).map((p) => [p.id, p.label] as [string, string]), ...(g === 'Connect' ? connectExtras : [])],
   }));
+  // The most visited menu items, repeated at the top of the menu (they stay in their own section too).
+  useEffect(() => { recordVisit(page); }, [page]);
+  const menuItems = sections.flatMap((s) => s.items);
+  const frequentIds = useFrequentPages(menuItems.map(([id]) => id));
+  const frequent = menuItems.filter(([id]) => frequentIds.includes(id));
 
   const navItem = (id: string, label: string) => (
     <a key={id} href={'#' + pageHref(project.id, id, route.params)} title={collapsed ? label : undefined}
@@ -160,9 +166,15 @@ export function Shell({ page, children }: { page: string; children: ReactNode })
           </div>
           <ProjectSwitcher collapsed={collapsed} />
           <nav className={cn('mt-4 flex-1 overflow-y-auto', collapsed ? 'space-y-2' : 'space-y-4')}>
+            {frequent.length > 0 && (
+              <div>
+                {!collapsed && <div className="mb-1 px-2.5 text-[12px] font-medium text-faint">Most visited</div>}
+                <div className="space-y-0.5">{frequent.map(([id, label]) => navItem(id, label))}</div>
+              </div>
+            )}
             {sections.map(({ group, items }, i) => (
               <div key={group}>
-                {i > 0 && (collapsed
+                {(i > 0 || frequent.length > 0) && (collapsed
                   ? <div className="mx-auto mb-2 h-px w-6 bg-[var(--line-strong)]" />
                   : <div className="mb-1 px-2.5 text-[12px] font-medium text-faint">{group}</div>)}
                 <div className="space-y-0.5">{items.map(([id, label]) => navItem(id, label))}</div>
