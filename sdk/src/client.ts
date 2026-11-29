@@ -189,11 +189,14 @@ export class Client {
     try {
       if (this.stopped) return null
       if (t === 'pageview') this.scan() // a login usually ends with a navigation: the pageview already carries u
-      const s = this.session.touch()
+      const of = o.of
+      const s = of ? { id: of.s, sampled: true } : this.session.touch()
       if (!s.sampled) return null
-      let e: WireEvent = { id: uuid(), t, ts: Date.now(), s: s.id, url: this.clean(location.href), path: location.pathname }
-      if (this.session.uid) e.u = this.session.uid
-      if (document.title) e.title = document.title
+      let e: WireEvent = { id: uuid(), t, ts: Date.now(), s: s.id, url: of ? of.url : this.clean(location.href), path: of ? of.path : location.pathname }
+      const u = of ? of.u : this.session.uid
+      if (u) e.u = u
+      const title = of ? of.title : document.title
+      if (title) e.title = title
       if (o.ref) e.ref = o.ref
       if (d) e.d = d as Record<string, unknown>
       if (this.cfg.beforeSend) {

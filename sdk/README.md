@@ -288,7 +288,7 @@ interface Batch { k: string /* writeKey */; a: string /* anonymousId */; sentAt:
 interface Ctx { sdk: 'wgo-js/0.1.0'; ua?: string; lang?: string; sw?: number; sh?: number; tz?: string; release?: string; env?: string; [k: string]: unknown }
 interface WireEvent {
   id: string                // uuid v4
-  t: 'pageview' | 'click' | 'error' | 'http_error' | 'custom' | 'vitals' | 'identify'
+  t: 'pageview' | 'click' | 'error' | 'http_error' | 'custom' | 'vitals' | 'identify' | 'scroll'
   ts: number                // ms epoch when it happened
   s: string                 // session id
   u?: string                // user id, once identified
@@ -308,8 +308,11 @@ Per-type `d`:
 | `custom` | `{ name, props? }` |
 | `vitals` | `{ ttfb?, fcp?, lcp?, cls?, inp?, load? }` (ms, except `cls`) |
 | `identify` | `{ traits? }` |
+| `scroll` | `{ pv /* the pageview's id */, y /* deepest page px the window's bottom edge reached */, h /* page height */, vw, vh }` |
 
-For SPA navigations `ref` is the previous page URL; for the initial pageview it is `document.referrer`. All URLs have their query string stripped unless `captureQueryParams` is on.
+For SPA navigations `ref` is the previous page URL; for the initial pageview it is `document.referrer`.
+
+With `pageviews` autocapture, each pageview also gets a `scroll` event when the visitor leaves it (SPA navigation) or hides the page, and another on a later hide only if they scrolled further. It carries the pageview's session, user, URL, path and title, and doesn't count as activity, so it never starts a new session. All URLs have their query string stripped unless `captureQueryParams` is on.
 
 Types are exported from the package (`WireEvent`, `Batch`, `Ctx`, `Config`, ...).
 

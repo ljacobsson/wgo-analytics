@@ -5,7 +5,7 @@ import type {
   BreakdownRow, ClickRow, ErrorGroup, EventsResponse, GeoResponse, HttpErrorGroup, LogsResponse, Me, Member, MetricInfo,
   MetricSeriesResponse, PageRow, Project, ServiceRow, StatsResponse, Totals, TraceResponse, TraceSummary, VitalsResponse, FieldsResponse, FieldValuesResponse, FilterScope, SlackIntegration, SlackChannel, Destination, DestinationInput, DestinationLevel, Trigger, TriggerInput, TriggerTestResult, SlackSetup, SlackTemplate, SlackWorkspace,
   SavedView, SavedViewInput, Goal, GoalInput, GoalStep, GoalFunnel, FlowMode, FlowsResponse, ConversionsResponse, ClickAlias, RetentionResponse,
-  ReleasesResponse, Explanation, ExplainMetric, Filter, UploadKey, FrustrationRow, HeatmapResponse, HoursResponse,
+  ReleasesResponse, Explanation, ExplainMetric, Filter, UploadKey, FrustrationRow, HeatmapResponse, ScrollmapResponse, HoursResponse,
   UptimeCheck, UptimeCheckInput, UptimeResults, UptimeRunResult, CostsResponse, TriggerPreview, ErrorSuppression, ErrorSuppressionInput, Budget, BudgetInput,
   RecordingsResponse, RecordingResponse, RecordingSettings, RecordingSettingsResponse, RecordingFilters, ProjectSite,
   Dashboard, DashboardInput, DashboardSummary, DashboardTile, MeasureNames, QueryResult, QuerySpec,
@@ -33,7 +33,7 @@ export function useMe() {
 
 // which filter scope (URL param) applies to each endpoint
 const SCOPE: Record<string, FilterScope | undefined> = {
-  stats: 'events', hours: 'events', totals: 'events', clicks: 'events', frustration: 'events', heatmap: 'events', pages: 'events', errors: 'events', 'http-errors': 'events', breakdown: 'events',
+  stats: 'events', hours: 'events', totals: 'events', clicks: 'events', frustration: 'events', heatmap: 'events', scrollmap: 'events', pages: 'events', errors: 'events', 'http-errors': 'events', breakdown: 'events',
   vitals: 'events', geo: 'events', conversions: 'events', flows: 'events', releases: 'events', explain: 'events', services: 'spans', traces: 'spans',
 };
 
@@ -58,8 +58,10 @@ export function usePreviousTotals(pid: string, r: TimeRange) {
 export const useClicks = (pid: string, r: TimeRange) => useQuery(q<ClickRow[]>(pid, 'clicks', r, 'clicks', { limit: 100 }));
 export const usePages = (pid: string, r: TimeRange, limit = 10) => useQuery(q<PageRow[]>(pid, 'pages', r, 'pages', { limit }));
 export const useFrustration = (pid: string, r: TimeRange) => useQuery(q<FrustrationRow[]>(pid, 'frustration', r, 'frustration', { limit: 100 }));
-export const useHeatmap = (pid: string, r: TimeRange, path: string, device: 'desktop' | 'mobile') =>
-  useQuery(q<HeatmapResponse>(pid, 'heatmap', r, 'heatmap', { path, device }, !!path));
+export const useHeatmap = (pid: string, r: TimeRange, path: string, device: 'desktop' | 'mobile', enabled = true) =>
+  useQuery(q<HeatmapResponse>(pid, 'heatmap', r, 'heatmap', { path, device }, !!path && enabled));
+export const useScrollmap = (pid: string, r: TimeRange, path: string, device: 'desktop' | 'mobile', enabled = true) =>
+  useQuery(q<ScrollmapResponse>(pid, 'scrollmap', r, 'scrollmap', { path, device }, !!path && enabled));
 export const useErrors = (pid: string, r: TimeRange) => useQuery(q<ErrorGroup[]>(pid, 'errors', r, 'errors', { limit: 100 }));
 export const useHttpErrors = (pid: string, r: TimeRange) => useQuery(q<HttpErrorGroup[]>(pid, 'http-errors', r, 'http-errors', { limit: 100 }));
 export const useBreakdown = (pid: string, r: TimeRange, dim: string) => useQuery(q<BreakdownRow[]>(pid, 'breakdown', r, 'breakdown', { dim }));

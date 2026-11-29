@@ -131,7 +131,7 @@ export interface InstallSettings extends InstallFeatures {
 // PATCH /api/install/mcp {enabled}, PUT /api/install/slack {clientId, clientSecret}, DELETE /api/install/slack
 
 // ---------- product analytics ----------
-export type EventType = 'pageview' | 'click' | 'error' | 'http_error' | 'custom' | 'vitals' | 'identify';
+export type EventType = 'pageview' | 'click' | 'error' | 'http_error' | 'custom' | 'vitals' | 'identify' | 'scroll';
 
 export interface AnalyticsEvent {
   id: string;
@@ -690,6 +690,20 @@ export interface HeatmapResponse {
   snapshot: { sessionId: string; at: number } | null;
 }
 
+// GET /api/projects/{pid}/scrollmap?path&from&to&device=desktop|mobile (as the heatmap)
+// How far down one page was seen. The SDK sends, once per page view, the deepest point the bottom of the browser
+// window reached (page px; a `scroll` event). Counts page views in windows of the most common width (`vw`, 100 px
+// steps, as the heatmap); `views` of them. `reach[i]` is how many got at least `i * step` px down (reach[0] = views,
+// never increasing), `fold` the median window height in px. `snapshot` as in the heatmap.
+export interface ScrollmapResponse {
+  vw: number;
+  views: number;
+  step: number;
+  fold: number;
+  reach: number[];
+  snapshot: { sessionId: string; at: number } | null;
+}
+
 // Click aliases: a readable name for an autocaptured click target, keyed by its selector.
 // GET    /api/projects/{pid}/click-aliases                → ClickAlias[]
 // POST   /api/projects/{pid}/click-aliases  ClickAliasInput → ClickAlias (creates or renames)
@@ -1124,7 +1138,7 @@ export interface RecordingSummary {
   /** clicks that were part of a rage-click burst (3+ quick clicks on one element) */
   rageClicks: number;
   errors: number;
-  /** events other than page views and web vitals (clicks, custom events, errors, identify calls) */
+  /** events other than page views, web vitals and scroll depth (clicks, custom events, errors, identify calls) */
   events: number;
   /** the visitor clicked, tapped, scrolled, typed or hovered something clickable (for older recordings: viewed 2+ pages or caused other events) */
   active: boolean;

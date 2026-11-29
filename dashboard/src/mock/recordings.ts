@@ -1,4 +1,4 @@
-import type { AnalyticsEvent, HeatmapResponse, RecordingFilters, RecordingChunk, RecordingResponse, RecordingSettings, RecordingsResponse, RecordingSummary } from '../api/contract';
+import type { AnalyticsEvent, HeatmapResponse, ScrollmapResponse, RecordingFilters, RecordingChunk, RecordingResponse, RecordingSettings, RecordingsResponse, RecordingSummary } from '../api/contract';
 import { events } from './data';
 import { rnd } from './rng';
 
@@ -286,10 +286,35 @@ export function heatmap(path: string, from: number, to: number, device: 'desktop
   const h = pageHeight(path);
   for (let k = 0; k < 18 * Math.min(8, hours); k++) add((mobile ? 10 : X0) + rnd(k, 66) * (mobile ? 370 : 1200), HEADER + rnd(k, 67, path.length) ** 1.6 * (h - HEADER - 160), 1);
   const points = [...cells.values()].sort((a, b) => b.n - a.n).slice(0, 5000);
-  let snapshot: HeatmapResponse['snapshot'] = null;
-  if (!mobile) {
-    const rec = listRecordings(from, to, undefined, 60, {}).recordings.find((r) => r.device === 'desktop' && r.paths.includes(path));
-    if (rec) snapshot = { sessionId: rec.sessionId, at: Date.parse(rec.startedAt) + 3000 };
+  return { vw, points, total: points.reduce((a, p) => a + p.n, 0), snapshot: mockSnapshot(path, from, to, mobile) };
+}
+
+function mockSnapshot(path: string, from: number, to: number, mobile: boolean): HeatmapResponse['snapshot'] {
+  if (mobile) return null;
+  const rec = listRecordings(from, to, undefined, 60, {}).recordings.find((r) => r.device === 'desktop' && r.paths.includes(path));
+  return rec ? { sessionId: rec.sessionId, at: Date.parse(rec.startedAt) + 3000 } : null;
+}
+
+/**
+ * Mock scroll depth of a page: about a quarter of page views never scroll, the rest stop somewhere further down
+ * (fewer the deeper), and some reach the footer. Mobile pages are about twice as tall.
+ */
+export function scrollmap(path: string, from: number, to: number, device: 'desktop' | 'mobile'): ScrollmapResponse {
+  const hours = Math.max(1, (to - from) / 3_600_000);
+  const mobile = device === 'mobile';
+  const fold = mobile ? 700 : VH, step = 20;
+  const h = mobile ? Math.round(pageHeight(path) * 2.2) : pageHeight(path);
+  const n = Math.round(40 * Math.min(24, hours) * (0.6 + rnd(path.length, 71)));
+  const hist = new Map<number, number>();
+  for (let k = 0; k < n; k++) {
+    const r = rnd(k, 72, path.length);
+    const y = r < 0.25 ? fold : r > 0.88 ? h : fold + (h - fold) * rnd(k, 73) ** 1.8;
+    const i = Math.floor(Math.min(y, h) / step);
+    hist.set(i, (hist.get(i) ?? 0) + 1);
   }
-  return { vw, points, total: points.reduce((a, p) => a + p.n, 0), snapshot };
+  const top = Math.max(-1, ...hist.keys());
+  const reach = new Array<number>(top + 1).fill(0);
+  for (const [i, c] of hist) reach[i] += c;
+  for (let i = top - 1; i >= 0; i--) reach[i] += reach[i + 1];
+  return { vw: mobile ? 390 : VW, views: reach[0] ?? 0, step, fold, reach, snapshot: mockSnapshot(path, from, to, mobile) };
 }

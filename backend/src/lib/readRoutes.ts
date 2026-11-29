@@ -21,6 +21,7 @@ export const READ_ROUTES: Record<string, ProjectRoute> = {
   clicks: (pid, q) => A.clicks(pid, q),
   frustration: (pid, q) => F.frustration(pid, q),
   heatmap: (pid, q) => F.heatmap(pid, q),
+  scrollmap: (pid, q) => F.scrollmap(pid, q),
   pages: (pid, q) => A.pages(pid, q),
   errors: (pid, q) => A.errors(pid, q),
   'http-errors': (pid, q) => A.httpErrors(pid, q),

@@ -1,6 +1,6 @@
 export const SDK = 'wgo-js/0.1.0' as const
 
-export type EventType = 'pageview' | 'click' | 'error' | 'http_error' | 'custom' | 'vitals' | 'identify'
+export type EventType = 'pageview' | 'click' | 'error' | 'http_error' | 'custom' | 'vitals' | 'identify' | 'scroll'
 
 export interface WireEvent {
   id: string
@@ -40,6 +40,8 @@ export interface ErrorData { msg: string; stack?: string; src?: string; line?: n
 /** `trace`/`span`: the W3C trace context the SDK sent with the request (see tracePropagation), linking it to the backend trace */
 export interface HttpErrorData { method: string; url: string; status: number; statusText?: string; dur: number; kind: 'fetch' | 'xhr'; trace?: string; span?: string }
 export interface VitalsData { ttfb?: number; fcp?: number; lcp?: number; cls?: number; inp?: number; load?: number }
+/** How far down one pageview was seen: `pv` is the pageview's event id, `y` the lowest page coordinate (px) the window's bottom edge reached, `h` the page's height */
+export interface ScrollData { pv: string; y: number; h: number; vw: number; vh: number }
 
 export interface AutocaptureConfig { clicks?: boolean; errors?: boolean; http?: boolean; pageviews?: boolean; vitals?: boolean }
 
@@ -154,7 +156,8 @@ export type ResolvedConfig = Required<Omit<Config, 'beforeSend' | 'release' | 'e
   Pick<Config, 'beforeSend' | 'release' | 'environment'> & { autocapture: Required<AutocaptureConfig> }
 
 /** @internal what capture modules may use from the client */
-export interface EmitOpts { priority?: boolean; ref?: string }
+/** `of`: the event describes this earlier event's page: it gets its session, user, URL, path and title, and doesn't mark the session active */
+export interface EmitOpts { priority?: boolean; ref?: string; of?: WireEvent }
 export interface Hooks {
   cfg: ResolvedConfig
   emit(t: EventType, d?: object, o?: EmitOpts): WireEvent | null

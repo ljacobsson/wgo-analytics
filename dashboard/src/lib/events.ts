@@ -33,6 +33,11 @@ export function eventTitle(e: AnalyticsEvent, aliases?: Map<string, string>): st
     case 'http_error': return `${e.httpMethod ?? ''} ${e.httpRoute ?? e.httpUrl ?? ''} → ${e.httpStatus ?? ''}`;
     case 'custom': return e.name ?? '';
     case 'vitals': return e.name ?? String(e.props?.name ?? 'web vital');
+    case 'scroll': {
+      const y = Number(e.props?.y), h = Number(e.props?.h);
+      const depth = h > 0 ? `${Math.round((Math.min(y, h) / h) * 100)}% down` : `${Math.round(y) || 0} px down`;
+      return `${e.path ?? ''} · ${depth}`;
+    }
     default: return e.userId ?? e.name ?? '';
   }
 }

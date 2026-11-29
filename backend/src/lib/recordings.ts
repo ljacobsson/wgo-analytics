@@ -310,7 +310,7 @@ export async function summarize(pid: string, recs: RecordingRow[]): Promise<Reco
               count(*) FILTER (WHERE type = 'click') AS clicks,
               count(*) FILTER (WHERE type = 'click' AND TRY_CAST(json_extract_string(props, '$.rage') AS INTEGER) >= 3) AS rage,
               count(*) FILTER (WHERE type IN ('error', 'http_error')) AS errors,
-              count(*) FILTER (WHERE type NOT IN ('pageview', 'vitals')) AS other,
+              count(*) FILTER (WHERE type NOT IN ('pageview', 'vitals', 'scroll')) AS other,
               list(path ORDER BY ts) FILTER (WHERE type = 'pageview' AND path IS NOT NULL) AS paths,
               max(user_id) AS user_id,
               arg_min(path, ts) FILTER (WHERE type = 'pageview') AS entry,

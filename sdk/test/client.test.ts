@@ -198,8 +198,8 @@ describe('pageviews', () => {
     window.dispatchEvent(new PopStateEvent('popstate'))
     await vi.advanceTimersByTimeAsync(0)
     await A.flush()
-    expect(eventsOf(f).map((e) => e.path)).toEqual(['/start', '/a', '/a', '/a'])
-    expect(eventsOf(f).every((e) => e.t === 'pageview')).toBe(true)
+    expect(eventsOf(f).filter((e) => e.t === 'pageview').map((e) => e.path)).toEqual(['/start', '/a', '/a', '/a'])
+    expect(eventsOf(f).filter((e) => e.t === 'scroll')).toHaveLength(3) // one for each page left
   })
 
   it('does not capture anything when pageviews autocapture is off', async () => {
@@ -208,6 +208,76 @@ describe('pageviews', () => {
     history.pushState(null, '', '/zzz')
     await vi.advanceTimersByTimeAsync(10000)
     expect(f).not.toHaveBeenCalled()
+  })
+})
+
+describe('scroll depth', () => {
+  const on = { ...NO_AUTO, pageviews: true }
+  const page = (scrollY: number, innerHeight = 800, scrollHeight = 3000) => {
+    Object.defineProperty(window, 'scrollY', { value: scrollY, configurable: true })
+    Object.defineProperty(window, 'innerHeight', { value: innerHeight, configurable: true })
+    Object.defineProperty(document.documentElement, 'scrollHeight', { value: scrollHeight, configurable: true })
+  }
+  const scrollTo = async (y: number) => { page(y); window.dispatchEvent(new Event('scroll')); await vi.advanceTimersByTimeAsync(150) }
+  const beaconed = async (beacon: ReturnType<typeof vi.fn>) =>
+    (await Promise.all(beacon.mock.calls.map((c) => (c as unknown as [string, Blob])[1].text()))).flatMap((t) => JSON.parse(t).e)
+  beforeEach(() => page(0))
+  afterEach(() => {
+    for (const k of ['scrollY', 'innerHeight'] as const) delete (window as unknown as Record<string, unknown>)[k]
+    delete (document.documentElement as unknown as Record<string, unknown>).scrollHeight
+  })
+
+  it('sends the deepest point of the page left on SPA navigation, as part of that pageview', async () => {
+    const f = mockFetch()
+    A.init(cfg({ autocapture: on }))
+    await scrollTo(1500)
+    await scrollTo(200) // scrolling back up doesn't lower it
+    history.pushState(null, '', '/next')
+    page(0, 800, 9000) // the next page is taller
+    await vi.advanceTimersByTimeAsync(0)
+    await A.flush()
+    const [pv, scroll, next] = eventsOf(f)
+    expect([pv.t, scroll.t, next.t]).toEqual(['pageview', 'scroll', 'pageview'])
+    expect(scroll).toMatchObject({ s: pv.s, path: '/start', url: pv.url, d: { pv: pv.id, y: 2300, h: 3000, vh: 800 } })
+    expect(next.path).toBe('/next')
+  })
+
+  it('sends on hide before the beacon flush, and again only after scrolling further', async () => {
+    mockFetch()
+    const beacon = vi.fn(() => true)
+    setBeacon(beacon)
+    A.init(cfg({ autocapture: on }))
+    setHidden(true)
+    setHidden(false)
+    setHidden(true) // nothing new
+    await scrollTo(5000) // past the end (overscroll): capped at the page height
+    window.dispatchEvent(new Event('pagehide'))
+    const scrolls = (await beaconed(beacon)).filter((e) => e.t === 'scroll')
+    expect(scrolls.map((e) => e.d.y)).toEqual([800, 3000])
+  })
+
+  it('does not start a new session when a page left idle is closed', async () => {
+    mockFetch()
+    const beacon = vi.fn(() => true)
+    setBeacon(beacon)
+    A.init(cfg({ autocapture: on, sessionTimeout: 60000, persist: true }))
+    const sid = JSON.parse(localStorage.getItem('wgo:sid')!).id
+    vi.advanceTimersByTime(10 * 60000)
+    window.dispatchEvent(new Event('pagehide'))
+    const scrolls = (await beaconed(beacon)).filter((e) => e.t === 'scroll') // the pageview went out long before
+    expect(scrolls).toHaveLength(1)
+    expect(scrolls[0].s).toBe(sid)
+    expect(JSON.parse(localStorage.getItem('wgo:sid')!).id).toBe(sid)
+  })
+
+  it('is off with pageviews autocapture', async () => {
+    mockFetch()
+    const beacon = vi.fn(() => true)
+    setBeacon(beacon)
+    A.init(cfg({ autocapture: { ...on, pageviews: false } }))
+    A.track('x')
+    window.dispatchEvent(new Event('pagehide'))
+    expect((await beaconed(beacon)).map((e) => e.t)).toEqual(['custom'])
   })
 })
 

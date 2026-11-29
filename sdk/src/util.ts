@@ -43,7 +43,7 @@ export function memoryStore(): Store {
 }
 
 /** addEventListener whose handler can never throw into the host page. Returns the remover. */
-export function on(t: EventTarget, type: string, fn: (e: any) => void, capture = false): () => void {
+export function on(t: EventTarget, type: string, fn: (e: any) => void, capture: boolean | AddEventListenerOptions = false): () => void {
   const w = (e: Event) => { try { fn(e) } catch { /* never throw into the host */ } }
   t.addEventListener(type, w, capture)
   return () => t.removeEventListener(type, w, capture)

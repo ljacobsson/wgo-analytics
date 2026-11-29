@@ -10,7 +10,7 @@ import { fieldLabel, OP_LABEL } from './filters';
 
 const EVENT_NOUN: Record<string, string> = {
   pageview: 'Pageviews', click: 'Clicks', error: 'Errors', http_error: 'Failed requests', custom: 'Custom events',
-  vitals: 'Web vitals', identify: 'Identify calls',
+  vitals: 'Web vitals', identify: 'Identify calls', scroll: 'Scroll depths',
 };
 const SEVERITY: Array<[number, string]> = [[21, 'Fatal'], [17, 'Error'], [13, 'Warning'], [9, 'Info'], [5, 'Debug'], [1, 'Trace']];
 export const severityName = (n: number) => SEVERITY.find(([min]) => n >= min)?.[1] ?? 'Trace';

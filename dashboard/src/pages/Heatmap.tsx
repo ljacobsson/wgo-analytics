@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { MousePointerClick } from 'lucide-react';
-import { useHeatmap, usePages, useRecording } from '../api/hooks';
-import type { HeatmapPoint } from '../api/contract';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { ArrowDownToLine, MousePointerClick } from 'lucide-react';
+import { useHeatmap, usePages, useRecording, useScrollmap } from '../api/hooks';
+import type { HeatmapPoint, ScrollmapResponse } from '../api/contract';
 import { fmtNum } from '../lib/format';
 import { useProject } from '../lib/project';
 import { pageHref, useRoute, useSetParams } from '../lib/router';
@@ -79,26 +79,25 @@ function useWidth() {
   return [ref, w] as const;
 }
 
-function HeatSurface({ points, vw, html, snapW, snapH }: { points: HeatmapPoint[]; vw: number; html: string | null; snapW: number; snapH: number }) {
+/** Page box size (px) and its on-screen scale. */
+type Geo = { W: number; H: number; s: number };
+
+/** Canvas pixels per CSS pixel: the screen's, unless the page is so tall the canvas would get too large. */
+const dprFor = ({ H, s }: Geo) => Math.min(2, window.devicePixelRatio || 1, 16_000 / Math.max(1, H * s));
+
+/**
+ * The page the layers are drawn on, scaled to fit: the recorded snapshot, or a blank page `vw` wide. It is at least
+ * `contentH` tall so all the data fits.
+ */
+function PageSurface({ vw, html, snapW, snapH, contentH, children }: { vw: number; html: string | null; snapW: number; snapH: number; contentH: number; children: (g: Geo) => ReactNode }) {
   const [box, boxW] = useWidth();
-  const canvas = useRef<HTMLCanvasElement>(null);
   const frame = useRef<HTMLIFrameElement>(null);
   const [docH, setDocH] = useState(0);
   const W = html ? snapW : Math.max(vw, 320);
-  const maxY = points.reduce((m, p) => Math.max(m, p.y), 0);
-  const H = Math.min(MAX_H, Math.max(html ? docH || Math.max(snapH, FALLBACK_H) : 0, maxY + 160, html ? 0 : 600));
+  const H = Math.min(MAX_H, Math.max(html ? docH || Math.max(snapH, FALLBACK_H) : 0, contentH, html ? 0 : 600));
   const s = boxW ? Math.min(1, boxW / W) : 1;
-  const xScale = html && vw ? snapW / vw : 1;
 
   useEffect(() => { setDocH(0); }, [html]);
-  useEffect(() => {
-    const c = canvas.current;
-    if (!c || !boxW) return;
-    const dpr = Math.min(2, window.devicePixelRatio || 1, 16_000 / Math.max(1, H * s));
-    c.width = Math.max(1, Math.round(W * s * dpr));
-    c.height = Math.max(1, Math.round(H * s * dpr));
-    paintHeat(c, points, s * dpr * xScale, s * dpr, 26 * Math.max(s, 0.6) * dpr);
-  }, [points, W, H, s, boxW, xScale]);
 
   return (
     <div ref={box} className="w-full overflow-x-hidden">
@@ -110,8 +109,104 @@ function HeatSurface({ points, vw, html, snapW, snapH }: { points: HeatmapPoint[
         ) : (
           <div className="absolute inset-0 opacity-60" style={{ backgroundImage: 'linear-gradient(var(--line) 1px, transparent 1px)', backgroundSize: `100% ${200 * s}px` }} />
         )}
-        <canvas ref={canvas} className="pointer-events-none absolute left-0 top-0" style={{ width: W * s, height: H * s }} />
+        {boxW > 0 && children({ W, H, s })}
       </div>
+    </div>
+  );
+}
+
+function ClickLayer({ points, xScale, g }: { points: HeatmapPoint[]; xScale: number; g: Geo }) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const { W, H, s } = g;
+  useEffect(() => {
+    const c = canvas.current;
+    if (!c) return;
+    const dpr = dprFor({ W, H, s });
+    c.width = Math.max(1, Math.round(W * s * dpr));
+    c.height = Math.max(1, Math.round(H * s * dpr));
+    paintHeat(c, points, s * dpr * xScale, s * dpr, 26 * Math.max(s, 0.6) * dpr);
+  }, [points, W, H, s, xScale]);
+  return <canvas ref={canvas} className="pointer-events-none absolute left-0 top-0" style={{ width: W * s, height: H * s }} />;
+}
+
+/**
+ * Scroll depth as a vertical colour ramp: red where (nearly) every page view got to, through yellow and cyan to blue
+ * where few did; below the deepest point nobody saw the page, so it is dimmed. `k`: canvas px per page px.
+ */
+function paintScroll(canvas: HTMLCanvasElement, { reach, views, step }: ScrollmapResponse, k: number) {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  const end = Math.min(canvas.height, reach.length * step * k);
+  if (end > 0 && views > 0) {
+    const g = ctx.createLinearGradient(0, 0, 0, end);
+    reach.forEach((n, i) => {
+      const [r, gr, b] = ramp(n / views);
+      g.addColorStop(Math.min(1, ((i + 0.5) * step * k) / end), `rgba(${Math.round(r)},${Math.round(gr)},${Math.round(b)},0.42)`);
+    });
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, canvas.width, end);
+  }
+  if (end < canvas.height) {
+    ctx.fillStyle = 'rgba(15,23,42,0.55)';
+    ctx.fillRect(0, end, canvas.width, canvas.height - end);
+  }
+}
+
+const pct = (f: number) => `${Math.round(f * 100)}%`;
+
+const LABEL_H = 22; // px a marker label needs above (or below) its line
+
+/**
+ * A line across the page at `top` (screen px), labelled above it (below when `below`, or when there's no room above):
+ * at the left edge, the right edge (`right`), or `x` px from the left.
+ */
+function Marker({ top, label, hover, below, right, x }: { top: number; label: string; hover?: boolean; below?: boolean; right?: boolean; x?: number }) {
+  const at = right ? { right: 8 } : { left: x ?? 8 };
+  return (
+    <div className={hover ? 'pointer-events-none absolute inset-x-0 border-t border-black/80' : 'pointer-events-none absolute inset-x-0 border-t border-dashed border-black/50'}
+      style={{ top, boxShadow: '0 1px 0 rgba(255,255,255,0.6)' }}>
+      <span className={`absolute ${below || top < LABEL_H ? 'top-0.5' : 'bottom-0.5'} whitespace-nowrap rounded-sm bg-black/75 px-1.5 py-0.5 text-[11px] font-medium text-white tnum`} style={at}>{label}</span>
+    </div>
+  );
+}
+
+function ScrollLayer({ data, g }: { data: ScrollmapResponse; g: Geo }) {
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const [hover, setHover] = useState<{ x: number; y: number } | null>(null); // pointer: screen px across, page px down
+  const { W, H, s } = g;
+  const { reach, views, step, fold } = data;
+  const share = (y: number) => {
+    const i = Math.floor(y / step);
+    return views && i < reach.length ? reach[i] / views : 0;
+  };
+  // where the share of page views that got this far first drops below 75, 50 and 25%
+  const marks = useMemo(() => [0.75, 0.5, 0.25].flatMap((p) => {
+    const i = reach.findIndex((n) => n < p * views);
+    return i > 0 ? [{ p, y: i * step }] : [];
+  }), [reach, views, step]);
+
+  useEffect(() => {
+    const c = canvas.current;
+    if (!c) return;
+    const dpr = dprFor({ W, H, s });
+    c.width = Math.max(1, Math.round(W * s * dpr));
+    c.height = Math.max(1, Math.round(H * s * dpr));
+    paintScroll(c, data, s * dpr);
+  }, [data, W, H, s]);
+
+  return (
+    <div className="absolute inset-0 cursor-crosshair"
+      onMouseMove={(e) => {
+        const r = e.currentTarget.getBoundingClientRect();
+        setHover({ x: Math.min(e.clientX - r.left + 14, r.width - 300), y: Math.max(0, (e.clientY - r.top) / s) });
+      }}
+      onMouseLeave={() => setHover(null)}>
+      <canvas ref={canvas} className="pointer-events-none absolute left-0 top-0" style={{ width: W * s, height: H * s }} />
+      {fold > 0 && fold < H && <Marker right top={fold * s} label="Fold (median window height)" />}
+      {/* a label too close to the one before it goes below its line */}
+      {marks.map((m, i) => <Marker key={m.p} top={m.y * s} below={i > 0 && (m.y - marks[i - 1].y) * s < LABEL_H} label={`${pct(m.p)} of page views got this far`} />)}
+      {hover && <Marker hover x={Math.max(8, hover.x)} top={hover.y * s} label={`${pct(share(hover.y))} of page views got this far · ${fmtNum(Math.round(hover.y))} px`} />}
     </div>
   );
 }
@@ -121,8 +216,11 @@ export function HeatmapTab() {
   const pages = usePages(project.id, range, 50);
   const device = route.params.get('device') === 'mobile' ? 'mobile' : 'desktop';
   const path = route.params.get('hp') ?? pages.data?.[0]?.path ?? '';
-  const hm = useHeatmap(project.id, range, path, device);
-  const snapshot = hm.data?.snapshot ?? null;
+  const mode = route.params.get('hm') === 'scroll' ? 'scroll' : 'clicks';
+  const hm = useHeatmap(project.id, range, path, device, mode === 'clicks');
+  const sm = useScrollmap(project.id, range, path, device, mode === 'scroll');
+  const cur = mode === 'scroll' ? sm : hm;
+  const snapshot = cur.data?.snapshot ?? null;
   const rec = useRecording(project.id, snapshot?.sessionId ?? '', !!snapshot);
   const tl = useMemo(() => (rec.data ? buildTimeline(rec.data.chunks) : null), [rec.data]);
   const snap = useMemo(() => (tl && snapshot ? pickSnap(tl, path, snapshot.at) : null), [tl, snapshot, path]);
@@ -135,31 +233,43 @@ export function HeatmapTab() {
   }, [tl, snap]);
 
   if (pages.isError) return <ErrorState error={pages.error} retry={() => pages.refetch()} />;
-  if (hm.isError) return <ErrorState error={hm.error} retry={() => hm.refetch()} />;
-  const data = hm.data;
+  if (cur.isError) return <ErrorState error={cur.error} retry={() => cur.refetch()} />;
+  const clicks = mode === 'clicks' ? hm.data : undefined;
+  const depth = mode === 'scroll' ? sm.data : undefined;
+  const data = clicks ?? depth;
   const loadingPage = !!snapshot && (rec.isPending || (!!snap && !html));
   const noSnapshot = !!data && !loadingPage && !html;
+  const what = mode === 'scroll' ? 'scroll depth is' : 'clicks are';
+  const count = clicks ? `${fmtNum(clicks.total)} clicks` : depth ? `${fmtNum(depth.views)} page views` : '';
+  const surface = (contentH: number, layer: (g: Geo) => ReactNode) => data && (
+    <PageSurface vw={data.vw} html={html} snapW={snap?.meta.w ?? data.vw} snapH={snap?.meta.h ?? 0} contentH={contentH}>{layer}</PageSurface>
+  );
 
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-3">
+        <Segmented value={mode} onChange={(v) => set({ hm: v === 'clicks' ? null : v })} options={[{ value: 'clicks', label: 'Clicks' }, { value: 'scroll', label: 'Scroll depth' }]} />
         <select className="field !w-auto min-w-[220px] max-w-full" aria-label="Page" value={path} onChange={(e) => set({ hp: e.target.value })}>
           {(pages.data ?? []).map((p) => <option key={p.path} value={p.path}>{p.path}</option>)}
           {path && !(pages.data ?? []).some((p) => p.path === path) && <option value={path}>{path}</option>}
         </select>
         <Segmented value={device} onChange={(v) => set({ device: v === 'desktop' ? null : v })} options={[{ value: 'desktop', label: 'Desktop' }, { value: 'mobile', label: 'Mobile' }]} />
-        <span className="ml-auto whitespace-nowrap text-[12.5px] text-muted tnum">{data ? `${fmtNum(data.total)} clicks${data.vw ? ` at about ${data.vw}px wide` : ''}` : ''}</span>
+        <span className="ml-auto whitespace-nowrap text-[12.5px] text-muted tnum">{data ? `${count}${data.vw ? ` at about ${data.vw}px wide` : ''}` : ''}</span>
       </div>
       {noSnapshot && (
         <p className="text-[12.5px] text-muted">
-          {snapshot ? 'The recording of this page could not be shown, so the clicks are drawn on a blank page.' : 'There is no recording of this page in this range, so the clicks are drawn on a blank page.'}{' '}
+          {snapshot ? `The recording of this page could not be shown, so the ${what} drawn on a blank page.` : `There is no recording of this page in this range, so the ${what} drawn on a blank page.`}{' '}
           Turn on <a className="text-accent hover:underline" href={'#' + pageHref(project.id, 'recordings', route.params)}>session recording</a> to see the page behind the heatmap.
         </p>
       )}
       <Card className="p-3">
-        {!path || hm.isPending || loadingPage ? <Skeleton className="h-[420px]" /> : data && data.points.length === 0 ? (
-          <EmptyState icon={<MousePointerClick size={22} />} title="No clicks on this page">No clicks with a position were recorded for this page and device in this range.</EmptyState>
-        ) : data && <HeatSurface points={data.points} vw={data.vw} html={html} snapW={snap?.meta.w ?? data.vw} snapH={snap?.meta.h ?? 0} />}
+        {!path || cur.isPending || loadingPage ? <Skeleton className="h-[420px]" />
+          : clicks ? (clicks.points.length === 0
+            ? <EmptyState icon={<MousePointerClick size={22} />} title="No clicks on this page">No clicks with a position were recorded for this page and device in this range.</EmptyState>
+            : surface(clicks.points.reduce((m, p) => Math.max(m, p.y), 0) + 160, (g) => <ClickLayer points={clicks.points} xScale={html && clicks.vw ? (snap?.meta.w ?? clicks.vw) / clicks.vw : 1} g={g} />))
+          : depth && (depth.views === 0
+            ? <EmptyState icon={<ArrowDownToLine size={22} />} title="No scroll depth for this page">No page views of this page and device sent how far down they scrolled in this range. The SDK sends it when a visitor leaves or hides a page.</EmptyState>
+            : surface(depth.reach.length * depth.step + 160, (g) => <ScrollLayer data={depth} g={g} />))}
       </Card>
     </div>
   );

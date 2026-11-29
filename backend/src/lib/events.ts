@@ -72,7 +72,7 @@ export const EVENT_COLUMNS: (keyof EventRow)[] = [
   'country', 'region', 'city', 'lat', 'lon', 'bot',
 ];
 
-const TYPES = new Set<EventType>(['pageview', 'click', 'error', 'http_error', 'custom', 'vitals', 'identify']);
+const TYPES = new Set<EventType>(['pageview', 'click', 'error', 'http_error', 'custom', 'vitals', 'identify', 'scroll']);
 export const MAX_EVENTS_PER_BATCH = 1000;
 const MAX_FUTURE_SKEW_MS = 5 * 60 * 1000;
 const MAX_AGE_MS = 7 * 24 * 3600 * 1000;

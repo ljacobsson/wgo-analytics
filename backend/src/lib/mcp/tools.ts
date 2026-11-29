@@ -893,7 +893,7 @@ export function buildMcpServer(email: string, origin?: string, ingestOrigin?: st
     'Individual browser events, newest first. Filter by type, free text (path, selector, element text, tracked name, error message, request URL, event name, user id), session or error fingerprint. Page with `before` = the returned nextBefore.',
     {
       ...windowShape,
-      type: z.enum(['pageview', 'click', 'error', 'http_error', 'custom', 'vitals', 'identify']).optional(),
+      type: z.enum(['pageview', 'click', 'error', 'http_error', 'custom', 'vitals', 'identify', 'scroll']).optional(),
       q: z.string().max(200).optional().describe('Case-insensitive substring'),
       sessionId: z.string().optional(),
       fingerprint: z.string().optional().describe('Error fingerprint from list_errors'),

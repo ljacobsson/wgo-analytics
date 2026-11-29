@@ -474,6 +474,7 @@ export function handleApi(method: string, url: URL, body: unknown, email: string
       }));
     }
     case 'heatmap': return REC.heatmap(qp('path') ?? '/', from, to, qp('device') === 'mobile' ? 'mobile' : 'desktop');
+    case 'scrollmap': return REC.scrollmap(qp('path') ?? '/', from, to, qp('device') === 'mobile' ? 'mobile' : 'desktop');
     case 'click-aliases': {
       const list = ((db.clickAliases ??= {})[pid] ??= []);
       if (method === 'POST') {

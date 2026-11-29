@@ -26,7 +26,7 @@ import { fmtDateTime, fmtTime, shortId } from '../lib/format';
 /** Columns shown until someone picks their own (saved per browser). */
 const DEFAULT_COLUMNS: EventColumn[] = ['user', 'path', 'browser'];
 
-const TYPES: Array<EventType | ''> = ['', 'pageview', 'click', 'error', 'http_error', 'custom', 'vitals', 'identify'];
+const TYPES: Array<EventType | ''> = ['', 'pageview', 'click', 'error', 'http_error', 'custom', 'vitals', 'identify', 'scroll'];
 
 /** Conditions that describe "events like this one" for a new trigger (the preselected row conditions). */
 export const triggerFiltersFor = (e: AnalyticsEvent): Filter[] => eventConditions(e).filter((c) => c.checked).map((c) => c.filter);

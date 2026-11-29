@@ -21,7 +21,7 @@ d('frustration and heatmap (PostgreSQL)', async () => {
   const { writeRows } = await import('../src/lib/store/write');
   const { SCHEMA_STATEMENTS } = await import('../src/lib/schema');
   const { normalizeBatch } = await import('../src/lib/events');
-  const { frustration, heatmap } = await import('../src/lib/frustration');
+  const { frustration, heatmap, scrollmap } = await import('../src/lib/frustration');
   const { READ_ROUTES } = await import('../src/lib/readRoutes');
 
   const pid = randomUUID();
@@ -73,6 +73,15 @@ d('frustration and heatmap (PostgreSQL)', async () => {
     session('s-desk-wide', chrome, [pv(0), click(1000, '#a', { x: 1500, y: 100, vw: 1900 }, '/home')]); // other viewport width: left out
     session('r-mobile', iphone, [pv(0), click(1000, '#a', { x: 40, y: 300, vw: 390 }, '/home'), click(1500, '#a', { x: 41, y: 301, vw: 390 }, '/home')]);
     session('s-other-page', chrome, [{ t: 'pageview', at: 0, path: '/other' }, { t: 'click', at: 1000, path: '/other', d: { sel: '#o', tag: 'a', x: 1, y: 1, vw: 1280, vh: 800 } }]);
+
+    // scroll depth on /home: one page view is the deepest of its scroll events
+    const scroll = (at: number, d: object): E => ({ t: 'scroll', at, d: { h: 3000, vw: 1280, vh: 800, ...d } });
+    session('s-scroll-a', chrome, [pv(0), scroll(5000, { pv: 'pa', y: 900 }), scroll(9000, { pv: 'pa', y: 2210 })]);
+    session('s-scroll-b', chrome, [pv(0), scroll(5000, { pv: 'pb', y: 815 })]);
+    session('s-scroll-old', chrome, [pv(0), scroll(5000, { y: 25_000, vh: 760 })]); // no pv; deeper than the cap
+    session('s-scroll-wide', chrome, [pv(0), scroll(5000, { pv: 'pw', y: 5000, vw: 1900 })]); // other width
+    session('s-scroll-mobile', iphone, [pv(0), scroll(5000, { pv: 'pm', y: 3000, vw: 390, vh: 700 })]);
+    session('s-scroll-bot', googlebot, [pv(0), scroll(5000, { pv: 'pbot', y: 9000 })]);
     await writeRows('events', rows as never);
 
     // r-desk-new's pageview is newer than r-desk-old's (sessions start a minute apart); s-desk-wide has no recording
@@ -139,5 +148,18 @@ d('frustration and heatmap (PostgreSQL)', async () => {
     expect(none.points).toEqual([{ x: 0, y: 0, n: 1 }]);
     const empty = await heatmap(pid, { ...range, path: '/nothing' });
     expect(empty).toEqual({ vw: 0, points: [], total: 0, snapshot: null });
+  });
+
+  it('counts how many page views got at least each depth, at the most common width', async () => {
+    const s = await scrollmap(pid, { ...range, path: '/home', device: 'desktop' });
+    expect(s).toMatchObject({ vw: 1280, views: 3, step: 20, fold: 800, snapshot: { sessionId: 'r-desk-new' } });
+    expect(s.reach).toHaveLength(1001); // 25 000 px counts as 20 000
+    expect([0, 40, 41, 110, 111, 1000].map((i) => s.reach[i])).toEqual([3, 3, 2, 2, 1, 1]);
+    const m = await scrollmap(pid, { ...range, path: '/home', device: 'mobile' });
+    expect(m).toMatchObject({ vw: 390, views: 1, fold: 700 });
+    expect(m.reach).toHaveLength(151);
+    expect((await READ_ROUTES.scrollmap(pid, { ...range, path: '/home' }, [])) as { views: number }).toMatchObject({ views: 3 });
+    expect(await scrollmap(pid, { ...range, path: '/nothing' })).toEqual({ vw: 0, views: 0, step: 20, fold: 0, reach: [], snapshot: null });
+    await expect(scrollmap(pid, { ...range })).rejects.toMatchObject({ status: 400 });
   });
 });

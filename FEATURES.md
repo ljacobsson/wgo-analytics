@@ -43,7 +43,8 @@ from your real users, without any extra code. Events show up within seconds.
   per question, the response rate and every response with its visitor and session, and export them as CSV.
 - 😤 See where visitors get stuck: rage clicks, dead clicks (the page did nothing) and clicks followed by an error,
   per element, each with the recordings behind it.
-- 🔥 A click heatmap for any page, on desktop or mobile, drawn over a snapshot of the page when recordings are on.
+- 🔥 Click and scroll-depth heatmaps for any page, on desktop or mobile, drawn over a snapshot of the page when
+  recordings are on. See which share of visitors got to each part of the page, and where they stop.
 - 🔀 User flows: the paths visitors take page by page, where they leave, and where they hit errors on the way.
   Start from any page to see where people go next.
 - 🔁 Retention cohorts: who comes back after their first visit or first conversion, by day, week or month, up to

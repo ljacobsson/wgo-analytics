@@ -43,7 +43,7 @@ export function Badge({ tone = 'neutral', children, className }: { tone?: keyof 
 }
 
 export const TYPE_COLOR: Record<EventType, string> = {
-  pageview: 'var(--s1)', click: 'var(--s3)', error: 'var(--s8)', http_error: 'var(--s2)', custom: 'var(--s7)', vitals: 'var(--s4)', identify: 'var(--s5)',
+  pageview: 'var(--s1)', click: 'var(--s3)', error: 'var(--s8)', http_error: 'var(--s2)', custom: 'var(--s7)', vitals: 'var(--s4)', identify: 'var(--s5)', scroll: 'var(--s6)',
 };
 export function TypeBadge({ type }: { type: EventType }) {
   const c = TYPE_COLOR[type];

@@ -104,7 +104,8 @@ describe('autoIdentify', () => {
     await A.flush()
     const ev = eventsOf(f)
     expect(ev.map((e) => [e.t, e.u])).toEqual([
-      ['pageview', undefined], ['custom', undefined], ['identify', 'u@x.com'], ['pageview', 'u@x.com'],
+      // the scroll depth belongs to the pageview before the login
+      ['pageview', undefined], ['custom', undefined], ['scroll', undefined], ['identify', 'u@x.com'], ['pageview', 'u@x.com'],
     ])
     expect(new Set(ingestCalls(f).map((c) => batchOf(c).a)).size).toBe(1)
   })

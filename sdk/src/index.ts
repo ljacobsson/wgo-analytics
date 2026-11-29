@@ -1,7 +1,7 @@
 import { Client } from './client'
 import type { Config } from './types'
 
-export type { Config, AutocaptureConfig, Batch, Ctx, WireEvent, EventType, ClickData, ErrorData, HttpErrorData, VitalsData, PublicSurvey, SurveyQuestion, SurveyAnswer } from './types'
+export type { Config, AutocaptureConfig, Batch, Ctx, WireEvent, EventType, ClickData, ErrorData, HttpErrorData, VitalsData, ScrollData, PublicSurvey, SurveyQuestion, SurveyAnswer } from './types'
 
 // Kept on the global object so several copies of the SDK on one page (script tag inserted twice,
 // re-rendered by a framework, bundled + tag) share one client instead of each starting their own.

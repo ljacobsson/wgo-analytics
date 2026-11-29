@@ -1,4 +1,4 @@
-import type { FrustrationRow, FrustrationSample, HeatmapResponse } from '../contract';
+import type { FrustrationRow, FrustrationSample, HeatmapResponse, ScrollmapResponse } from '../contract';
 import { parseRange } from './analytics';
 import { aliasMap } from './clickAliases';
 import { query } from './db';
@@ -8,13 +8,15 @@ import { inList, rawQuery } from './store/duck';
 
 type Params = Record<string, string | undefined>;
 
-/** Frustration signals per click target, and click heatmaps of a page. */
+/** Frustration signals per click target, and click and scroll heatmaps of a page. */
 
 const ERROR_WINDOW_S = 2;
 const MAX_RECORDED = 2000; // recorded sessions considered for samples / the heatmap snapshot
 const MAX_POINTS = 5000;
 export const BUCKET_PX = 8;
 export const VW_STEP = 100;
+export const SCROLL_STEP = 20;
+const MAX_DEPTH = 20_000; // px: deeper counts as this deep
 
 export const limitOf = (v: string | undefined, def: number, max: number) => {
   const n = Number(v ?? def);
@@ -158,6 +160,50 @@ export async function heatmap(pid: string, p: Params): Promise<HeatmapResponse> 
     total: pts[0]?.total ?? 0,
     snapshot: await snapshotFor(pid, r, path, devices, p),
   };
+}
+
+/**
+ * How far down `path` was seen. Each page view's SDK sends `scroll` events (on leaving or hiding the page, and again
+ * after scrolling further): a page view counts as deep as the deepest of them. Like the click heatmap, only page views
+ * at the most common window width count, so depths in px line up with one layout of the page.
+ */
+export async function scrollmap(pid: string, p: Params): Promise<ScrollmapResponse> {
+  const path = p.path;
+  if (!path) throw new HttpError(400, '`path` is required');
+  const r = parseRange(p);
+  const devices = devicesFor(p.device);
+  const params: unknown[] = [pid, r.from, r.to, path];
+  const dev = inList(params, devices);
+  const F = filtersFrom(p, 'events', params);
+  const num = (k: string) => `TRY_CAST(json_extract_string(props, '$.${k}') AS DOUBLE)`;
+  // one row per page view (events without `pv` count on their own)
+  const views = `WITH v AS (
+      SELECT max(${num('y')}) AS y, max(${num('vw')}) AS vw, max(${num('vh')}) AS vh FROM events
+       WHERE project_id = $1 AND type = 'scroll' AND ts >= $2 AND ts < $3 AND path = $4 AND device IN ${dev}${F}
+         AND ${num('y')} > 0 AND ${num('vw')} > 0
+       GROUP BY coalesce(json_extract_string(props, '$.pv'), CAST(id AS VARCHAR)))`;
+  const bucket = `round(vw / ${VW_STEP}) * ${VW_STEP}`;
+  const [modal] = await rawQuery<{ b: number; vw: number; fold: number | null }>(pid, r,
+    `${views} SELECT ${bucket} AS b, round(median(vw))::int AS vw, round(median(vh))::int AS fold FROM v GROUP BY 1 ORDER BY count(*) DESC, b DESC LIMIT 1`,
+    params,
+  );
+  const snapshot = await snapshotFor(pid, r, path, devices, p);
+  if (!modal) return { vw: 0, views: 0, step: SCROLL_STEP, fold: 0, reach: [], snapshot };
+  const hist = await rawQuery<{ i: number; n: number }>(pid, r,
+    `${views} SELECT least(CAST(floor(y / ${SCROLL_STEP}) AS INTEGER), ${MAX_DEPTH / SCROLL_STEP}) AS i, count(*)::int AS n
+       FROM v WHERE ${bucket} = $${params.length + 1} GROUP BY 1`,
+    [...params, modal.b],
+  );
+  return { vw: modal.vw, fold: modal.fold ?? 0, step: SCROLL_STEP, ...reachOf(hist), snapshot };
+}
+
+/** Page views per deepest step → how many got at least that far: reach[i] counts those whose deepest step is i or more. */
+export function reachOf(hist: Array<{ i: number; n: number }>): { views: number; reach: number[] } {
+  const top = hist.reduce((m, h) => Math.max(m, h.i), -1);
+  const reach = new Array<number>(top + 1).fill(0);
+  for (const h of hist) if (h.i >= 0) reach[h.i] += h.n;
+  for (let i = top - 1; i >= 0; i--) reach[i] += reach[i + 1];
+  return { views: reach[0] ?? 0, reach };
 }
 
 /** The newest recorded session of this device type that viewed `path` in the range. */

@@ -39,8 +39,8 @@ real users (real user monitoring, RUM). Events show up within seconds.
 - **Frustration signals:** the Clicks page ranks the elements where visitors got stuck: rage clicks (three or more
   within a second), dead clicks (the page did nothing for a second) and clicks followed by an error or a failed
   request, each with the recordings behind it.
-- **Heatmaps:** where visitors click on a page, for desktop or mobile, drawn over a snapshot of the page when
-  recordings are on.
+- **Heatmaps:** where visitors click on a page and how far down they scroll, for desktop or mobile, drawn over a
+  snapshot of the page when recordings are on.
 - **Retention:** cohorts of visitors by their first visit or first conversion, per day, week or month, and the share
   that came back after. Kept for 400 days, longer than raw events.
 - **Readable errors:** upload source maps from CI with `npx wgo-sourcemaps`, or ask your AI assistant to do it over
