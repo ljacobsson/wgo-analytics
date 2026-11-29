@@ -20,8 +20,8 @@ export function LogoLockup({ size = 34 }: { size?: number }) {
         <span className="text-[15.5px] font-semibold tracking-tight text-fg">WGO Analytics</span>
         <span className="text-[11.5px] font-medium text-muted">
           <b className="font-semibold text-accent">W</b>hat’s{' '}
-          <b className="font-semibold text-[color-mix(in_srgb,var(--accent)_50%,var(--accent2))]">G</b>oing{' '}
-          <b className="font-semibold text-accent2">O</b>n
+          <b className="font-semibold text-accent">G</b>oing{' '}
+          <b className="font-semibold text-accent">O</b>n
         </span>
       </div>
     </div>
