@@ -10,6 +10,7 @@ import type {
   RecordingsResponse, RecordingResponse, RecordingSettings, RecordingSettingsResponse, RecordingFilters, ProjectSite,
   Dashboard, DashboardInput, DashboardSummary, DashboardTile, MeasureNames, QueryResult, QuerySpec,
   FixRun, FixSettings, FixSettingsInput, GithubAppStatus, GithubManifestForm, GithubRepo, FixAgentAdmin, FixAgentConfigInput, FixTarget, FixTargetInfo, InstallFeatures, InstallSettings,
+  SiteCrawl, SiteFinding, SiteFindingCategory, SiteFindingStatus, SiteReview, SiteReviewSettings, SiteReviewSettingsInput, SiteReviewSummary,
 } from './contract';
 import type { SqlExport, SqlExportRequest, SqlRequest, SqlResult, SqlSchema } from './contract';
 import type { Survey, SurveyInput, SurveyResponse, SurveyResponsesPage, SurveyResults } from './contract';
@@ -766,7 +767,7 @@ export function useStartFix(pid: string) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (b: Record<string, unknown>) => api<FixRun>(`${base(pid)}/fixes`, { method: 'POST', body: b }),
-    onSettled: () => { void qc.invalidateQueries({ queryKey: ['fix-runs', pid] }); void qc.invalidateQueries({ queryKey: ['errors', pid] }); void qc.invalidateQueries({ queryKey: ['fix-settings', pid] }); },
+    onSettled: () => { void qc.invalidateQueries({ queryKey: ['fix-runs', pid] }); void qc.invalidateQueries({ queryKey: ['errors', pid] }); void qc.invalidateQueries({ queryKey: ['fix-settings', pid] }); void qc.invalidateQueries({ queryKey: ['site-findings', pid] }); },
   });
 }
 export function useCancelFix(pid: string) {
@@ -788,7 +789,7 @@ export function useSaveFixAgentAdmin() {
   });
 }
 /** The backend error a span or log stands for and its runs, polled like useFixRuns. */
-export const useFixTarget = (pid: string, t: Exclude<FixTarget, { kind: 'browser' }>, enabled: boolean) =>
+export const useFixTarget = (pid: string, t: Extract<FixTarget, { kind: 'span' | 'log' }>, enabled: boolean) =>
   useQuery({
     queryKey: ['fix-runs', pid, 'for', t] as const,
     queryFn: () => api<FixTargetInfo>(`${base(pid)}/fixes/for`, { params: { ...t } }),
@@ -797,7 +798,7 @@ export const useFixTarget = (pid: string, t: Exclude<FixTarget, { kind: 'browser
   });
 
 // ---------- install-wide switches (admins turn them on in the dashboard) ----------
-const NO_FEATURES: InstallFeatures = { fixAgent: false, mcp: false, slackApp: false };
+const NO_FEATURES: InstallFeatures = { fixAgent: false, mcp: false, slackApp: false, siteReview: false };
 /** What admins turned on for the whole install. */
 export const useFeatures = (): InstallFeatures => useMe().data?.features ?? NO_FEATURES;
 export const useInstall = (enabled = true) =>
@@ -882,5 +883,74 @@ export function useDeleteSurvey(pid: string) {
       qc.setQueryData<Survey[]>(surveysKey(pid), (cur) => cur?.filter((s) => s.id !== id));
     },
     onSettled: () => invalidateSurveys(qc, pid),
+  });
+}
+
+// ---------- site review ----------
+const srBase = (pid: string) => `${base(pid)}/site-review`;
+const LIVE_STATUS = (s: string | undefined) => s === 'queued' || s === 'running';
+export const useSiteReviewSettings = (pid: string, enabled = true) =>
+  useQuery({ queryKey: ['site-review-settings', pid] as const, queryFn: () => api<SiteReviewSettings>(`${srBase(pid)}/settings`), enabled, staleTime: 30_000 });
+export function useSaveSiteReviewSettings(pid: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: Partial<SiteReviewSettingsInput>) => api<SiteReviewSettings>(`${srBase(pid)}/settings`, { method: 'PATCH', body: input }),
+    onSuccess: (s) => qc.setQueryData(['site-review-settings', pid], s),
+  });
+}
+/** The latest crawl while it's cached (null: none), polled every 3 s while it's going. */
+export const useSiteCrawl = (pid: string, enabled = true) =>
+  useQuery({
+    queryKey: ['site-crawl', pid] as const, queryFn: () => api<SiteCrawl | null>(`${srBase(pid)}/crawl`), enabled, staleTime: 10_000,
+    refetchInterval: (q) => (LIVE_STATUS(q.state.data?.status) ? 3_000 : false),
+  });
+export function useStartCrawl(pid: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (force?: boolean) => api<SiteCrawl>(`${srBase(pid)}/crawl`, { method: 'POST', body: force ? { force: true } : {} }),
+    onSuccess: (c) => qc.setQueryData(['site-crawl', pid], c),
+  });
+}
+/** Recent reviews, newest first, polled while one is going. */
+export const useSiteReviews = (pid: string, enabled = true) =>
+  useQuery({
+    queryKey: ['site-reviews', pid] as const, queryFn: () => api<SiteReviewSummary[]>(`${srBase(pid)}/reviews`, { params: { limit: 30 } }), enabled, staleTime: 10_000,
+    refetchInterval: (q) => (q.state.data?.some((r) => LIVE_STATUS(r.status)) ? 3_000 : false),
+  });
+/** One review with its steps, polled while it's going. */
+export const useSiteReview = (pid: string, id: string | null, enabled = true) =>
+  useQuery({
+    queryKey: ['site-review', pid, id] as const, queryFn: () => api<SiteReview>(`${srBase(pid)}/reviews/${id}`), enabled: enabled && !!id, staleTime: 5_000,
+    refetchInterval: (q) => (LIVE_STATUS(q.state.data?.status) ? 3_000 : false),
+  });
+export interface SiteFindingsParams { status?: SiteFindingStatus | 'all'; categories?: SiteFindingCategory[]; reviewId?: string }
+export const useSiteFindings = (pid: string, p: SiteFindingsParams, enabled = true) =>
+  useQuery({
+    queryKey: ['site-findings', pid, p.status ?? 'open', [...(p.categories ?? [])].sort().join(','), p.reviewId ?? null] as const,
+    queryFn: () => api<SiteFinding[]>(`${srBase(pid)}/findings`, { params: { status: p.status ?? 'open', category: p.categories?.length ? p.categories.join(',') : undefined, reviewId: p.reviewId } }),
+    enabled, staleTime: 10_000, placeholderData: keepPreviousData,
+    refetchInterval: (q) => (q.state.data?.some((f) => LIVE_STATUS(f.fix?.status)) ? 5_000 : false),
+  });
+const invalidateSiteReview = (qc: QueryClient, pid: string) =>
+  Promise.all(['site-reviews', 'site-review', 'site-findings'].map((k) => qc.invalidateQueries({ queryKey: [k, pid] })));
+export function useStartReview(pid: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api<SiteReview>(`${srBase(pid)}/reviews`, { method: 'POST', body: {} }),
+    onSettled: () => invalidateSiteReview(qc, pid),
+  });
+}
+export function useCancelReview(pid: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api<SiteReview>(`${srBase(pid)}/reviews/${id}/cancel`, { method: 'POST' }),
+    onSettled: () => invalidateSiteReview(qc, pid),
+  });
+}
+export function useUpdateFindings(pid: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (b: { ids: string[]; status: 'open' | 'dismissed' | 'done'; note?: string }) => api<SiteFinding[]>(`${srBase(pid)}/findings`, { method: 'PATCH', body: b }),
+    onSettled: () => Promise.all([qc.invalidateQueries({ queryKey: ['site-findings', pid] }), qc.invalidateQueries({ queryKey: ['site-reviews', pid] })]),
   });
 }

@@ -21,6 +21,7 @@ import * as R from '../lib/recordings';
 import { READ_ROUTES } from '../lib/readRoutes';
 import * as S from '../lib/slack';
 import * as SITE from '../lib/sites';
+import * as SR from '../lib/siteReviews';
 import * as T from '../lib/triggers';
 import * as SUP from '../lib/suppressions';
 import * as M from '../lib/monitor';
@@ -311,6 +312,23 @@ async function route(method: string, parts: string[], q: Q, email: string, event
     if (!id && method === 'POST') return FX.startRun(pid, email, jsonBody(event));
     if (id && !action && method === 'GET') return FX.getRun(pid, id);
     if (id && action === 'cancel' && method === 'POST') return FX.cancelRun(pid, id);
+    throw new HttpError(405, 'Method not allowed');
+  }
+
+  // Site reviews (lib/siteReviews.ts): owners change the settings; any member crawls, starts reviews and triages findings
+  if (sub === 'site-review') {
+    const [what, id, action] = rest;
+    if (what === 'settings' && !id && method === 'PATCH') { await P.requireOwner(email, pid); return SR.saveSettings(pid, email, jsonBody(event)); }
+    await P.getProject(email, pid); // authorization: caller must be a member
+    if (what === 'settings' && !id && method === 'GET') return SR.getSettings(pid);
+    if (what === 'crawl' && !id && method === 'GET') return SR.getCrawl(pid);
+    if (what === 'crawl' && !id && method === 'POST') return SR.startCrawl(pid, email, jsonBody(event));
+    if (what === 'reviews' && !id && method === 'GET') return SR.listReviews(pid, q);
+    if (what === 'reviews' && !id && method === 'POST') return SR.startReview(pid, email, 'manual');
+    if (what === 'reviews' && id && !action && method === 'GET') return SR.getReview(pid, id);
+    if (what === 'reviews' && id && action === 'cancel' && method === 'POST') return SR.cancelReview(pid, id);
+    if (what === 'findings' && !id && method === 'GET') return SR.listFindings(pid, q);
+    if (what === 'findings' && !id && method === 'PATCH') return SR.updateFindings(pid, email, jsonBody(event));
     throw new HttpError(405, 'Method not allowed');
   }
 

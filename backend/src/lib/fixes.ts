@@ -8,6 +8,7 @@ import { buildInsert, execute, query } from './db';
 import { fixAgentEnabled, listRepos, Repo, REPO_RE, validBranch } from './github';
 import { HttpError } from './http';
 import { getJobState, setJobState } from './jobState';
+import { findingsForFix, fixFingerprint, fixMerged, linkFixRun } from './siteReviews';
 
 /**
  * The GitHub Agent's runs and per-project settings (see lib/github.ts for GitHub, lib/fixAgent/ for the agent).
@@ -114,7 +115,7 @@ const serviceMatches = (pattern: string, service: string) =>
  */
 export function routeRepo(repos: FixRepo[], kind: FixKind, service: string | null): FixRepo | null {
   if (!repos.length) return null;
-  if (kind === 'browser') return repos.find((r) => r.browser) ?? repos[0];
+  if (kind === 'browser' || kind === 'site') return repos.find((r) => r.browser) ?? repos[0];
   return (service ? repos.find((r) => r.services.some((p) => serviceMatches(p, service))) : undefined) ?? repos[0];
 }
 
@@ -292,6 +293,7 @@ async function refreshPrStates(pid: string, rows: RunRow[], now = Date.now(), ma
       const repo = await Repo.open(Number(s.installation_id), r.repo);
       r.pr_state = await repo.prState(r.pr_number!);
       await execute('UPDATE fix_runs SET pr_state = $3, pr_checked_at = now() WHERE project_id = $1 AND id = $2', [pid, r.id, r.pr_state]);
+      if (r.pr_state === 'merged' && r.kind === 'site') await fixMerged(pid, r.id);
     } catch (err) {
       console.warn(JSON.stringify({ msg: 'checking pull request failed', run: r.id, error: String(err) }));
     }
@@ -389,7 +391,7 @@ async function dispatch(projectId: string, runId: string): Promise<void> {
 /** GET /fixes/for: the error a span or log stands for, and the runs for it (any occurrence). */
 export async function targetInfo(pid: string, q: Record<string, string | undefined>): Promise<FixTargetInfo> {
   const target = parseTarget(q);
-  if (target.kind === 'browser') throw new HttpError(400, 'kind must be span or log');
+  if (target.kind === 'browser' || target.kind === 'site') throw new HttpError(400, 'kind must be span or log');
   const e = await resolveBackend(pid, target);
   if (!e) throw new HttpError(404, target.kind === 'span' ? 'Span not found' : 'Log not found');
   const [runs, repos] = await Promise.all([listRuns(pid, { fingerprint: e.fingerprint, limit: '10' }), projectRepos(pid)]);
@@ -416,6 +418,10 @@ export async function startRun(pid: string, by: string | null, body: Record<stri
     fingerprint = target.fingerprint;
     const [known] = await query('SELECT 1 FROM error_stacks WHERE project_id = $1 AND fingerprint = $2', [pid, fingerprint]);
     if (!known) throw new HttpError(404, 'No error group with a stack has that fingerprint');
+  } else if (target.kind === 'site') {
+    const found = await findingsForFix(pid, target.findingIds);
+    fingerprint = fixFingerprint(target.findingIds);
+    message = siteRunMessage(found);
   } else {
     const e = await resolveBackend(pid, target);
     if (!e) throw new HttpError(404, target.kind === 'span' ? 'Span not found' : 'Log not found');
@@ -438,6 +444,7 @@ export async function startRun(pid: string, by: string | null, body: Record<stri
      VALUES ($1, $2, $3, $4, $5, $6, $7, 'queued', '[]'::jsonb, $8, $9, $10)`,
     [pid, id, fingerprint, message, trigger, by, repo.fullName, (await effectiveConfig()).modelId, target.kind, JSON.stringify(target)],
   );
+  if (target.kind === 'site') await linkFixRun(pid, target.findingIds, id);
   try {
     await dispatch(pid, id);
   } catch (err) {
@@ -457,6 +464,14 @@ export async function runSettings(pid: string, repo: string): Promise<RunSetting
     installationId: Number(s.installation_id), repo: r.fullName, baseBranch: r.baseBranch, rootPath: r.rootPath,
     instructions: r.instructions, deniedPaths: r.deniedPaths, dashboardUrl: s.dashboard_url,
   };
+}
+
+/** How a run for site review findings shows in run lists: "Site review: 3 language fixes, 1 seo/geo fix". */
+export function siteRunMessage(found: Array<{ category: string; title: string }>): string {
+  if (found.length === 1) return `Site review: ${found[0].title}`.slice(0, 500);
+  const by = new Map<string, number>();
+  for (const f of found) by.set(f.category, (by.get(f.category) ?? 0) + 1);
+  return `Site review: ${[...by].map(([c, n]) => `${n} ${c.replace('_', '/')} fix${n === 1 ? '' : 'es'}`).join(', ')}`.slice(0, 500);
 }
 
 // ---------------------------------------------------------------- automatic runs

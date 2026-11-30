@@ -1,5 +1,6 @@
 import type { Destination, DestinationInput, DestinationLevel, RecordingSettings, TriggerDestination } from '../api/contract';
 import * as FIX from './fixes';
+import * as SR from './siteReview';
 import type { ClickAlias, ClickAliasInput, Device, Goal, GoalInput, Kiosk, KioskConfig, KioskState, Member, Project, SavedView, SavedViewInput, SlackIntegration, Trigger, TriggerInput, UptimeCheckInput } from '../api/contract';
 import * as D from './data';
 import { funnel } from './funnel';
@@ -495,6 +496,13 @@ export function handleApi(method: string, url: URL, body: unknown, email: string
         return FIX.fixApi(pid, project.role === 'owner', email, method, sub, parts, body, qp);
       } catch (e) {
         if (e instanceof FIX.FixMockError) throw new MockHttpError(e.status, e.message);
+        throw e;
+      }
+    case 'site-review':
+      try {
+        return SR.siteReviewApi(pid, project.role === 'owner', email, method, parts, body, qp, { enabled: FIX.features().siteReview, fixAgent: FIX.fixEnabled(pid), runSummary: (id) => FIX.runSummary(pid, id) });
+      } catch (e) {
+        if (e instanceof SR.SiteMockError) throw new MockHttpError(e.status, e.message);
         throw e;
       }
     case 'http-errors': return D.httpErrors(from, to, limit);

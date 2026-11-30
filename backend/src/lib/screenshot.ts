@@ -1,37 +1,45 @@
 import { lookup } from 'node:dns/promises';
 import { createRequire } from 'node:module';
 import { isIP } from 'node:net';
+import { pathToFileURL } from 'node:url';
 import type { Shooter } from './sites';
 import { isPublicHost } from './triggers';
 
 /**
- * Homepage screenshots with headless Chromium, for ScreenshotFunction only. puppeteer-core and @sparticuz/chromium
- * come from the Chromium layer (layers/chromium), loaded with require so they resolve through NODE_PATH like
- * DuckDB does; the small interfaces below are the parts of their API used here.
+ * Homepage screenshots with headless Chromium, for ScreenshotFunction (the site review crawler, lib/siteReview/browser.ts,
+ * starts the browser and guards its pages with the same code). puppeteer-core and @sparticuz/chromium
+ * come from the Chromium layer (layers/chromium), loaded by fromLayer; the small interfaces below are the parts of
+ * their API used here.
  *
  * Every request the page makes (the page itself, redirects, scripts, images) is checked first: only http(s) to
  * hosts whose name and every resolved address are public, so a site can't point the browser at the Lambda's own
  * localhost services.
  */
 interface Chromium { args: string[]; executablePath(): Promise<string>; setGraphicsMode: boolean }
-interface Req {
+export interface Req {
   url(): string;
   resourceType(): string;
+  isNavigationRequest(): boolean;
   isInterceptResolutionHandled(): boolean;
   abort(reason?: string): Promise<void>;
   continue(): Promise<void>;
 }
-interface Res { status(): number; headers(): Record<string, string>; content?(): Promise<Uint8Array>; buffer?(): Promise<Uint8Array> }
-interface Page {
+export interface Res { status(): number; url(): string; headers(): Record<string, string>; content?(): Promise<Uint8Array>; buffer?(): Promise<Uint8Array> }
+export interface Viewport { width: number; height: number; deviceScaleFactor: number; isMobile: boolean; hasTouch: boolean; isLandscape: boolean }
+export interface Page {
   setRequestInterception(on: boolean): Promise<void>;
   setUserAgent(ua: string): Promise<void>;
+  setViewport(v: Viewport): Promise<void>;
   on(event: 'request', fn: (r: Req) => void): void;
+  on(event: 'response', fn: (r: Res) => void): void;
+  on(event: 'console', fn: (m: { type(): string; text(): string }) => void): void;
+  on(event: 'pageerror', fn: (e: Error) => void): void;
   goto(url: string, opts: { waitUntil: string; timeout: number }): Promise<Res | null>;
   screenshot(opts: { type: 'jpeg'; quality: number }): Promise<Uint8Array>;
   evaluate<T>(expression: string): Promise<T>;
   close(): Promise<void>;
 }
-interface Browser { newPage(): Promise<Page>; userAgent(): Promise<string>; close(): Promise<void> }
+export interface Browser { newPage(): Promise<Page>; userAgent(): Promise<string>; close(): Promise<void> }
 interface Puppeteer {
   launch(opts: Record<string, unknown>): Promise<Browser>;
   defaultArgs(opts: { args: string[]; headless: 'shell' }): Promise<string[]> | string[];
@@ -83,7 +91,8 @@ export function isPublicIp(address: string): boolean {
   return !(a === '::' || a === '::1' || /^f[cd]/.test(a) || /^fe[89ab]/.test(a) || a.startsWith('::ffff:') || /^::\d/.test(a));
 }
 
-async function publicAddress(host: string, cache: Map<string, Promise<boolean>>): Promise<boolean> {
+/** Whether a host name and every address it resolves to are public (cached per page or crawl in `cache`). */
+export async function publicAddress(host: string, cache: Map<string, Promise<boolean>>): Promise<boolean> {
   const bare = host.replace(/^\[|\]$/g, '');
   if (isIP(bare)) return isPublicIp(bare);
   if (!isPublicHost(host)) return false;
@@ -95,42 +104,74 @@ async function publicAddress(host: string, cache: Map<string, Promise<boolean>>)
   return p;
 }
 
-export async function openBrowser(): Promise<{ shoot: Shooter; close: () => Promise<void> }> {
+/**
+ * Starts headless Chromium: the layer's build on Lambda, or a local Chrome at CHROME_PATH (development; puppeteer-core
+ * must then resolve, e.g. through NODE_PATH). The user agent is a regular Chrome one: some sites turn
+ * "HeadlessChrome" away.
+ */
+/**
+ * A package from the Chromium layer. puppeteer-core is an ES module only (its "require" export points at ESM too),
+ * which the bundled CommonJS handlers can't require() on Lambda's Node. import() can load it, but bare specifiers in
+ * import() don't look in NODE_PATH, where the layer is: so the file is found the CommonJS way and imported by URL.
+ * The specifier is a variable, so esbuild leaves the import() alone instead of turning it back into a require.
+ */
+export async function fromLayer<T>(name: string): Promise<T> {
   const req = typeof require === 'function' ? require : createRequire(import.meta.url);
-  const chromium = req('@sparticuz/chromium') as { default?: Chromium } & Chromium;
-  const cr = chromium.default ?? chromium;
-  const pptr = req('puppeteer-core') as { default?: Puppeteer } & Puppeteer;
-  const puppeteer = pptr.default ?? pptr;
-  cr.setGraphicsMode = false;
-  const browser = await puppeteer.launch({
-    args: await puppeteer.defaultArgs({ args: cr.args, headless: 'shell' }),
-    executablePath: await cr.executablePath(),
-    headless: 'shell',
-    defaultViewport: { width: WIDTH, height: HEIGHT, deviceScaleFactor: SCALE, isMobile: false, hasTouch: false, isLandscape: true },
-  });
-  // a regular Chrome user agent: some sites turn "HeadlessChrome" away
+  const url = pathToFileURL(req.resolve(name)).href;
+  const mod = (await import(url)) as { default?: T } & T;
+  return (mod.default ?? mod) as T;
+}
+
+export async function launchBrowser(viewport: Viewport): Promise<{ browser: Browser; ua: string }> {
+  const puppeteer = await fromLayer<Puppeteer>('puppeteer-core');
+  let browser: Browser;
+  if (process.env.CHROME_PATH) {
+    browser = await puppeteer.launch({ executablePath: process.env.CHROME_PATH, headless: 'shell', args: ['--no-sandbox'], defaultViewport: viewport });
+  } else {
+    const cr = await fromLayer<Chromium>('@sparticuz/chromium');
+    cr.setGraphicsMode = false;
+    browser = await puppeteer.launch({
+      args: await puppeteer.defaultArgs({ args: cr.args, headless: 'shell' }),
+      executablePath: await cr.executablePath(),
+      headless: 'shell',
+      defaultViewport: viewport,
+    });
+  }
   const ua = (await browser.userAgent()).replace('HeadlessChrome', 'Chrome');
+  return { browser, ua };
+}
+
+/**
+ * Checks every request the page makes before it goes out: data/blob URLs and http(s) to public hosts only (no
+ * credentials in the URL, no media), and whatever `allow` refuses is aborted too.
+ */
+export async function guardPage(page: Page, dns: Map<string, Promise<boolean>>, allow?: (u: URL, req: Req) => boolean): Promise<void> {
+  await page.setRequestInterception(true);
+  page.on('request', (req) => {
+    void (async () => {
+      if (req.isInterceptResolutionHandled()) return;
+      let ok = false;
+      try {
+        const u = new URL(req.url());
+        if (u.protocol === 'data:' || u.protocol === 'blob:') ok = true;
+        else ok = (u.protocol === 'http:' || u.protocol === 'https:') && !u.username && req.resourceType() !== 'media' && (!allow || allow(u, req)) && await publicAddress(u.hostname, dns);
+      } catch {
+        ok = false;
+      }
+      await (ok ? req.continue() : req.abort('blockedbyclient')).catch(() => undefined);
+    })();
+  });
+}
+
+export async function openBrowser(): Promise<{ shoot: Shooter; close: () => Promise<void> }> {
+  const { browser, ua } = await launchBrowser({ width: WIDTH, height: HEIGHT, deviceScaleFactor: SCALE, isMobile: false, hasTouch: false, isLandscape: true });
 
   const shoot: Shooter = async (origin) => {
     const page = await browser.newPage();
     const dns = new Map<string, Promise<boolean>>();
     try {
       await page.setUserAgent(ua);
-      await page.setRequestInterception(true);
-      page.on('request', (req) => {
-        void (async () => {
-          if (req.isInterceptResolutionHandled()) return;
-          let ok = false;
-          try {
-            const u = new URL(req.url());
-            if (u.protocol === 'data:' || u.protocol === 'blob:') ok = true;
-            else ok = (u.protocol === 'http:' || u.protocol === 'https:') && !u.username && req.resourceType() !== 'media' && await publicAddress(u.hostname, dns);
-          } catch {
-            ok = false;
-          }
-          await (ok ? req.continue() : req.abort('blockedbyclient')).catch(() => undefined);
-        })();
-      });
+      await guardPage(page, dns);
       const res = await page.goto(origin + '/', { waitUntil: 'load', timeout: NAV_TIMEOUT_MS });
       if (!res) throw new Error('no response');
       if (res.status() < 200 || res.status() >= 300) throw new Error(`the homepage answered ${res.status()}`);

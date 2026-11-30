@@ -8,7 +8,7 @@ import { useProject } from '../lib/project';
 import { FixAgentSettings } from './FixAgent';
 import { AgentSwitchCard } from './InstallAdmin';
 import { fmtNum, relTime } from '../lib/format';
-import { Button, Card, CardHeader, EmptyState, ErrorState, Field, Segmented, Skeleton, useToast } from '../ui/kit';
+import { Button, Card, CardHeader, EmptyState, ErrorState, Field, Segmented, Skeleton, Switch, useToast } from '../ui/kit';
 
 /**
  * Admins: which model the GitHub Agent uses for every project (Claude on Bedrock or the Claude API with the install's
@@ -41,9 +41,33 @@ export function GithubAgentPage() {
   return (
     <div className="mx-auto max-w-[920px] space-y-4">
       <AgentSwitchCard />
+      {admin && <SiteReviewSwitchCard />}
       {on && <FixAgentSettings />}
       {admin ? <InstallSettings /> : <ModelNote />}
     </div>
+  );
+}
+
+/** Admins: turn Site reviews on or off for the whole install, and what they cost this month. */
+function SiteReviewSwitchCard() {
+  const admin = useFixAgentAdmin();
+  const save = useSaveFixAgentAdmin();
+  const toast = useToast();
+  const on = admin.data?.siteReview ?? false;
+  const u = admin.data?.siteReviewUsage;
+  const flip = (v: boolean) => save.mutate({ siteReview: v }, {
+    onSuccess: () => toast({ title: v ? 'Site reviews are on' : 'Site reviews are off', body: v ? 'Members see Site review in the menu and can run reviews.' : 'No new reviews start, and members don’t see the page.', tone: 'good' }),
+    onError: (er) => toast({ title: 'Couldn’t change Site reviews', body: (er as Error).message, tone: 'bad' }),
+  });
+  return (
+    <Card>
+      <CardHeader title="Site reviews for this WGO" sub="Only admins see this. Off: no reviews start, and members don’t see the Site review page."
+        right={admin.data ? <Switch checked={on} onChange={(v) => !save.isPending && flip(v)} label={<span className="text-[12.5px] text-fg">{on ? 'On' : 'Off'}</span>} /> : undefined} />
+      <div className="space-y-2 px-4 pb-4 text-[12.5px] leading-relaxed text-muted">
+        <p>An agent opens each project’s public website in a headless browser, combines what it sees with the project’s traffic and lists improvements: typos, search and AI-answer visibility, conversion and more. Reviews run on the same model as the GitHub Agent (set below), so they use the same Bedrock access or Claude API key.</p>
+        {u && <p className="text-fg">This month: {fmtNum(u.reviews)} review{u.reviews === 1 ? '' : 's'}, about {usd(u.costUsd)}.</p>}
+      </div>
+    </Card>
   );
 }
 

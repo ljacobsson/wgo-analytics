@@ -66,6 +66,7 @@ export const FUNCTIONS: Record<string, { category: CostCategory; memoryMb: numbe
   MigrateFunction: { category: 'other', memoryMb: 1024 },
   // named `${stack}-FixAgentFunction-run` (see template.yaml), so it matches like the generated names
   FixAgentFunction: { category: 'other', memoryMb: 2048 },
+  SiteReviewFunction: { category: 'other', memoryMb: 3008 },
   GithubFunction: { category: 'other', memoryMb: 256 },
 };
 

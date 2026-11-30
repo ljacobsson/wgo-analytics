@@ -607,4 +607,89 @@ export const SCHEMA_STATEMENTS: string[] = [
 
   // development traffic dropped at ingest: DevTrafficSettings JSON, NULL = keep everything (see lib/devTraffic.ts)
   `ALTER TABLE projects ADD COLUMN IF NOT EXISTS dev_traffic jsonb`,
+
+  // Site reviews (lib/siteReviews.ts): a project's settings (exclude: path globs; categories: SiteFindingCategory[])
+  `CREATE TABLE IF NOT EXISTS site_review_settings (
+     project_id uuid PRIMARY KEY,
+     schedule text NOT NULL DEFAULT 'off',
+     weekday int NOT NULL DEFAULT 1,
+     monthday int NOT NULL DEFAULT 1,
+     hour int NOT NULL DEFAULT 6,
+     tz text NOT NULL DEFAULT 'UTC',
+     exclude jsonb,
+     max_pages int NOT NULL DEFAULT 25,
+     categories jsonb,
+     instructions text,
+     last_slot timestamptz,
+     updated_by text,
+     updated_at timestamptz NOT NULL DEFAULT now()
+   )`,
+  // a crawl of the project's site without the model; data_key is its snapshot (gzipped JSON) in the data bucket.
+  // Cached for 3 hours: setup shows its pages, a review started meanwhile reuses it.
+  `CREATE TABLE IF NOT EXISTS site_crawls (
+     project_id uuid NOT NULL,
+     id uuid NOT NULL,
+     status text NOT NULL,
+     origin text NOT NULL,
+     pages jsonb,
+     data_key text,
+     error text,
+     requested_by text,
+     created_at timestamptz NOT NULL DEFAULT now(),
+     finished_at timestamptz,
+     PRIMARY KEY (project_id, id)
+   )`,
+  `CREATE INDEX ASYNC IF NOT EXISTS site_crawls_created_idx ON site_crawls (project_id, created_at)`,
+  // one review per row (counts: {pages, found, stillOpen, resolved})
+  `CREATE TABLE IF NOT EXISTS site_reviews (
+     project_id uuid NOT NULL,
+     id uuid NOT NULL,
+     trigger text NOT NULL,
+     requested_by text,
+     status text NOT NULL,
+     origin text NOT NULL,
+     crawl_id uuid,
+     model_id text NOT NULL,
+     summary text,
+     counts jsonb,
+     steps jsonb,
+     input_tokens bigint NOT NULL DEFAULT 0,
+     output_tokens bigint NOT NULL DEFAULT 0,
+     cost_usd double precision,
+     error text,
+     created_at timestamptz NOT NULL DEFAULT now(),
+     started_at timestamptz,
+     finished_at timestamptz,
+     PRIMARY KEY (project_id, id)
+   )`,
+  `CREATE INDEX ASYNC IF NOT EXISTS site_reviews_created_idx ON site_reviews (project_id, created_at)`,
+  // what reviews found; `key` matches a finding across reviews (rule:path for fixed checks, the finding's own id for
+  // the agent's, which names it as previous_id when it sees it again)
+  `CREATE TABLE IF NOT EXISTS site_findings (
+     project_id uuid NOT NULL,
+     id uuid NOT NULL,
+     key text NOT NULL,
+     review_id uuid NOT NULL,
+     last_review_id uuid NOT NULL,
+     category text NOT NULL,
+     severity text NOT NULL,
+     path text NOT NULL,
+     title text NOT NULL,
+     evidence text NOT NULL,
+     suggestion text NOT NULL,
+     before_text text,
+     after_text text,
+     impact int NOT NULL DEFAULT 0,
+     source text NOT NULL,
+     status text NOT NULL,
+     status_by text,
+     status_note text,
+     status_at timestamptz,
+     fix_run_id uuid,
+     created_at timestamptz NOT NULL DEFAULT now(),
+     last_seen_at timestamptz NOT NULL DEFAULT now(),
+     PRIMARY KEY (project_id, id)
+   )`,
+  `CREATE INDEX ASYNC IF NOT EXISTS site_findings_status_idx ON site_findings (project_id, status)`,
+  `CREATE INDEX ASYNC IF NOT EXISTS site_findings_key_idx ON site_findings (project_id, key)`,
 ];

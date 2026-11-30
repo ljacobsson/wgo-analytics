@@ -1,4 +1,5 @@
-import type { InstallFeatures, InstallSettings, FixTarget, FixTargetInfo, ErrorGroup, FixAgentAdmin, FixAgentConfig, FixAgentConfigInput, FixModelOption, FixRun, FixSettings, FixSettingsInput, FixStep, FixUsageRow, GithubAppStatus } from '../api/contract';
+import * as SR from './siteReview';
+import type { InstallFeatures, InstallSettings, FixTarget, FixTargetInfo, ErrorGroup, FixAgentAdmin, FixAgentConfig, FixAgentConfigInput, FixModelOption, FixRun, FixSettings, FixSettingsInput, FixStep, FixSummary, FixUsageRow, GithubAppStatus } from '../api/contract';
 
 /**
  * The GitHub Agent in mock mode. The GitHub App exists already (?mock_noapp shows the "create" step), installing it
@@ -48,14 +49,16 @@ function advance(r: FixRun, now = Date.now()): FixRun {
   const steps: FixStep[] = STEPS.filter(([at]) => at <= t).map(([at, tool, summary]) => ({ ts: new Date(Date.parse(r.createdAt) + at * 1000).toISOString(), tool, summary }));
   if (t < 2.5) return r;
   if (t < DONE_S) return { ...r, status: 'running', startedAt: new Date(Date.parse(r.createdAt) + 2500).toISOString(), steps, inputTokens: Math.round(t * 9000), outputTokens: Math.round(t * 180) };
-  const fixed = !/Script error|ResizeObserver/i.test(r.message ?? '');
+  const fixed = r.kind === 'site' || !/Script error|ResizeObserver/i.test(r.message ?? '');
   const n = 40 + (Date.parse(r.createdAt) % 50);
   return {
     ...r, status: fixed ? 'pr_opened' : 'no_fix', steps: [...steps, { ts: new Date().toISOString(), tool: 'commit', summary: '2 files' }, { ts: new Date().toISOString(), tool: 'pull_request', summary: `#${n}` }].slice(0, fixed ? undefined : steps.length),
     startedAt: new Date(Date.parse(r.createdAt) + 2500).toISOString(), finishedAt: new Date(Date.parse(r.createdAt) + DONE_S * 1000).toISOString(),
     inputTokens: 148_000, outputTokens: 3_900, costUsd: 0.31,
     ...(fixed ? { prNumber: n, prUrl: `https://github.com/acme/storefront/pull/${n}`, prState: 'open' as const, branch: `wgo-fix/${r.fingerprint.slice(0, 12)}-${r.runId.slice(0, 8)}` } : {}),
-    result: fixed
+    result: r.kind === 'site'
+      ? { outcome: 'fixed', rootCause: '', summary: 'Applied the selected site review findings: corrected the text, and left the findings it could not change in the code for you to look at.', confidence: 'high', testsAdded: false, files: ['src/pages/pricing.tsx', 'src/pages/about.tsx'], prTitle: r.message ?? 'Site review fixes' }
+      : fixed
       ? { outcome: 'fixed', rootCause: 'computeTotal assumes every cart line still has its product. When a product is removed from the catalog while it sits in someone\'s cart, the line keeps its quantity but product is undefined, so reading product.price throws.', summary: 'Skip cart lines whose product no longer exists when computing the total, the same way the cart page already hides them. Added a test with a line whose product was removed.', confidence: 'high', testsAdded: true, files: ['src/lib/cart.ts', 'src/lib/cart.test.ts'] }
       : { outcome: 'not_fixable', rootCause: 'The error comes from a third-party script (no frames in this repository).', summary: 'Every frame of the stack is in a script loaded from another origin, so there is nothing to change here. Consider suppressing it.', confidence: 'medium', testsAdded: false, files: [] },
   };
@@ -107,16 +110,21 @@ export function fixApi(pid: string, owner: boolean, email: string, method: strin
     }
     if (id === 'for' && method === 'GET') {
       const t = targetOf(qp);
-      const fp = `${t.kind}:${t.kind === 'span' ? t.spanId : t.kind === 'log' ? t.logId : ''}`;
+      const fp = `${t.kind}:${t.kind === 'span' ? t.spanId : t.logId}`;
       const repos = settingsOf(pid, st, email).repos;
       const repo = (repos.find((r) => r.services.some((x) => x === 'cart-service' || (x.endsWith('*') && 'cart-service'.startsWith(x.slice(0, -1))))) ?? repos[0])?.fullName ?? null;
       return { fingerprint: fp, message: t.kind === 'span' ? 'TypeError: Cannot read properties of undefined (reading \'sku\')' : 'Unhandled error in request handler', service: 'cart-service', hasStack: true, repo, runs: st.runs.filter((r) => r.fingerprint === fp) } satisfies FixTargetInfo;
     }
     if (!id && method === 'POST') {
       const s = settingsOf(pid, st, email);
-      const raw = body as { fingerprint?: string; message?: string; kind?: string };
-      const target: FixTarget = raw.kind === 'span' || raw.kind === 'log' ? targetOf((k) => (body as Record<string, string | undefined>)[k]) : { kind: 'browser', fingerprint: raw.fingerprint ?? '' };
-      const b = target.kind === 'browser' ? { fingerprint: target.fingerprint, message: raw.message }
+      const raw = body as { fingerprint?: string; message?: string; kind?: string; findingIds?: string[] };
+      let siteMessage = '';
+      if (raw.kind === 'site') {
+        if (!s.enabled || !s.repos.length) throw new FixMockError(409, 'The GitHub Agent is off for this project: a project owner turns it on on the GitHub Agent page');
+        try { siteMessage = SR.siteRunMessage(SR.openFindings(pid, raw.findingIds)); } catch (e) { if (e instanceof SR.SiteMockError) throw new FixMockError(e.status, e.message); throw e; }
+      }
+      const target: FixTarget = raw.kind === 'site' ? { kind: 'site', findingIds: raw.findingIds ?? [] } : raw.kind === 'span' || raw.kind === 'log' ? targetOf((k) => (body as Record<string, string | undefined>)[k]) : { kind: 'browser', fingerprint: raw.fingerprint ?? '' };
+      const b = target.kind === 'site' ? { fingerprint: `site:${[...target.findingIds].sort().join(',')}`, message: siteMessage } : target.kind === 'browser' ? { fingerprint: target.fingerprint, message: raw.message }
         : { fingerprint: `${target.kind}:${target.kind === 'span' ? target.spanId : target.logId}`, message: `cart-service: ${target.kind === 'span' ? 'TypeError: Cannot read properties of undefined (reading \'sku\')' : 'Unhandled error in request handler'}` };
       if (!s.enabled || !s.repos.length) throw new FixMockError(409, 'The GitHub Agent is off for this project: a project owner turns it on on the GitHub Agent page');
       const prev = st.runs.filter((r) => r.fingerprint === b.fingerprint);
@@ -130,6 +138,7 @@ export function fixApi(pid: string, owner: boolean, email: string, method: strin
       };
       st.runs.unshift(run);
       save(pid, st);
+      if (target.kind === 'site') SR.linkFix(pid, target.findingIds, { runId: run.runId, status: run.status, prUrl: null, prNumber: null, prState: null });
       return run;
     }
     const run = st.runs.find((r) => r.runId === id);
@@ -165,6 +174,11 @@ export function fixAdminApi(method: string, body: unknown, email: string, projec
     saveFeatures({ fixAgent: b.enabled === true });
     if (b.provider === undefined && b.modelId === undefined && b.effort === undefined && b.apiKey === undefined) return fixAdminApi('GET', null, email, projects, admin);
   }
+  if (method === 'PATCH' && (body as Partial<FixAgentConfigInput>).siteReview !== undefined) {
+    const b = body as Partial<FixAgentConfigInput>;
+    saveFeatures({ siteReview: b.siteReview === true });
+    if (b.provider === undefined && b.modelId === undefined && b.effort === undefined && b.apiKey === undefined) return fixAdminApi('GET', null, email, projects, admin);
+  }
   if (method === 'PATCH') {
     const b = body as Partial<FixAgentConfigInput>;
     const provider = b.provider ?? c.provider;
@@ -187,10 +201,11 @@ export function fixAdminApi(method: string, body: unknown, email: string, projec
   return {
     enabled: features().fixAgent, config: c, models: MODELS, usage: { since: since.toISOString(), total, projects: rows }, projectsOn: projects.filter((p) => load(p.id).settings?.enabled).length + 2,
     app: githubApp(email, true).app,
+    siteReview: features().siteReview, siteReviewUsage: SR.usage(projects.map((p) => p.id)),
   };
 }
 
-function targetOf(get: (k: string) => string | undefined): Exclude<FixTarget, { kind: 'browser' }> {
+function targetOf(get: (k: string) => string | undefined): Extract<FixTarget, { kind: 'span' | 'log' }> {
   if (get('kind') === 'log') return { kind: 'log', logId: get('logId') ?? '', at: get('at') ?? '' };
   if (get('kind') === 'span') return { kind: 'span', traceId: get('traceId') ?? '', spanId: get('spanId') ?? '', at: get('at') };
   throw new FixMockError(400, 'kind must be span or log');
@@ -199,15 +214,15 @@ function targetOf(get: (k: string) => string | undefined): Exclude<FixTarget, { 
 // ---------------------------------------------------------------- install-wide switches (admins)
 
 const FEATURES_KEY = 'wgo-mock-install';
-interface MockInstall { fixAgent: boolean; mcp: boolean; slackClientId: string | null }
+interface MockInstall { fixAgent: boolean; mcp: boolean; siteReview: boolean; slackClientId: string | null }
 const install = (): MockInstall => {
-  try { return { fixAgent: false, mcp: true, slackClientId: null, ...(JSON.parse(localStorage.getItem(FEATURES_KEY) ?? '{}') as Partial<MockInstall>) }; } catch { return { fixAgent: false, mcp: true, slackClientId: null }; }
+  try { return { fixAgent: false, mcp: true, siteReview: true, slackClientId: null, ...(JSON.parse(localStorage.getItem(FEATURES_KEY) ?? '{}') as Partial<MockInstall>) }; } catch { return { fixAgent: false, mcp: true, siteReview: true, slackClientId: null }; }
 };
 const saveFeatures = (p: Partial<MockInstall>) => localStorage.setItem(FEATURES_KEY, JSON.stringify({ ...install(), ...p }));
 /** ?mock_agent turns the GitHub Agent on for a fresh browser. */
 export function features(): InstallFeatures {
   const i = install();
-  return { fixAgent: i.fixAgent || new URLSearchParams(location.search).has('mock_agent'), mcp: i.mcp, slackApp: !!i.slackClientId };
+  return { fixAgent: i.fixAgent || new URLSearchParams(location.search).has('mock_agent'), mcp: i.mcp, slackApp: !!i.slackClientId, siteReview: i.siteReview };
 }
 
 export function installApi(method: string, sub: string | undefined, body: unknown, admin: boolean): InstallSettings {
@@ -226,6 +241,16 @@ export function installApi(method: string, sub: string | undefined, body: unknow
     slack: { clientId: i.slackClientId, secretSet: !!i.slackClientId, fromEnv: false, redirectUrl: 'https://abc123.execute-api.eu-west-1.amazonaws.com/slack/callback', createAppUrl: 'https://api.slack.com/apps?new_app=1' },
     mcpUrl: `${location.origin}/mcp`,
   };
+}
+
+/** Whether a project's GitHub Agent is set up (for Site review's "Fix with GitHub Agent"). */
+export const fixEnabled = (pid: string): boolean => !!load(pid).settings?.enabled && (load(pid).settings?.repos.length ?? 0) > 0;
+/** A run's status as findings show it. */
+export function runSummary(pid: string, runId: string): FixSummary | null {
+  const r = load(pid).runs.find((x) => x.runId === runId);
+  if (!r) return null;
+  const a = advance(r);
+  return { runId: a.runId, status: a.status, prUrl: a.prUrl, prNumber: a.prNumber, prState: a.prState };
 }
 
 const s0 = (pid: string, st: State, email: string) => settingsOf(pid, st, email);

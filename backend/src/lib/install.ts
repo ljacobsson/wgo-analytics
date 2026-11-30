@@ -2,7 +2,7 @@ import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
 import type { InstallFeatures, InstallSettings } from '../contract';
 import { requireAdmin } from './admins';
 import { HttpError } from './http';
-import { fixAgentOn, getSecret, getSetting, mcpOn, putSecret, setSetting, slackApp, type McpSetting, type SlackAppSetting } from './installSettings';
+import { fixAgentOn, getSecret, getSetting, mcpOn, putSecret, setSetting, siteReviewOn, slackApp, type McpSetting, type SlackAppSetting } from './installSettings';
 import { createAppUrl, redirectUrl } from './slack';
 
 /**
@@ -11,8 +11,8 @@ import { createAppUrl, redirectUrl } from './slack';
  */
 
 export async function features(): Promise<InstallFeatures> {
-  const [fixAgent, mcp, slack] = await Promise.all([fixAgentOn(), mcpOn(), slackApp()]);
-  return { fixAgent, mcp, slackApp: !!slack };
+  const [fixAgent, mcp, slack, siteReview] = await Promise.all([fixAgentOn(), mcpOn(), slackApp(), siteReviewOn()]);
+  return { fixAgent, mcp, slackApp: !!slack, siteReview };
 }
 
 export async function getInstall(email: string, apiDomain: string, dashboard: string | null): Promise<InstallSettings> {

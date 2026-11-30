@@ -1,0 +1,312 @@
+/**
+ * Site reviews end to end, without Bedrock or a browser: settings, crawls and reviews through the API, a fake browser
+ * serving a small site, and a scripted model driving the real Strands agent loop and the review tools.
+ */
+import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from 'aws-lambda';
+import { Model, type Message, type ModelStreamEvent } from '@strands-agents/sdk';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Extracted, FetchText, RenderedPage, SiteBrowser } from '../src/lib/siteReview/browser';
+
+vi.mock('../src/lib/live', () => ({ fanOut: vi.fn(async () => {}) }));
+
+const invoked: Array<{ FunctionName: string; Payload: { mode: string; projectId: string; id: string } }> = [];
+vi.mock('@aws-sdk/client-lambda', () => ({
+  LambdaClient: class { async send(cmd: { input: { FunctionName: string; Payload: Uint8Array } }) { invoked.push({ FunctionName: cmd.input.FunctionName, Payload: JSON.parse(Buffer.from(cmd.input.Payload).toString()) }); return {}; } },
+  InvokeCommand: class { constructor(public input: unknown) {} },
+}));
+
+type Turn = { tools?: Array<{ name: string; input: object }>; text?: string };
+class ScriptedModel extends Model {
+  seen: Message[][] = [];
+  constructor(private readonly turns: Array<Turn | ((messages: Message[]) => Turn)>) { super(); }
+  updateConfig() {}
+  getConfig() { return { modelId: 'scripted' }; }
+  async *stream(messages: Message[]): AsyncIterable<ModelStreamEvent> {
+    this.seen.push([...messages]);
+    const next = this.turns.shift() ?? { text: 'Done.' };
+    const t = typeof next === 'function' ? next(messages) : next;
+    yield { type: 'modelMessageStartEvent', role: 'assistant' };
+    if (t.text) {
+      yield { type: 'modelContentBlockStartEvent' };
+      yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'textDelta', text: t.text } };
+      yield { type: 'modelContentBlockStopEvent' };
+    }
+    for (const [i, call] of (t.tools ?? []).entries()) {
+      yield { type: 'modelContentBlockStartEvent', start: { type: 'toolUseStart', name: call.name, toolUseId: `t${this.seen.length}-${i}` } };
+      yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'toolUseInputDelta', input: JSON.stringify(call.input) } };
+      yield { type: 'modelContentBlockStopEvent' };
+    }
+    yield { type: 'modelMessageStopEvent', stopReason: t.tools?.length ? 'toolUse' : 'endTurn' };
+    yield { type: 'modelMetadataEvent', usage: { inputTokens: 2000, outputTokens: 200, totalTokens: 2200 } };
+  }
+}
+
+/** Tool results the model was sent last: text, or "[image]" for an image block. */
+const lastResults = (messages: Message[]): Array<{ status: string; text: string }> => {
+  const last = messages[messages.length - 1];
+  return (last?.content ?? []).filter((b) => b.type === 'toolResultBlock').map((b) => {
+    const r = b as unknown as { status: string; content: Array<{ type?: string; text?: string; json?: unknown }> };
+    return { status: r.status, text: r.content.map((c) => (c.type === 'imageBlock' ? '[image]' : c.text ?? JSON.stringify(c.json))).join('') };
+  });
+};
+
+const RUN = !!process.env.DATABASE_URL;
+const d = RUN ? describe : describe.skip;
+
+d('Site reviews (PostgreSQL)', async () => {
+  if (!process.env.DATABASE_URL) return;
+  const BASE = process.env.DATABASE_URL;
+  const isolated = new URL(BASE);
+  isolated.searchParams.set('options', '-c search_path=sitereview_test');
+  process.env.DATABASE_URL = isolated.toString();
+  process.env.SITE_REVIEW_FUNCTION = 'wgo-SiteReviewFunction-run';
+  process.env.FIX_MODEL_ID = 'global.anthropic.claude-sonnet-5-5';
+  const { Client } = await import('pg');
+  const { query, execute, closeDb } = await import('../src/lib/db');
+  const { SCHEMA_STATEMENTS } = await import('../src/lib/schema');
+  const ingest = (await import('../src/handlers/ingest')).handler;
+  const api = (await import('../src/handlers/api')).handler;
+  const { runCrawl, runReview } = await import('../src/lib/siteReview/run');
+  const SR = await import('../src/lib/siteReviews');
+  const { forgetSettings } = await import('../src/lib/installSettings');
+
+  const OWNER = 'owner@example.com';
+  const MEMBER = 'member@example.com';
+  let pid = '';
+  let writeKey = '';
+  const ev = (method: string, path: string, body?: string, q?: Record<string, string>, email = OWNER) => ({
+    rawPath: path, headers: { origin: 'https://wgo.example.com' }, queryStringParameters: q, body, isBase64Encoded: false,
+    requestContext: { http: { method }, domainName: 'api.example.com', authorizer: { jwt: { claims: { email } } } },
+  }) as unknown as APIGatewayProxyEventV2;
+  const call = async (method: string, path: string, body?: object, q?: Record<string, string>, email = OWNER) => {
+    const res = (await api(ev(method, path, body && JSON.stringify(body), q, email) as never)) as APIGatewayProxyStructuredResultV2;
+    return { status: res.statusCode!, body: JSON.parse(res.body as string) };
+  };
+  const sr = (p: string) => `/api/projects/${pid}/site-review/${p}`;
+
+  // the site: a home page with a stale copyright year, a pricing page with a typo, an about page
+  const page = (o: Partial<Extracted>): Extracted => ({
+    title: 'Shop: things you need, delivered', description: 'Everything for your home, delivered tomorrow. Free returns within 30 days on every order.',
+    canonical: null, robots: null, lang: 'en', viewport: 'width=device-width', og: {}, jsonLd: ['Organization'], headings: [{ level: 1, text: 'Shop' }],
+    links: [], images: [], unlabeled: [], ctas: [{ text: 'Buy now', top: 1400 }], pageHeight: 3000, viewportHeight: 800, heavy: [], totalKb: 800,
+    text: 'Welcome. © 2023 Shop AB', words: 4, ...o,
+  });
+  let site: Record<string, Extracted> = {};
+  const resetSite = () => {
+    site = {
+      '/': page({ links: [{ href: 'https://shop.test/pricing', text: 'Pricing' }, { href: 'https://shop.test/about', text: 'About' }, { href: 'https://shop.test/blog/1', text: 'Blog' }] }),
+      '/pricing': page({ title: 'Pricing', text: 'Our plans are the cheapest you will recieve anywhere.', headings: [{ level: 1, text: 'Pricing' }] }),
+      '/about': page({ title: 'About us', description: null }),
+      '/blog/1': page({ title: 'A blog post' }),
+    };
+  };
+  const renders: string[] = [];
+  const browser = async (): Promise<SiteBrowser> => ({
+    async render(url, opts) {
+      const path = new URL(url).pathname;
+      if (!opts?.mobile) renders.push(path);
+      const data = site[path] ?? null;
+      return { status: data ? 200 : 404, finalUrl: url, contentType: 'text/html', data: opts?.extract === false ? null : data, consoleErrors: [], failed: [], loadMs: 5,
+        screenshot: opts?.screenshot ? new Uint8Array([0xff, 0xd8, 0xff, 0xd9]) : null, error: null } satisfies RenderedPage;
+    },
+    async close() {},
+  });
+  const fetchText: FetchText = async (url) => ({ status: url.endsWith('/robots.txt') ? 200 : 404, finalUrl: url, contentType: 'text/plain', text: url.endsWith('/robots.txt') ? 'User-agent: *\nAllow: /' : null });
+
+  beforeAll(async () => {
+    const admin = new Client({ connectionString: BASE });
+    await admin.connect();
+    await admin.query('DROP SCHEMA IF EXISTS sitereview_test CASCADE');
+    await admin.query('CREATE SCHEMA sitereview_test');
+    await admin.end();
+    for (const sql of SCHEMA_STATEMENTS) await query(sql.replace(' ASYNC ', ' '));
+    const created = await call('POST', '/api/projects', { name: 'Shop' });
+    pid = created.body.id;
+    writeKey = created.body.writeKey;
+    expect((await call('POST', `/api/projects/${pid}/members`, { email: MEMBER })).status).toBe(200);
+    // traffic: /pricing is the most viewed page
+    const now = Date.now();
+    for (const [s, paths] of [['s1', ['/', '/pricing']], ['s2', ['/pricing']], ['s3', ['/pricing', '/about']]] as const) {
+      const batch = { k: writeKey, a: `anon-${s}`, sentAt: Date.now(), ctx: { sdk: 'wgo-js/0.1.0', ua: 'Mozilla/5.0 (Windows NT 10.0) Chrome/131 Safari/537.36' },
+        e: paths.map((path, i) => ({ id: crypto.randomUUID(), t: 'pageview', ts: now - 600_000 + i * 1000, s, url: `https://shop.test${path}`, path, d: {} })) };
+      expect(((await ingest(ev('POST', '/ingest', JSON.stringify(batch)))) as APIGatewayProxyStructuredResultV2).statusCode).toBe(202);
+    }
+    resetSite();
+  });
+  beforeEach(() => { invoked.length = 0; renders.length = 0; });
+  afterAll(async () => closeDb());
+
+  it('is off until an admin turns it on and WGO found the site', async () => {
+    const s = await call('GET', sr('settings'));
+    expect(s.status).toBe(200);
+    expect(s.body).toMatchObject({ enabled: false, origin: null, schedule: 'off', maxPages: 25 });
+    expect((await call('POST', sr('reviews'))).status).toBe(409);
+    // the first project's owner is an admin when ADMIN_EMAILS isn't set
+    expect((await call('PATCH', '/api/fix-agent', { siteReview: true })).body.siteReview).toBe(true);
+    forgetSettings();
+    expect((await call('POST', sr('crawl'))).body.error).toMatch(/public website/);
+    await execute(`INSERT INTO project_sites (project_id, origin, origin_checked_at) VALUES ($1, 'https://shop.test', now())`, [pid]);
+    expect((await call('GET', '/api/me')).body.features.siteReview).toBe(true);
+  });
+
+  it('lets owners change settings and checks them', async () => {
+    expect((await call('PATCH', sr('settings'), { exclude: ['/blog/**'] }, undefined, MEMBER)).status).toBe(403);
+    expect((await call('PATCH', sr('settings'), { exclude: ['/**'] })).status).toBe(400);
+    expect((await call('PATCH', sr('settings'), { categories: [] })).status).toBe(400);
+    expect((await call('PATCH', sr('settings'), { tz: 'Mars/Olympus' })).status).toBe(400);
+    const ok = await call('PATCH', sr('settings'), { exclude: ['/blog/**'], schedule: 'weekly', weekday: 1, hour: 6, tz: 'Europe/Stockholm', instructions: 'We write British English.' });
+    expect(ok.status).toBe(200);
+    expect(ok.body).toMatchObject({ exclude: ['/blog/**'], schedule: 'weekly', origin: 'https://shop.test', enabled: true });
+    expect(ok.body.nextRunAt).toBeTruthy();
+  });
+
+  it('crawls for setup without exclusions, and serves the cached crawl for 3 hours', async () => {
+    const started = await call('POST', sr('crawl'), undefined, undefined, MEMBER);
+    expect(started.status).toBe(200);
+    expect(started.body.status).toBe('queued');
+    expect(invoked).toEqual([{ FunctionName: 'wgo-SiteReviewFunction-run', Payload: { mode: 'crawl', projectId: pid, id: started.body.id } }]);
+    await runCrawl(pid, started.body.id, { model: () => { throw new Error('no model in a crawl'); }, browser, fetchText });
+    const crawl = await call('GET', sr('crawl'));
+    expect(crawl.body.status).toBe('done');
+    expect(crawl.body.pages.map((p: { path: string }) => p.path)).toEqual(['/pricing', '/', '/about', '/blog/1']);
+    expect(crawl.body.pages[0]).toMatchObject({ views: 3, title: 'Pricing', status: 200 });
+    // asking again returns the cache; force starts a new one
+    expect((await call('POST', sr('crawl'))).body.id).toBe(started.body.id);
+    expect(invoked).toHaveLength(1);
+  });
+
+  let agentFinding = '';
+  it('reviews: reuses the cached crawl, runs the checks, and the agent reports findings', async () => {
+    const started = await call('POST', sr('reviews'), undefined, undefined, MEMBER);
+    expect(started.status).toBe(200);
+    expect(invoked[0].Payload).toMatchObject({ mode: 'review', id: started.body.id });
+    expect((await call('POST', sr('reviews'))).status).toBe(409); // one at a time
+
+    let brief = '';
+    const model = new ScriptedModel([
+      (m) => { brief = JSON.stringify(m[0].content); return { tools: [{ name: 'list_pages', input: {} }] }; },
+      { tools: [{ name: 'get_page', input: { path: '/pricing' } }, { name: 'get_screenshot', input: { path: '/pricing', device: 'mobile' } }] },
+      (m) => {
+        const r = lastResults(m);
+        expect(r[0].text).toContain('recieve');
+        expect(r[0].text).toContain('3 pageviews');
+        expect(r[1].text).toBe('[image]');
+        return { tools: [
+          { name: 'report_finding', input: { category: 'language', severity: 'medium', path: '/pricing', title: 'Misspelled “receive” on the pricing page', evidence: '“the cheapest you will recieve anywhere”', suggestion: 'Fix the spelling.', before: 'you will recieve anywhere', after: 'you will receive anywhere' } },
+          { name: 'report_finding', input: { category: 'performance', severity: 'low', path: '/pricing', title: 'Not enabled', evidence: 'x'.repeat(10), suggestion: 'y'.repeat(10) } },
+        ] };
+      },
+      { tools: [{ name: 'finish', input: { summary: 'One typo on the most visited page.' } }] },
+    ]);
+    await execute(`UPDATE site_review_settings SET categories = '["language","seo_geo","content","accessibility"]'::jsonb WHERE project_id = $1`, [pid]);
+    await runReview(pid, started.body.id, { model: () => model, browser, fetchText });
+
+    // nothing rendered again: every page came from the cached crawl (the blog is excluded)
+    expect(renders).toEqual([]);
+    expect(brief).toContain('We write British English.');
+    expect(brief).toContain('copyright notice says 2023');
+    const review = await call('GET', sr(`reviews/${started.body.id}`));
+    expect(review.body).toMatchObject({ status: 'done', summary: 'One typo on the most visited page.', pages: 3, trigger: 'manual', requestedBy: MEMBER });
+    expect(review.body.costUsd).toBeGreaterThan(0);
+    expect(review.body.steps.map((s: { tool: string }) => s.tool)).toContain('report_finding');
+
+    const findings = (await call('GET', sr('findings'))).body as Array<{ id: string; category: string; source: string; path: string; before: string | null; after: string | null; impact: number; url: string; title: string }>;
+    const typo = findings.find((f) => f.source === 'agent')!;
+    agentFinding = typo.id;
+    expect(typo).toMatchObject({ category: 'language', path: '/pricing', url: 'https://shop.test/pricing', before: 'you will recieve anywhere', after: 'you will receive anywhere', impact: 3 });
+    expect(findings.some((f) => f.title === 'Not enabled')).toBe(false); // performance isn't enabled
+    expect(findings.map((f) => f.category)).not.toContain('performance');
+    expect(findings.find((f) => f.path === '/about' && f.category === 'seo_geo')?.title).toMatch(/no meta description/);
+    expect(findings.some((f) => f.path.startsWith('/blog'))).toBe(false);
+    expect(review.body.found).toBe(findings.length);
+  });
+
+  it('matches findings across reviews: dismissed stay away, fixed ones resolve, seen ones stay open', async () => {
+    const before = (await call('GET', sr('findings'))).body as Array<{ id: string; title: string; path: string }>;
+    const copyright = before.find((f) => /copyright/.test(f.title))!;
+    const about = before.find((f) => f.path === '/about')!;
+    expect((await call('PATCH', sr('findings'), { ids: [copyright.id], status: 'dismissed', note: 'Legal wants it' }, undefined, MEMBER)).status).toBe(200);
+    // the about page got its description
+    site['/about'] = page({ title: 'About us' });
+    const started = await call('POST', sr('reviews'), { force: true });
+    const model = new ScriptedModel([
+      (m) => {
+        const text = JSON.stringify(m[0].content);
+        expect(text).toContain(agentFinding);
+        return { tools: [{ name: 'report_finding', input: { category: 'language', severity: 'medium', path: '/pricing', title: 'Misspelled “receive” on the pricing page', evidence: 'still there', suggestion: 'Fix the spelling.', before: 'you will recieve anywhere', after: 'you will receive anywhere', previous_id: agentFinding } }] };
+      },
+      { tools: [{ name: 'finish', input: { summary: 'The typo is still there.' } }] },
+    ]);
+    await runReview(pid, started.body.id, { model: () => model, browser, fetchText });
+    const review = (await call('GET', sr(`reviews/${started.body.id}`))).body;
+    expect(review).toMatchObject({ status: 'done', found: 0, resolved: 1 });
+    expect(review.stillOpen).toBeGreaterThanOrEqual(1);
+    const all = (await call('GET', sr('findings'), undefined, { status: 'all' })).body as Array<{ id: string; status: string; statusNote: string | null; lastReviewId: string }>;
+    expect(all.find((f) => f.id === copyright.id)).toMatchObject({ status: 'dismissed', statusNote: 'Legal wants it' });
+    expect(all.find((f) => f.id === about.id)?.status).toBe('resolved');
+    expect(all.find((f) => f.id === agentFinding)).toMatchObject({ status: 'open', lastReviewId: started.body.id });
+    expect(all.filter((f) => f.status === 'open' && (f as unknown as { source: string }).source === 'agent')).toHaveLength(1);
+  });
+
+  it('hands findings to the GitHub Agent only while they are open and not being fixed', async () => {
+    await expect(SR.findingsForFix(pid, [])).rejects.toThrow(/findingIds/);
+    const [f] = await SR.findingsForFix(pid, [agentFinding]);
+    expect(f.id).toBe(agentFinding);
+    await query(`INSERT INTO fix_runs (project_id, id, fingerprint, trigger, repo, status, steps, model_id, kind, target, pr_number, pr_state)
+                 VALUES ($1, $2, $3, 'manual', 'acme/shop', 'pr_opened', '[]'::jsonb, 'm', 'site', $4, 7, 'open')`,
+    [pid, '00000000-0000-4000-8000-000000000001', SR.fixFingerprint([agentFinding]), JSON.stringify({ kind: 'site', findingIds: [agentFinding] })]);
+    await SR.linkFixRun(pid, [agentFinding], '00000000-0000-4000-8000-000000000001');
+    await expect(SR.findingsForFix(pid, [agentFinding])).rejects.toThrow(/already working/);
+    const listed = (await call('GET', sr('findings'), undefined, { ids: agentFinding })).body[0];
+    expect(listed.fix).toMatchObject({ prNumber: 7, prState: 'open' });
+    await SR.fixMerged(pid, '00000000-0000-4000-8000-000000000001');
+    expect((await call('GET', sr('findings'), undefined, { ids: agentFinding })).body[0]).toMatchObject({ status: 'done', statusNote: 'Its pull request was merged' });
+  });
+
+  it('starts scheduled reviews once per slot', async () => {
+    await execute(`UPDATE site_reviews SET status = 'done' WHERE project_id = $1`, [pid]);
+    // a slot an hour ago: Monday 06:00 Stockholm is 05:00 UTC on 2026-11-30
+    const at = Date.parse('2026-11-30T06:00:00Z');
+    await execute(`UPDATE site_review_settings SET last_slot = NULL WHERE project_id = $1`, [pid]);
+    expect(await SR.sweep(at)).toEqual({ started: 1 });
+    expect(invoked.at(-1)?.Payload.mode).toBe('review');
+    await execute(`DELETE FROM job_state WHERE name = 'site_review_sweep'`).catch(() => undefined);
+    await execute(`UPDATE site_reviews SET status = 'done' WHERE project_id = $1`, [pid]);
+    expect(await SR.sweep(at + 20 * 60_000)).toEqual({ started: 0 }); // same slot
+    const [r] = await query<{ trigger: string; requested_by: string | null }>(`SELECT trigger, requested_by FROM site_reviews WHERE project_id = $1 ORDER BY created_at DESC LIMIT 1`, [pid]);
+    expect(r).toEqual({ trigger: 'scheduled', requested_by: null });
+  });
+
+  it('matches an agent finding reported again without previous_id, and prunes old crawls', async () => {
+    const [{ id: reviewId }] = await query<{ id: string }>(`SELECT id FROM site_reviews WHERE project_id = $1 ORDER BY created_at DESC LIMIT 1`, [pid]);
+    await execute(`UPDATE site_findings SET status = 'open' WHERE project_id = $1 AND id = $2`, [pid, agentFinding]);
+    const tally = { found: 0, stillOpen: 0, resolved: 0 };
+    const draft = { key: '', category: 'language' as const, severity: 'low' as const, path: '/pricing', title: 'Spelling of receive', evidence: 'e'.repeat(10), suggestion: 's'.repeat(10), before: 'you will recieve anywhere', after: 'you will receive anywhere', source: 'agent' as const };
+    expect(await SR.recordFinding(pid, reviewId, draft, 3, tally)).toBe(agentFinding);
+    expect(tally).toEqual({ found: 0, stillOpen: 1, resolved: 0 });
+    expect(await SR.recordFinding(pid, reviewId, { ...draft, before: null, after: null, title: 'Something else entirely' }, 3, tally)).not.toBe(agentFinding);
+    expect(tally.found).toBe(1);
+
+    for (let i = 0; i < 6; i++) await execute(`INSERT INTO site_crawls (project_id, id, status, origin, created_at) VALUES ($1, $2, 'done', 'https://shop.test', now() - interval '1 day' * $3)`, [pid, crypto.randomUUID(), i + 1]);
+    await SR.pruneCrawls(pid);
+    expect((await query(`SELECT 1 FROM site_crawls WHERE project_id = $1`, [pid])).length).toBe(4);
+  });
+
+  it('summarizes conversion goals for the agent', async () => {
+    const { goalsSummary } = await import('../src/lib/siteReview/traffic');
+    expect(await goalsSummary(pid)).toBeNull();
+    const g = await call('POST', `/api/projects/${pid}/goals`, { name: 'Saw pricing', filters: [{ field: 'path', op: 'eq', value: '/pricing' }], steps: [{ name: 'Home', filters: [{ field: 'path', op: 'eq', value: '/' }] }] });
+    expect(g.status).toBe(200);
+    const sum = await goalsSummary(pid) as { sessions: number; goals: Array<{ name: string; sessions: number; rate: number }>; funnels: Array<{ goal: string; steps: unknown[] }> };
+    expect(sum.goals[0]).toMatchObject({ name: 'Saw pricing', sessions: 3, rate: 100 });
+    expect(sum.funnels[0].goal).toBe('Saw pricing');
+    expect(sum.funnels[0].steps.length).toBe(2);
+  });
+
+  it('removes everything when the project is purged', async () => {
+    await SR.purgeSiteReviews(pid);
+    for (const t of ['site_findings', 'site_reviews', 'site_crawls', 'site_review_settings']) {
+      expect((await query(`SELECT 1 FROM ${t} WHERE project_id = $1`, [pid])).length).toBe(0);
+    }
+  });
+});

@@ -9,7 +9,7 @@ import { SCHEMA_STATEMENTS } from '../src/lib/schema';
  * both are updated together: bump SchemaHash in template.yaml, then record it here with the digest it prints.
  */
 const RECORDED: Record<string, string> = {
-  '2026-11-28-2': '7ed443b12695120b',
+  '2026-11-30-1': '06d994268f5c8d5d',
 };
 
 describe('schema migration', () => {

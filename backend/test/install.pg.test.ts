@@ -78,7 +78,7 @@ d('install settings (PostgreSQL)', async () => {
   afterAll(async () => { delete process.env.ADMIN_EMAILS; await closeDb(); });
 
   it('starts with everything off and shows admins only', async () => {
-    expect((await call('GET', '/api/me')).body.features).toEqual({ fixAgent: false, mcp: false, slackApp: false });
+    expect((await call('GET', '/api/me')).body.features).toEqual({ fixAgent: false, mcp: false, slackApp: false, siteReview: false });
     expect((await call('GET', '/api/install', undefined, MEMBER)).status).toBe(403);
     expect((await call('PATCH', '/api/install/mcp', { enabled: true }, MEMBER)).status).toBe(403);
     expect((await call('PATCH', '/api/fix-agent', { enabled: true }, MEMBER)).status).toBe(403);

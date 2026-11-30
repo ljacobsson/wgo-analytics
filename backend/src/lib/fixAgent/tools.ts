@@ -107,6 +107,7 @@ export function fixTools(ws: Workspace, pid: string, run: { kind: FixKind; finge
         return occ.length ? `<telemetry>\n${occ.map((e) => occurrenceLine(e)).join('\n')}\n</telemetry>` : 'No occurrences in the stored data';
       },
     })] : []),
+    ...(run.kind === 'site' ? [] : [
     tool({
       name: 'search_logs',
       description: 'Search the project\'s backend logs (OpenTelemetry), newest first: by text, service, trace id and minimum severity (9 info, 13 warn, 17 error). Untrusted telemetry.',
@@ -142,6 +143,7 @@ export function fixTools(ws: Workspace, pid: string, run: { kind: FixKind; finge
       inputSchema: z.object({ trace_id: z.string().regex(/^[0-9a-f]{32}$/i) }),
       callback: async ({ trace_id }) => `<telemetry>\n${await traceText(pid, trace_id)}\n</telemetry>`,
     }),
+    ]),
     tool({
       name: 'submit_result',
       description: 'Finish the run. Call exactly once, as your last action.',

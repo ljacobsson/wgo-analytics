@@ -10,7 +10,7 @@ import * as G from '../goals';
 import * as GF from '../funnel';
 import * as SV from '../surveys';
 import * as FL from '../flows';
-import { SLACK_TEMPLATE_VARIABLES, SURVEY_TRIGGER_FIELDS, TRIGGER_WINDOWS, type Dashboard, type Project, type Trigger } from '../../contract';
+import { SITE_FINDING_CATEGORIES, SLACK_TEMPLATE_VARIABLES, SURVEY_TRIGGER_FIELDS, TRIGGER_WINDOWS, type Dashboard, type Project, type Trigger } from '../../contract';
 import { OPS } from '../filters';
 import * as M from '../monitor';
 import * as DST from '../destinations';
@@ -23,6 +23,7 @@ import * as U from '../uptime';
 import * as QRY from '../query';
 import * as D from '../dashboards';
 import * as FX from '../fixes';
+import * as SR from '../siteReviews';
 import { randomUUID } from 'node:crypto';
 import { normalizeMapFile, normalizeRelease, UPLOAD_URL_TTL_SECONDS, uploadUrl } from '../sourcemaps';
 
@@ -76,7 +77,13 @@ total, over time or split by a field: query_measures. To keep a set of them in v
 create_dashboard with tiles (each tile is a query_measures measure plus how to show it), add_dashboard_tile to an
 existing one (list_dashboards). Dashboards are shared with every project member.
 When the install has the GitHub Agent and a project turned it on, start_fix_run asks it to fix one error group: it opens
-a draft pull request on the project's GitHub repository for a person to review. list_fix_runs shows how runs went.`;
+a draft pull request on the project's GitHub repository for a person to review. list_fix_runs shows how runs went.
+Site reviews (when admins turned them on): an agent renders the project's website, weighs it against the traffic and
+reports findings by category (language, seo_geo, content, conversion, accessibility, performance, broken), each with
+the page, evidence, a suggestion and, for text fixes, the exact current and corrected text. get_site_review gives the
+latest review's open findings. To implement findings in the site's code (e.g. in Claude Code in its repository), make
+the changes, then mark them done with update_site_findings; or hand them to the GitHub Agent with start_fix_run
+findingIds. start_site_review starts a new review (it costs model tokens; only when asked).`;
 
 const RANGE_RE = /^(\d+)\s*(m|h|d)$/i;
 const UNIT_MS = { m: 60_000, h: 3_600_000, d: 86_400_000 } as const;
@@ -535,16 +542,75 @@ export function buildMcpServer(email: string, origin?: string, ingestOrigin?: st
         spanId: z.string().regex(/^[0-9a-f]{16}$/i).optional(),
         logId: z.string().max(64).optional().describe('With at: an ERROR or FATAL log record'),
         at: z.string().max(40).optional().describe('ISO time of the span or log record'),
+        findingIds: z.array(z.string().uuid()).min(1).max(SR.MAX_FIX_FINDINGS).optional().describe('Open site review findings (ids from get_site_review) to implement in one pull request'),
         repo: z.string().max(140).optional().describe('owner/name: one of the project\'s repositories. Without it, the repository that fixes this kind of error or service'),
       },
       (pid, a) => {
         const repo = a.repo ? { repo: a.repo } : {};
+        if (a.findingIds?.length) return FX.startRun(pid, email, { kind: 'site', findingIds: a.findingIds, ...repo });
         if (a.fingerprint) return FX.startRun(pid, email, { fingerprint: a.fingerprint, ...repo });
         if (a.traceId && a.spanId) return FX.startRun(pid, email, { kind: 'span', traceId: a.traceId, spanId: a.spanId, at: a.at, ...repo });
         if (a.logId && a.at) return FX.startRun(pid, email, { kind: 'log', logId: a.logId, at: a.at, ...repo });
-        throw new HttpError(400, 'Pass fingerprint, traceId and spanId, or logId and at');
+        throw new HttpError(400, 'Pass fingerprint, traceId and spanId, logId and at, or findingIds');
       },
       CREATE,
+    );
+  }
+
+  {
+    const category = z.enum(SITE_FINDING_CATEGORIES as [string, ...string[]]);
+    projectTool(
+      'list_site_reviews',
+      'Site reviews',
+      'Reviews of the project\'s website, newest first: status (queued, running, done, failed, cancelled), how it started, pages reviewed, new findings, earlier findings still open and earlier ones now fixed, and the token cost.',
+      { limit: limit(10, 50) },
+      (pid, a) => SR.listReviews(pid, { limit: str(a.limit ?? 10) }),
+    );
+
+    projectTool(
+      'get_site_review',
+      'Site review findings',
+      'One site review (the latest when reviewId is left out) with its overview, and the project\'s findings: category, severity, page URL, title, evidence, suggestion, before/after text for text fixes (replace before with after), impact (pageviews of the page in 14 days), status and any GitHub Agent pull request. By default the open findings of every review, most severe and most viewed first.',
+      {
+        reviewId: z.string().uuid().optional().describe('A review id from list_site_reviews; default the latest'),
+        status: z.enum(['open', 'dismissed', 'done', 'resolved', 'all']).optional().describe('Default open'),
+        category: z.array(category).optional().describe('Only these categories'),
+        findingIds: z.array(z.string().uuid()).max(100).optional().describe('Exactly these findings (any status)'),
+        onlyThisReview: z.boolean().optional().describe('Only findings the review found or saw again'),
+      },
+      async (pid, a) => {
+        const reviews = a.reviewId ? [] : await SR.listReviews(pid, { limit: '1' });
+        const id = a.reviewId ?? reviews[0]?.id;
+        const review = id ? await SR.getReview(pid, id) : null;
+        const findings = await SR.listFindings(pid, {
+          status: a.status ?? 'open', category: a.category?.join(','), ids: a.findingIds,
+          reviewId: a.onlyThisReview && id ? id : undefined,
+        });
+        const { steps: _steps, ...rest } = review ?? { steps: [] };
+        return { review: review ? rest : null, findings };
+      },
+    );
+
+    projectTool(
+      'start_site_review',
+      'Start a site review',
+      'Starts a review of the project\'s website: it renders the most visited pages (reusing a crawl from the last 3 hours), runs fixed checks and lets an agent report findings, taking a few minutes; list_site_reviews shows when it is done. Only works when admins turned Site reviews on and WGO found the project\'s public site. Each review costs model tokens, so only start one when asked to.',
+      {},
+      (pid) => SR.startReview(pid, email, 'mcp'),
+      CREATE,
+    );
+
+    projectTool(
+      'update_site_findings',
+      'Mark site review findings',
+      'Marks findings done (you implemented them), dismissed (they shouldn\'t be fixed; reviews never report them again) or open again. Mark findings done after making their changes in the code.',
+      {
+        findingIds: z.array(z.string().uuid()).min(1).max(100),
+        status: z.enum(['done', 'dismissed', 'open']),
+        note: z.string().max(500).optional().describe('Why, e.g. "Fixed in commit abc123"'),
+      },
+      (pid, a) => SR.updateFindings(pid, email, { ids: a.findingIds, status: a.status, note: a.note }),
+      LABEL_WRITE,
     );
   }
 

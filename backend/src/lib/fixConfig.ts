@@ -4,7 +4,7 @@ import { FIX_EFFORTS } from '../contract';
 import { requireAdmin } from './admins';
 import { execute, query } from './db';
 import { appRow, fixAgentEnabled } from './github';
-import { setSetting } from './installSettings';
+import { setSetting, siteReviewOn } from './installSettings';
 import { HttpError } from './http';
 import { listProjects } from './projects';
 
@@ -163,13 +163,16 @@ async function usage(email: string, now = new Date()): Promise<FixAgentAdmin['us
 
 export async function getAdmin(email: string): Promise<FixAgentAdmin> {
   await requireAdmin(email);
-  const [r, use, app, [on], enabled] = await Promise.all([
+  const since = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1));
+  const [r, use, app, [on], enabled, siteReview, [sr]] = await Promise.all([
     row(), usage(email), appRow(),
     query<{ n: number }>('SELECT count(*)::int AS n FROM fix_settings WHERE enabled'),
-    fixAgentEnabled(),
+    fixAgentEnabled(), siteReviewOn(),
+    query<{ n: number; cost: number | null }>('SELECT count(*)::int AS n, sum(cost_usd)::float8 AS cost FROM site_reviews WHERE created_at >= $1', [since]),
   ]);
   return {
     enabled, config: toConfig(r), models: MODELS, usage: use, projectsOn: on?.n ?? 0,
+    siteReview, siteReviewUsage: { reviews: sr?.n ?? 0, costUsd: Math.round((sr?.cost ?? 0) * 100) / 100 },
     app: app ? { slug: app.slug, htmlUrl: app.html_url, owner: app.owner_login, createdBy: app.created_by, createdAt: app.created_at.toISOString() } : null,
   };
 }
@@ -180,7 +183,11 @@ export async function saveAdmin(email: string, body: Partial<FixAgentConfigInput
     if (typeof body.enabled !== 'boolean') throw new HttpError(400, 'enabled must be true or false');
     await setSetting('fix_agent', { enabled: body.enabled }, email);
   }
-  // only the switch: leave the model settings (and who changed them last) alone
+  if (body.siteReview !== undefined) {
+    if (typeof body.siteReview !== 'boolean') throw new HttpError(400, 'siteReview must be true or false');
+    await setSetting('site_review', { enabled: body.siteReview }, email);
+  }
+  // only the switches: leave the model settings (and who changed them last) alone
   if (body.provider === undefined && body.modelId === undefined && body.effort === undefined && body.apiKey === undefined) return getAdmin(email);
   const r = await row();
   const cur = toConfig(r);

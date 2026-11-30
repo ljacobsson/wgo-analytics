@@ -25,6 +25,7 @@ import { GoalsPage } from './pages/Goals';
 import { RetentionPage } from './pages/Retention';
 import { FlowsPage } from './pages/Flows';
 import { SurveysPage } from './pages/Surveys';
+import { SiteReviewPage } from './pages/SiteReview';
 import { GoalFunnelPage } from './pages/GoalFunnel';
 import { TracesPage } from './pages/Traces';
 import { LogsPage } from './pages/Logs';
@@ -95,6 +96,7 @@ function Authed({ email }: { email: string }) {
       case 'sql': return <Suspense fallback={<Skeleton className="h-[70vh]" />}><SqlPage /></Suspense>;
       case 'costs': return <CostsPage />;
       case 'fix-agent': return <GithubAgentPage />;
+      case 'site-review': return <SiteReviewPage />;
       case 'pull-requests': return <PullRequestsPage />;
       case 'mcp': return <McpPage />;
       default: return <Overview />;

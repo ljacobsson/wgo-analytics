@@ -1,9 +1,11 @@
 import { autoSweep, sweepPrStates } from '../lib/fixes';
 import { runMonitor } from '../lib/monitor';
+import { sweep as siteReviewSweep } from '../lib/siteReviews';
 
 /**
  * Scheduled every minute: evaluates threshold and anomaly triggers, starts automatic GitHub Agent runs (every five
- * minutes, for projects that turned them on) and checks whether its open pull requests were merged. With neither in use it costs two small DSQL queries, so an idle
+ * minutes, for projects that turned them on), checks whether its open pull requests were merged, and starts scheduled
+ * site reviews. With neither in use it costs two small DSQL queries, so an idle
  * install stays close to free.
  */
 export async function handler(): Promise<object> {
@@ -15,6 +17,8 @@ export async function handler(): Promise<object> {
     }),
     // merged or closed pull requests of the GitHub Agent
     sweepPrStates().catch((err) => console.warn(JSON.stringify({ msg: 'checking pull requests failed', error: String(err) }))),
+    // scheduled site reviews (every 15 minutes)
+    siteReviewSweep().catch((err) => console.warn(JSON.stringify({ msg: 'site review sweep failed', error: String(err) }))),
   ]);
   if (result.evaluated || result.failed || fixes.started) console.log(JSON.stringify({ ...result, fixRunsStarted: fixes.started }));
   return { ...result, fixRunsStarted: fixes.started };

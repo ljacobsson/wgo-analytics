@@ -556,6 +556,7 @@ Resources:
           DSQL_CLUSTER_ID: !GetAtt DsqlCluster.Identifier
           TRIGGER_FUNCTION: !Ref TriggerFunction
           FIX_AGENT_FUNCTION: !Sub '${AWS::StackName}-FixAgentFunction-run'
+          SITE_REVIEW_FUNCTION: !Sub '${AWS::StackName}-SiteReviewFunction-run'
           MCP_AUTH_FUNCTION: !Ref McpAuthFunction
       Policies:
         - S3ReadPolicy: { BucketName: !Ref DataBucket }
@@ -572,6 +573,10 @@ Resources:
             - Effect: Allow
               Action: lambda:InvokeFunction
               Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-FixAgentFunction-run'
+            # site crawls and reviews (named, like the GitHub Agent)
+            - Effect: Allow
+              Action: lambda:InvokeFunction
+              Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-SiteReviewFunction-run'
             # secrets admins save in the dashboard: the GitHub Agent's Claude API key, the Slack app's client secret
             - Effect: Allow
               Action: [secretsmanager:CreateSecret, secretsmanager:PutSecretValue, secretsmanager:DeleteSecret, secretsmanager:GetSecretValue]
@@ -967,6 +972,7 @@ Resources:
         Variables:
           WRITE_BUFFER_SECONDS: !Ref WriteBufferSeconds
           FIX_AGENT_FUNCTION: !Sub '${AWS::StackName}-FixAgentFunction-run'
+          SITE_REVIEW_FUNCTION: !Sub '${AWS::StackName}-SiteReviewFunction-run'
       Policies:
         - S3ReadPolicy: { BucketName: !Ref DataBucket }
         - Statement:
@@ -977,6 +983,10 @@ Resources:
             - Effect: Allow
               Action: lambda:InvokeFunction
               Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-FixAgentFunction-run'
+            # scheduled site reviews (lib/siteReviews.ts sweep)
+            - Effect: Allow
+              Action: lambda:InvokeFunction
+              Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-SiteReviewFunction-run'
       Events:
         Schedule:
           Type: ScheduleV2
@@ -1213,6 +1223,52 @@ Resources:
         External: [pg-native, '@duckdb/node-api', '@sparticuz/chromium', puppeteer-core]
         EntryPoints: [src/handlers/screenshot.ts]
 
+  # Site reviews (lib/siteReview/run.ts): one crawl or review per invocation. Renders the project's site in headless
+  # Chromium, runs fixed checks over the pages and the project's traffic, then a Strands agent on the GitHub Agent's
+  # model reports findings. It stops itself after 13.5 minutes; never retried. The Chromium and DuckDB layers together
+  # are about 225 MB of the 250 MB a function may unpack. Named like FixAgentFunction (no dependency cycle, and the
+  # Costs page attributes it by the `${stack}-${LogicalId}-…` shape).
+  SiteReviewFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-SiteReviewFunction-run'
+      CodeUri: ./
+      Handler: sitereview.handler
+      MemorySize: 3008
+      Timeout: 900
+      EphemeralStorage: { Size: 2048 }
+      ReservedConcurrentExecutions: 2
+      Layers: [!Ref ChromiumLayer, !Ref DuckDbLayer]
+      EventInvokeConfig:
+        MaximumRetryAttempts: 0
+        MaximumEventAgeInSeconds: 300
+      Policies:
+        - S3ReadPolicy: { BucketName: !Ref DataBucket }
+        - Statement:
+            - Effect: Allow
+              Action: [s3:PutObject, s3:DeleteObject]
+              Resource: !Sub '${DataBucket.Arn}/site-crawls/*'
+            - Effect: Allow
+              Action: dsql:DbConnectAdmin
+              Resource: !GetAtt DsqlCluster.ResourceArn
+            # Claude models only, like FixAgentFunction
+            - Effect: Allow
+              Action: [bedrock:InvokeModel, bedrock:InvokeModelWithResponseStream]
+              Resource:
+                - !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/*anthropic.claude-*'
+                - !Sub 'arn:${AWS::Partition}:bedrock:*::foundation-model/anthropic.claude-*'
+            - Effect: Allow
+              Action: secretsmanager:GetSecretValue
+              Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${AWS::StackName}/fix-agent/*'
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: es2022
+        Sourcemap: true
+        External: [pg-native, '@duckdb/node-api', '@sparticuz/chromium', puppeteer-core]
+        EntryPoints: [src/handlers/sitereview.ts]
+
   # ---------------------------------------------------------------- schema migration
   MigrateFunction:
     Type: AWS::Serverless::Function
@@ -1239,7 +1295,7 @@ Resources:
     Properties:
       ServiceToken: !GetAtt MigrateFunction.Arn
       SchemaVersion: !Ref SchemaVersion
-      SchemaHash: '2026-11-28-2' # bump when src/lib/schema.ts changes
+      SchemaHash: '2026-11-30-1' # bump when src/lib/schema.ts changes
 
   # ---------------------------------------------------------------- dashboard + SDK hosting
   WebBucket:

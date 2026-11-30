@@ -124,7 +124,13 @@ export async function resolveBackend(pid: string, target: FixTarget): Promise<Ba
 
 /** A FixTarget from a request body: {fingerprint} (browser, as before) or {kind: 'span'|'log', …}. */
 export function parseTarget(body: Record<string, unknown>): FixTarget {
-  const kind = body.kind ?? 'browser';
+  const kind = body.kind ?? (Array.isArray(body.findingIds) ? 'site' : 'browser');
+  if (kind === 'site') {
+    // checked against the project's findings by lib/siteReviews.ts findingsForFix
+    const ids = Array.isArray(body.findingIds) ? body.findingIds.filter((i): i is string => typeof i === 'string') : [];
+    if (!ids.length) throw new HttpError(400, 'findingIds is required');
+    return { kind: 'site', findingIds: [...new Set(ids)] };
+  }
   if (kind === 'browser') {
     const fingerprint = typeof body.fingerprint === 'string' ? body.fingerprint : '';
     if (!fingerprint || fingerprint.length > 200) throw new HttpError(400, 'fingerprint is required');
@@ -133,5 +139,5 @@ export function parseTarget(body: Record<string, unknown>): FixTarget {
   const s = (k: string) => (typeof body[k] === 'string' ? (body[k] as string) : '');
   if (kind === 'span') return { kind: 'span', traceId: s('traceId'), spanId: s('spanId'), ...(s('at') ? { at: s('at') } : {}) };
   if (kind === 'log') return { kind: 'log', logId: s('logId'), at: s('at') };
-  throw new HttpError(400, 'kind must be browser, span or log');
+  throw new HttpError(400, 'kind must be browser, span, log or site');
 }

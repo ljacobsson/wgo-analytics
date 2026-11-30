@@ -3,12 +3,12 @@ import { query } from './db';
 
 /**
  * Settings for the whole install that admins change in the dashboard instead of at deploy time (install_settings, one
- * row per key): the GitHub Agent and MCP switches and the install's Slack app. Secrets (the Slack app's client
+ * row per key): the GitHub Agent, Site reviews and MCP switches and the install's Slack app. Secrets (the Slack app's client
  * secret) go to Secrets Manager under `<stack>/…` (SECRET_PREFIX); without it (local development) they're kept in
  * this table.
  */
 
-export type SettingKey = 'fix_agent' | 'mcp' | 'slack_app';
+export type SettingKey = 'fix_agent' | 'site_review' | 'mcp' | 'slack_app';
 export interface McpSetting { enabled: boolean; userPoolId?: string; scopes?: string[] }
 export interface SlackAppSetting { clientId: string }
 
@@ -51,6 +51,11 @@ export async function fixAgentOn(): Promise<boolean> {
   const [used] = await query(`SELECT 1 FROM github_app WHERE id = 'app' AND app_id IS NOT NULL UNION ALL SELECT 1 FROM fix_settings WHERE enabled LIMIT 1`);
   cache.set('fix_agent:legacy', { value: !!used, exp: Date.now() + TTL_MS });
   return !!used;
+}
+
+/** Whether Site reviews are on (off until an admin turns them on; they run on the GitHub Agent's model settings). */
+export async function siteReviewOn(): Promise<boolean> {
+  return (await getSetting<{ enabled: boolean }>('site_review'))?.enabled === true;
 }
 
 /** Whether MCP is on (the McpAuth custom resource writes the setting on every deploy, so it exists once deployed). */

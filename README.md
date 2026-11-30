@@ -249,6 +249,42 @@ runs too, with the `start_fix_run` [MCP tool](#ai-assistants-mcp).
 > repository's secrets. Treat the agent's changes like a contributor's: for repositories whose CI holds
 > sensitive secrets, require approval before workflows run for the app, or leave automatic runs off.
 
+### Site review: an agent that reviews your website (opt-in)
+
+Once an admin turns on **Site reviews** (on the **GitHub Agent** page; they run on the same model), a project's
+**Site review** page can review its public website: WGO renders the most visited pages in headless Chrome, runs fixed
+checks over them, and an agent reads the pages, looks at screenshots of the top ones and weighs everything against
+what visitors actually do. It reports findings you can act on:
+
+| Category | Examples |
+|---|---|
+| **Language** | Typos, grammar, mixed British and American spelling, inconsistent product names. With the exact current and corrected text |
+| **SEO & AI answers** | Missing, duplicate or overlong titles and meta descriptions, missing H1, noindex on pages that get traffic, no sitemap, no `llms.txt`, missing or broken structured data, content AI assistants can't quote |
+| **Content** | A copyright year that's behind, outdated statements, placeholder text, prices or limits that contradict each other across pages |
+| **Conversion** | From the traffic: pages visitors enter and leave at once, a call to action below where most visitors stop scrolling, rage-clicked and dead-clicked elements, mobile layouts that hide things |
+| **Accessibility** | Images without alt text, form fields without labels, a missing page language, vague link text, low contrast in screenshots |
+| **Performance** | Pages with poor real-user Web Vitals (from WGO's own data), very heavy pages, large fonts or bundles every page loads |
+| **Broken** | Pages visitors still reach that answer 404, broken links and images, failing requests |
+
+- **Start one by hand or on a schedule** (weekly or monthly, at an hour in your time zone). Each finding has a
+  severity and the page's pageviews, so the list starts with what matters. A later review checks earlier findings
+  again: fixed ones are marked resolved, dismissed ones are never reported again.
+- **Choose what it looks at:** setup crawls the site (the most visited pages, the sitemap, then links) and keeps the
+  result for 3 hours, so you can try path patterns to leave out (`/blog/**`, `/tag/*`, `*?page=*`) and see right away
+  which pages they hit. Owners also set how many pages a review reads (25 by default, up to 100), the categories,
+  and instructions such as "we write British English".
+- **Implement findings your way:** select findings and **Copy for Claude Code** gives your AI coding assistant a
+  prompt that reads them over [MCP](#ai-assistants-mcp) (`get_site_review`), makes the changes in your repository
+  and marks them done (`update_site_findings`). Or **Fix with GitHub Agent** hands up to 20 findings to
+  [the GitHub Agent](#github-agent-ai-fixes-for-your-errors-opt-in), which opens one draft pull request; when it's
+  merged, the findings are done.
+- **It never counts as traffic:** the crawler blocks WGO's own script, so reviews don't show up in the project's
+  numbers. Like the uptime checks and screenshots, it only visits public addresses, and it stays on the site.
+- **Bounded:** a review reads at most the pages you allow, stops after 60 model turns, 3 million tokens or 13.5
+  minutes, and shows its token count and estimated cost. The page's text is treated as untrusted data.
+
+WGO finds a project's site by itself: the public address with the most pageviews, checked daily.
+
 ### Teams and access control
 
 Accounts use Cognito with email sign-up. Projects have owners and members, and you can invite people by email.
@@ -600,9 +636,10 @@ It then sees exactly the projects you're a member of. The tools are:
 - **Goals:** `list_goals`, `create_goal`, `update_goal`, `delete_goal` define conversion goals (event filters, optional funnel steps). Goals count from raw events, so a new one has numbers right away.
 - **Triggers (alerts):** `list_triggers` (with the saved destinations a trigger can use: the project's and your own), `preview_trigger`, `create_trigger`, `update_trigger`, `delete_trigger`, and `test_trigger`, which sends a sample notification. `create_destination` and `delete_destination` save and remove webhooks for the project or for yourself. Connecting a Slack channel still happens in the dashboard.
 - **OpenTelemetry:** `list_services`, `list_traces`, `get_trace`, `search_logs`, `list_metrics`, `get_metric_series`
-- **GitHub Agent** (when the install has [the GitHub Agent](#github-agent-ai-fixes-for-your-errors-opt-in)): `list_fix_runs` shows each run's status, pull request and root cause. `start_fix_run` starts one on an error group, a failed span or an error log, for projects whose owners turned the agent on.
+- **GitHub Agent** (when the install has [the GitHub Agent](#github-agent-ai-fixes-for-your-errors-opt-in)): `list_fix_runs` shows each run's status, pull request and root cause. `start_fix_run` starts one on an error group, a failed span, an error log or site review findings, for projects whose owners turned the agent on.
+- **Site review** (when the install has [Site reviews](#site-review-an-agent-that-reviews-your-website-opt-in)): `list_site_reviews`, `get_site_review` (findings with the page, evidence, suggestion and exact before/after text), `start_site_review`, and `update_site_findings` to mark findings done or dismissed once you've made the changes.
 
-The tools that change anything (`create_project`, `set_click_alias`, the goal and trigger tools, and `start_fix_run`) only do what any project member can also do in the dashboard, and never touch recorded data.
+The tools that change anything (`create_project`, `set_click_alias`, the goal and trigger tools, `start_fix_run`, `start_site_review` and `update_site_findings`) only do what any project member can also do in the dashboard, and never touch recorded data.
 
 Use the dashboard's host (the `McpUrl` stack output). The raw API Gateway URL has no OAuth resource of its own.
 

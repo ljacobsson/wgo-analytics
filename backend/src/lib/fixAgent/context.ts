@@ -1,4 +1,4 @@
-import type { AnalyticsEvent, ErrorGroup, Span } from '../../contract';
+import type { AnalyticsEvent, ErrorGroup, SiteFinding, Span } from '../../contract';
 import * as A from '../analytics';
 import type { BackendError } from './targets';
 import type { Workspace } from './workspace';
@@ -160,4 +160,30 @@ export async function buildBackendBrief(pid: string, e: BackendError, ws: Worksp
     '</telemetry>',
   ];
   return lines.filter((l, i, all) => l !== '' || all[i - 1] !== '').join('\n');
+}
+
+/**
+ * Site review findings to implement (FixTarget kind 'site'). The page text in them came from the website, so it's
+ * untrusted like telemetry. For text fixes, where the current text appears in the repository is looked up first.
+ */
+export async function buildSiteBrief(findings: SiteFinding[], ws: Workspace): Promise<string> {
+  const parts: string[] = [];
+  for (const [i, f] of findings.entries()) {
+    let where = '';
+    if (f.before) {
+      // the first words of the text, spaces matching any whitespace (markup often breaks lines differently)
+      const needle = f.before.trim().slice(0, 80).replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+      const { hits } = await ws.grep(needle, undefined, 5, 3000, false).catch(() => ({ hits: [] as string[] }));
+      where = hits.length ? `Where the current text appears in the repository:\n${hits.map((h) => `  ${cut(h, 200)}`).join('\n')}` : 'The current text wasn’t found verbatim in the repository (it may be split across markup, translated, or come from a CMS).';
+    }
+    parts.push([
+      `Finding ${i + 1} (${f.id}): [${f.category}, ${f.severity}] ${f.title}`,
+      `Page: ${f.url}`,
+      `Evidence: ${cut(f.evidence, 1500)}`,
+      `Suggestion: ${cut(f.suggestion, 1500)}`,
+      f.before ? `Current text: ${cut(f.before, 1000)}\nShould be: ${cut(f.after, 1000)}` : '',
+      where,
+    ].filter(Boolean).join('\n'));
+  }
+  return [`${findings.length} site review finding${findings.length === 1 ? '' : 's'} to implement in one pull request.`, '', '<site_content>', parts.join('\n\n'), '</site_content>'].join('\n');
 }

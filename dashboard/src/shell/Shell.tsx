@@ -132,7 +132,7 @@ export function Shell({ page, children }: { page: string; children: ReactNode })
   ];
   const sections = NAV_GROUPS.map((g) => ({
     group: g,
-    items: [...PAGES.filter((p) => p.group === g).map((p) => [p.id, p.label] as [string, string]), ...(g === 'Connect' ? connectExtras : [])],
+    items: [...PAGES.filter((p) => p.group === g && (p.id !== 'site-review' || me.data?.features?.siteReview || me.data?.admin)).map((p) => [p.id, p.label] as [string, string]), ...(g === 'Connect' ? connectExtras : [])],
   }));
   // The most visited menu items, repeated at the top of the menu (they stay in their own section too).
   useEffect(() => { recordVisit(page); }, [page]);

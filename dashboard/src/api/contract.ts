@@ -122,6 +122,7 @@ export interface InstallFeatures {
   fixAgent: boolean; // the GitHub Agent
   mcp: boolean; // the MCP server for AI assistants, with Cognito client registration
   slackApp: boolean; // the install has a Slack app: "Add to Slack" works in every project
+  siteReview: boolean; // Site reviews (on the GitHub Agent's model)
 }
 // GET /api/install (admins): the install-wide settings behind InstallFeatures
 export interface InstallSettings extends InstallFeatures {
@@ -1755,13 +1756,14 @@ export interface FixSummary {
   prState: PrState | null;
 }
 /**
- * What a run fixes: a JavaScript error group, a failed span of a trace, or an error log record (severity ERROR or
- * FATAL). `at` is when the span or log happened (any time near it), so it's found quickly.
+ * What a run fixes: a JavaScript error group, a failed span of a trace, an error log record (severity ERROR or
+ * FATAL), or site review findings. `at` is when the span or log happened (any time near it), so it's found quickly.
  */
 export type FixTarget =
   | { kind: 'browser'; fingerprint: string }
   | { kind: 'span'; traceId: string; spanId: string; at?: string }
-  | { kind: 'log'; logId: string; at: string };
+  | { kind: 'log'; logId: string; at: string }
+  | { kind: 'site'; findingIds: string[] }; // 1-20 open site review findings, fixed in one pull request
 export type FixKind = FixTarget['kind'];
 
 // GET /api/projects/{pid}/fixes/for?kind=span&traceId&spanId&at | ?kind=log&logId&at: the backend error a span or log
@@ -1813,12 +1815,13 @@ export interface FixModelOption {
 }
 export interface FixAgentConfigInput {
   enabled?: boolean; // the GitHub Agent for this whole WGO (off: no runs, and members don't see it)
+  siteReview?: boolean; // Site reviews for this whole WGO (they run on the same model)
   provider: FixProvider;
   modelId: string; // one of the options, or another id of that provider (3-120 characters)
   effort: FixEffort;
   apiKey?: string | null; // Claude API key: a new one to save, null to remove; leave out to keep the saved one
 }
-export interface FixAgentConfig extends Omit<FixAgentConfigInput, 'apiKey' | 'enabled'> {
+export interface FixAgentConfig extends Omit<FixAgentConfigInput, 'apiKey' | 'enabled' | 'siteReview'> {
   apiKey: { hint: string; setBy: string; setAt: string } | null; // only the last 4 characters are ever shown
   updatedBy: string | null; // null: the deploy defaults (FixAgentModelId, FixAgentEffort)
   updatedAt: string | null;
@@ -1839,6 +1842,8 @@ export interface FixAgentAdmin {
   usage: { since: string; total: Omit<FixUsageRow, 'projectId' | 'name'>; projects: FixUsageRow[] }; // this month (UTC)
   app: GithubAppStatus['app'];
   projectsOn: number; // projects with the GitHub Agent turned on
+  siteReview: boolean; // Site reviews are on
+  siteReviewUsage: { reviews: number; costUsd: number }; // this month (UTC), every project
 }
 
 // ---------- surveys ----------
@@ -1943,4 +1948,122 @@ export interface SurveyResults {
 export interface SurveyResponsesPage {
   responses: SurveyResponse[]; // newest first
   next: string | null; // pass as `before` for the next page
+}
+
+// ---------- Site review (opt-in: admins turn on Site reviews; runs on the GitHub Agent's model) ----------
+// An agent renders the project's public site and its subpages in headless Chrome, combines what it sees with the
+// project's traffic (pageviews, scroll depth, rage/dead clicks, errors, Web Vitals) and reports improvements as
+// findings. People implement them from an AI assistant over MCP, or hand them to the GitHub Agent (FixTarget kind
+// 'site'), which opens a draft pull request.
+
+export type SiteFindingCategory = 'language' | 'seo_geo' | 'content' | 'conversion' | 'accessibility' | 'performance' | 'broken';
+export const SITE_FINDING_CATEGORIES: SiteFindingCategory[] = ['language', 'seo_geo', 'content', 'conversion', 'accessibility', 'performance', 'broken'];
+export type SiteFindingSeverity = 'high' | 'medium' | 'low';
+// open: to do; dismissed: a person said no (never reported again); done: a person (or a merged pull request) said
+// it's fixed; resolved: a later review found it fixed
+export type SiteFindingStatus = 'open' | 'dismissed' | 'done' | 'resolved';
+export type SiteSchedule = 'off' | 'weekly' | 'monthly';
+
+// GET /api/projects/{pid}/site-review/settings (members), PATCH (owners, partial SiteReviewSettingsInput)
+export interface SiteReviewSettingsInput {
+  schedule: SiteSchedule;
+  weekday: number; // weekly: 0 (Sunday) - 6, in `tz`
+  monthday: number; // monthly: 1-28
+  hour: number; // 0-23, in `tz`
+  tz: string; // IANA time zone of the schedule, e.g. Europe/Stockholm (the dashboard sends the browser's)
+  exclude: string[]; // path globs left out of crawls and reviews, at most 50: "/blog/**", "/tag/*", "*?page=*"
+  maxPages: number; // pages a review looks at, 5-100 (the most visited first)
+  categories: SiteFindingCategory[]; // what a review reports, at least one
+  instructions: string | null; // for the agent, up to 4000 characters: house style, "British English", …
+}
+export interface SiteReviewSettings extends SiteReviewSettingsInput {
+  origin: string | null; // the site (ProjectSite.origin); null = no public site found yet, so nothing to review
+  enabled: boolean; // admins turned Site reviews on for the install
+  model: { provider: FixProvider; modelId: string; label: string };
+  fixAgent: boolean; // the project can hand findings to the GitHub Agent
+  nextRunAt: string | null; // the next scheduled review
+  updatedBy: string | null;
+  updatedAt: string | null;
+}
+
+// POST /api/projects/{pid}/site-review/crawl -> SiteCrawl  (any member; returns the cached crawl when it's under 3 hours
+//   old, unless {force: true})
+// GET  /api/projects/{pid}/site-review/crawl -> SiteCrawl | null  (the latest crawl while it's cached)
+// A crawl renders up to 200 pages without the model: what setup shows to choose exclusions from. The first review
+// started while it's cached reuses its pages; later reviews render the site again, so they see what changed.
+export type SiteCrawlStatus = 'queued' | 'running' | 'done' | 'failed';
+export interface SiteCrawlPage {
+  path: string; // path + query, e.g. /pricing, /blog?page=2
+  title: string | null;
+  status: number; // HTTP status, 0 when it didn't load
+  views: number; // pageviews over the last 14 days
+  source: 'traffic' | 'sitemap' | 'link';
+}
+export interface SiteCrawl {
+  id: string;
+  status: SiteCrawlStatus;
+  origin: string;
+  pages: SiteCrawlPage[]; // most viewed first; filled in as the crawl goes
+  error: string | null;
+  createdAt: string;
+  finishedAt: string | null;
+  expiresAt: string; // createdAt + 3 hours
+}
+
+export type SiteReviewStatus = 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
+export interface SiteReviewSummary {
+  id: string;
+  status: SiteReviewStatus;
+  trigger: 'manual' | 'scheduled' | 'mcp';
+  requestedBy: string | null;
+  origin: string;
+  pages: number; // pages reviewed
+  found: number; // new findings
+  stillOpen: number; // earlier open findings seen again
+  resolved: number; // earlier findings found fixed
+  costUsd: number | null;
+  createdAt: string;
+  finishedAt: string | null;
+}
+// GET /api/projects/{pid}/site-review/reviews?limit=20 -> SiteReviewSummary[], GET .../reviews/{id} -> SiteReview,
+// POST .../reviews -> SiteReview (any member), POST .../reviews/{id}/cancel -> SiteReview
+export interface SiteReview extends SiteReviewSummary {
+  summary: string | null; // the agent's overview, Markdown
+  steps: FixStep[];
+  error: string | null;
+  modelId: string;
+  inputTokens: number;
+  outputTokens: number;
+  startedAt: string | null;
+}
+
+export interface SiteFinding {
+  id: string;
+  category: SiteFindingCategory;
+  severity: SiteFindingSeverity;
+  path: string; // the page, or "/" for the whole site
+  url: string; // origin + path
+  title: string; // one line
+  evidence: string; // what was seen: quoted text, numbers from the traffic
+  suggestion: string; // what to change, Markdown
+  before: string | null; // text fixes: the exact text on the page now
+  after: string | null; // …and what it should say
+  impact: number; // pageviews of the page over the 14 days before the review
+  source: 'check' | 'agent'; // a fixed rule, or the agent's judgement
+  status: SiteFindingStatus;
+  statusBy: string | null;
+  statusNote: string | null;
+  statusAt: string | null;
+  reviewId: string; // the review that first found it
+  lastReviewId: string; // the latest review that saw it
+  fix: FixSummary | null; // its GitHub Agent run, when it was handed over
+  createdAt: string;
+  lastSeenAt: string;
+}
+// GET   /api/projects/{pid}/site-review/findings?status=open&category&reviewId&ids=a,b -> SiteFinding[] (severity, then impact)
+// PATCH /api/projects/{pid}/site-review/findings SiteFindingsUpdate -> SiteFinding[]  (any member)
+export interface SiteFindingsUpdate {
+  ids: string[]; // 1-100
+  status: SiteFindingStatus; // not 'resolved' (reviews set that)
+  note?: string; // up to 500 characters
 }

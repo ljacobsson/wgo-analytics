@@ -7,7 +7,7 @@
 WGO monitors your real users in the browser (clicks, pageviews, errors and Web Vitals) and collects traces, logs
 and metrics from your backends over OpenTelemetry. It all lands in one dashboard that updates as it happens.
 
-[Web analytics](#live-web-analytics) · [OpenTelemetry](#opentelemetry-metrics-traces-and-logs) · [Alerts](#know-when-something-breaks-and-why) · [GitHub Agent](#github-agent-let-ai-fix-your-errors-opt-in) · [Costs](#see-what-it-costs) · [Android](#a-home-screen-widget-for-android) · [Wall screens](#your-dashboard-on-a-wall-screen) · [MCP](#ask-your-ai-assistant-with-mcp) · [Deploy it yourself](README.md#deploy-it-yourself)
+[Web analytics](#live-web-analytics) · [OpenTelemetry](#opentelemetry-metrics-traces-and-logs) · [Alerts](#know-when-something-breaks-and-why) · [GitHub Agent](#github-agent-let-ai-fix-your-errors-opt-in) · [Site review](#site-review-an-agent-that-reviews-your-website-opt-in) · [Costs](#see-what-it-costs) · [Android](#a-home-screen-widget-for-android) · [Wall screens](#your-dashboard-on-a-wall-screen) · [MCP](#ask-your-ai-assistant-with-mcp) · [Deploy it yourself](README.md#deploy-it-yourself)
 
 </div>
 
@@ -115,6 +115,22 @@ draft pull request for you to review.
 - 🔐 It can read code and open pull requests, nothing else. It never runs your code and can't touch CI, build files,
   dependencies or secrets, and every pull request is a draft for a person to merge.
 - 💵 Each run shows the tokens it used and what they cost.
+
+---
+
+## Site review: an agent that reviews your website (opt-in)
+
+Click **Run review now**, or let it run weekly, and an agent reads your site the way visitors see it, next to what
+they actually do there, then tells you what to improve: typos, titles and descriptions for search and AI answers,
+outdated content, calls to action nobody scrolls to, missing alt text, slow pages, broken links.
+
+- 📈 Findings are ranked by severity and by the page's traffic, with the evidence (quoted text, scroll depth, rage
+  clicks) and exactly what to change. Text fixes come with the current and the corrected text.
+- 🧭 Setup crawls the site once and keeps it for 3 hours, so you can try patterns like `/blog/**` and see which pages
+  they leave out before saving.
+- 🛠️ Hand findings to your AI coding assistant with one copied prompt (it reads them over MCP and marks them done), or
+  to the GitHub Agent, which opens a draft pull request.
+- 🔁 Each review checks earlier findings again: fixed ones close themselves, dismissed ones never come back.
 
 ---
 
