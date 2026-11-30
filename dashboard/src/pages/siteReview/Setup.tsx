@@ -35,10 +35,19 @@ function groupPages(pages: SiteCrawlPage[]): Group[] {
   return out.sort((a, b) => b.views - a.views);
 }
 
+/** Behind a sign-in: it redirected the (signed-out) crawler, or showed a sign-in form. Reviews skip it. */
+const walled = (p: SiteCrawlPage) => !!p.redirect || p.signIn;
+
 function PageRow({ p, off, indent }: { p: SiteCrawlPage; off: boolean; indent?: boolean }) {
+  const wall = walled(p);
   return (
-    <li className={`flex items-center gap-3 px-4 py-1.5 text-[12.5px] ${indent ? 'pl-11' : ''} ${off ? 'text-faint line-through opacity-60' : ''}`}>
-      <span className="min-w-0 flex-1 truncate"><span className="font-mono text-[11.5px]">{p.path}</span>{p.title && <span className="ml-2 text-faint">{p.title}</span>}</span>
+    <li className={`flex items-center gap-3 px-4 py-1.5 text-[12.5px] ${indent ? 'pl-11' : ''} ${off ? 'text-faint line-through opacity-60' : wall ? 'text-faint' : ''}`}>
+      <span className="min-w-0 flex-1 truncate">
+        <span className="font-mono text-[11.5px]">{p.path}</span>
+        {wall
+          ? <span className="ml-2 text-faint" title="WGO crawls as a signed-out visitor, so reviews skip this page">{p.redirect ? <>redirects to <span className="font-mono text-[11.5px]">{p.redirect}</span></> : 'shows a sign-in form'}, skipped</span>
+          : p.title && <span className="ml-2 text-faint">{p.title}</span>}
+      </span>
       <span className="w-20 shrink-0 text-right text-muted tnum">{fmtNum(p.views)} views</span>
       <span className={`w-9 shrink-0 text-right tnum ${p.status === 200 ? 'text-faint' : 'text-bad'}`} title={p.status === 0 ? 'The page did not load' : `HTTP ${p.status}`}>{p.status === 0 ? 'none' : p.status}</span>
     </li>
@@ -63,7 +72,7 @@ function PageTree({ pages, globs, patterns, canEdit, addPattern }: { pages: Site
               <button className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left" onClick={() => flip(g.key)} aria-expanded={on}>
                 {on ? <ChevronDown size={13} className="shrink-0 text-faint" /> : <ChevronRight size={13} className="shrink-0 text-faint" />}
                 <span className={`font-mono text-[11.5px] ${all ? 'line-through opacity-60' : ''}`}>{g.label}</span>
-                <span className="text-faint tnum">{g.pages.length} page{g.pages.length === 1 ? '' : 's'}{off > 0 && !all ? `, ${off} excluded` : all ? ', all excluded' : ''}</span>
+                <span className="text-faint tnum">{g.pages.length} page{g.pages.length === 1 ? '' : 's'}{off > 0 && !all ? `, ${off} excluded` : all ? ', all excluded' : ''}{!all && g.pages.every(walled) ? ', all behind a sign-in' : ''}</span>
               </button>
               <span className="w-20 shrink-0 text-right text-muted tnum">{fmtNum(g.views)} views</span>
               <span className="w-28 shrink-0 text-right">
@@ -128,7 +137,8 @@ function SetupForm({ settings }: { settings: SiteReviewSettings }) {
   const patternError = useMemo(() => { try { validGlobs(patterns); return null; } catch (e) { return (e as Error).message; } }, [patterns]);
   const globs = useMemo(() => { try { return compileGlobs(patterns); } catch { return []; } }, [patterns]);
   const pages = crawl.data?.pages ?? [];
-  const included = pages.filter((p) => !excluded(p.path, globs)).length;
+  const included = pages.filter((p) => !excluded(p.path, globs) && !walled(p)).length;
+  const walledCount = pages.filter((p) => !excluded(p.path, globs) && walled(p)).length;
 
   const maxPages = Number(x.maxPages);
   const maxOk = Number.isInteger(maxPages) && maxPages >= 5 && maxPages <= 100;
@@ -181,6 +191,12 @@ function SetupForm({ settings }: { settings: SiteReviewSettings }) {
                 <span className="font-medium text-fg tnum">{included} of {pages.length} pages included</span>
                 <span className="text-faint">Most visited first, views over 14 days.</span>
               </div>
+              {walledCount > 0 && (
+                <p className="border-t border-line/60 px-4 py-2 text-[12px] leading-relaxed text-muted">
+                  {walledCount} page{walledCount === 1 ? '' : 's'} sent the crawler to sign in. WGO reviews the site as a signed-out visitor sees it, so reviews skip {walledCount === 1 ? 'it' : 'them'}.
+                  Excluding the signed-in part of the site (for example <span className="font-mono text-[11.5px] text-fg">/app/**</span>) keeps it out of crawls too.
+                </p>
+              )}
               <PageTree pages={pages} globs={globs} patterns={patterns} canEdit={!ro} addPattern={addPattern} />
             </>
           )}

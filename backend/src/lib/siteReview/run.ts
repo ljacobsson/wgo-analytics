@@ -8,7 +8,7 @@ import * as SR from '../siteReviews';
 import { location } from '../store/files';
 import { fetchText, openSiteBrowser, type FetchText, type SiteBrowser } from './browser';
 import { runChecks } from './checks';
-import { byViews, crawlSite, type CrawlSnapshot, type PageSnapshot } from './crawl';
+import { byViews, crawlPage, crawlSite, reviewable, type CrawlSnapshot, type PageSnapshot } from './crawl';
 import { firstMessage, SYSTEM_PROMPT } from './prompt';
 import { reviewTools, stepSummary } from './tools';
 import { goalsSummary, pageDetail, pageTraffic, topPaths } from './traffic';
@@ -80,8 +80,7 @@ export async function runCrawl(pid: string, id: string, deps: Deps = DEFAULT_DEP
   }
 }
 
-const crawlPages = (snap: CrawlSnapshot) => snap.pages.map((p) => ({ path: p.path, title: p.data?.title ?? null, status: p.status, views: p.views, source: p.source }))
-  .sort(byViews);
+const crawlPages = (snap: CrawlSnapshot) => snap.pages.map(crawlPage).sort(byViews);
 
 async function finishCrawl(pid: string, id: string, snap: CrawlSnapshot): Promise<void> {
   const key = await SR.saveSnapshot(pid, id, snap);
@@ -166,7 +165,8 @@ export async function runReview(pid: string, id: string, deps: Deps = DEFAULT_DE
       screenshots: SCREENSHOTS, saveImage: saver(pid, crawlId), progress: (p) => write(p), reuse,
     });
     await finishCrawl(pid, crawlId, snap);
-    pages = snap.pages.filter((p) => p.data).length;
+    pages = snap.pages.filter(reviewable).length;
+    if (!pages && snap.pages.some((p) => p.signIn || p.finalPath)) throw new HttpError(422, `Every page reviewed redirected or asked to sign in. WGO reviews what signed-out visitors see: exclude the signed-in part of the site (e.g. /app/**) on the Setup tab`);
     if (!pages) throw new HttpError(422, `No page of ${origin} could be read${snap.pages[0]?.error ? `: ${snap.pages[0].error}` : snap.pages[0] ? ` (the home page answered ${snap.pages[0].status})` : ''}`);
     step('crawl', `${pages} pages rendered, ${snap.broken.length} broken links`);
 
@@ -176,7 +176,7 @@ export async function runReview(pid: string, id: string, deps: Deps = DEFAULT_DE
     const checks = runChecks(snap, traffic, s.categories);
     for (const c of checks) await SR.recordFinding(pid, id, c, views(c.path), tally);
     // only pages the checks could look at: one that didn't load this time says nothing about its old findings
-    await SR.resolveMissingChecks(pid, id, snap.pages.filter((p) => p.data && !p.finalPath).map((p) => p.path), s.categories, tally);
+    await SR.resolveMissingChecks(pid, id, snap.pages.filter(reviewable).map((p) => p.path), s.categories, tally);
     step('checks', `${checks.length} found by the fixed checks`);
     await flush(true);
     if (cancel.signal.aborted) return;

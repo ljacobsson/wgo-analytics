@@ -933,10 +933,16 @@ export const useSiteFindings = (pid: string, p: SiteFindingsParams, enabled = tr
   });
 const invalidateSiteReview = (qc: QueryClient, pid: string) =>
   Promise.all(['site-reviews', 'site-review', 'site-findings'].map((k) => qc.invalidateQueries({ queryKey: [k, pid] })));
+/** A review the API just returned, put in the list and its own query at once: the page shows it without waiting. */
+function putReview(qc: QueryClient, pid: string, r: SiteReview) {
+  qc.setQueryData<SiteReviewSummary[]>(['site-reviews', pid], (old) => [r, ...(old ?? []).filter((x) => x.id !== r.id)]);
+  qc.setQueryData(['site-review', pid, r.id], r);
+}
 export function useStartReview(pid: string) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: () => api<SiteReview>(`${srBase(pid)}/reviews`, { method: 'POST', body: {} }),
+    onSuccess: (r) => putReview(qc, pid, r),
     onSettled: () => invalidateSiteReview(qc, pid),
   });
 }
@@ -944,6 +950,7 @@ export function useCancelReview(pid: string) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (id: string) => api<SiteReview>(`${srBase(pid)}/reviews/${id}/cancel`, { method: 'POST' }),
+    onSuccess: (r) => putReview(qc, pid, r),
     onSettled: () => invalidateSiteReview(qc, pid),
   });
 }

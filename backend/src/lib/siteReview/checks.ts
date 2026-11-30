@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { SiteFindingCategory, SiteFindingSeverity } from '../../contract';
-import type { CrawlSnapshot, PageSnapshot } from './crawl';
+import { reviewable, type CrawlSnapshot, type PageSnapshot } from './crawl';
 import type { PageTraffic } from './traffic';
 
 /**
@@ -27,7 +27,7 @@ const TITLE_MAX = 65, DESC_MAX = 160, DESC_MIN = 50;
 const LCP = [2500, 4000], INP = [200, 500], CLS = [0.1, 0.25];
 const MIN_VITALS = 20;
 
-const html = (p: PageSnapshot) => p.status >= 200 && p.status < 300 && !!p.data && !p.finalPath;
+const html = reviewable;
 const list = (paths: string[], max = 8) => paths.slice(0, max).join(', ') + (paths.length > max ? ` and ${paths.length - max} more` : '');
 
 export function runChecks(snap: CrawlSnapshot, traffic: Map<string, PageTraffic>, categories: SiteFindingCategory[], year = new Date().getUTCFullYear()): FindingDraft[] {
@@ -44,7 +44,7 @@ export function runChecks(snap: CrawlSnapshot, traffic: Map<string, PageTraffic>
 
   // ---- pages visitors reach that don't work
   for (const p of snap.pages) {
-    if (p.status >= 400 && views(p.path) > 0) {
+    if (p.status >= 400 && p.status !== 401 && p.status !== 403 && views(p.path) > 0) {
       push({
         key: `page-status:${p.path}`, category: 'broken', severity: 'high', path: p.path,
         title: `${p.path} answers ${p.status} but visitors still go there`,

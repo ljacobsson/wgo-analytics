@@ -34,6 +34,8 @@ export function trafficLine(t: PageTraffic | undefined): string {
 }
 
 export function pageText(p: PageSnapshot, t: PageTraffic | undefined): string {
+  if (p.signIn) return `${p.url}\nShows a sign-in form instead of its content: WGO reviews what signed-out visitors see, so there is nothing to review here. Traffic: ${trafficLine(t)}`;
+  if (p.finalPath) return `${p.url}\nRedirects to ${p.finalPath} (signed-out visitors don't see this page). Review ${p.finalPath} instead, if it was crawled.`;
   if (!p.data) return `${p.url}\nStatus ${p.status}${p.error ? ` (${p.error})` : ''}${p.finalPath ? `, redirects to ${p.finalPath}` : ''}. Nothing to read.`;
   const d = p.data;
   const fold = d.viewportHeight || 800;
@@ -74,7 +76,8 @@ export function reviewTools(deps: ReviewToolDeps) {
       callback: () => {
         const rows = [...snap.pages].sort((a, b) => views(b) - views(a)).map((p) => {
           const t = traffic.get(p.path.split('?')[0]);
-          return `${p.path} | ${p.status}${p.finalPath ? ` → ${p.finalPath}` : ''} | ${p.data?.title ?? '(no title)'} | ${t?.views ?? 0} views, ${t?.views ? pct(t.exits, t.views) : '–'} exits | ${p.data?.words ?? 0} words${p.screenshots.desktop ? ' | screenshots' : ''}`;
+          const note = p.signIn ? ' (sign-in form: skip)' : p.finalPath ? ` → ${p.finalPath} (redirect: skip)` : '';
+          return `${p.path} | ${p.status}${note} | ${p.data?.title ?? '(no title)'} | ${t?.views ?? 0} views, ${t?.views ? pct(t.exits, t.views) : '–'} exits | ${p.data?.words ?? 0} words${p.screenshots.desktop ? ' | screenshots' : ''}`;
         });
         const site = [
           `robots.txt: ${snap.robots ? 'present' : 'missing'}; sitemaps: ${snap.sitemaps.length ? `${snap.sitemaps.join(', ')} (${snap.sitemapPaths} pages)` : 'none'}; llms.txt: ${snap.llmsTxt ? 'present' : 'missing'}`,

@@ -31,7 +31,9 @@ const tz = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone
 
 // ---------------------------------------------------------------- the demo site
 
-function page(path: string, title: string | null, views: number, status = 200, source: SiteCrawlPage['source'] = 'traffic'): SiteCrawlPage { return { path, title, views, status, source }; }
+function page(path: string, title: string | null, views: number, status = 200, source: SiteCrawlPage['source'] = 'traffic', wall: Partial<Pick<SiteCrawlPage, 'redirect' | 'signIn'>> = {}): SiteCrawlPage {
+  return { path, title, views, status, source, redirect: null, signIn: false, ...wall };
+}
 const POSTS: Array<[string, string, number]> = [
   ['how-we-cut-bundle-size', 'How we cut our bundle size by 40%', 410],
   ['glaze-chemistry-101', 'Glaze chemistry 101', 360],
@@ -63,6 +65,10 @@ function demoPages(): SiteCrawlPage[] {
     ...TAGS.map((t, i) => page(`/tag/${t}`, `Posts tagged ${t}`, 60 - i * 9, 200, 'link')),
     page('/blog?page=2', 'Blog, page 2', 120, 200, 'link'),
     page('/legacy-landing', null, 12, 404, 'link'),
+    // the signed-in app: signed-out visitors (and the crawler) are sent to sign in
+    page('/app/orders', 'Sign in', 1800, 200, 'traffic', { redirect: '/login?next=%2Fapp%2Forders' }),
+    page('/app/settings', 'Sign in', 420, 200, 'traffic', { redirect: '/login?next=%2Fapp%2Fsettings' }),
+    page('/account', 'Sign in', 700, 200, 'traffic', { signIn: true }),
   ].sort((a, b) => b.views - a.views);
 }
 

@@ -283,7 +283,9 @@ what visitors actually do. It reports findings you can act on:
 - **Bounded:** a review reads at most the pages you allow, stops after 60 model turns, 3 million tokens or 13.5
   minutes, and shows its token count and estimated cost. The page's text is treated as untrusted data.
 
-WGO finds a project's site by itself: the public address with the most pageviews, checked daily.
+WGO finds a project's site by itself: the public address with the most pageviews, checked daily. Reviews see the site as a
+signed-out visitor does: pages that redirect to a sign-in or show a sign-in form are skipped (and labelled on the
+setup tab), so exclude the signed-in part of the site, e.g. `/app/**`.
 
 ### Teams and access control
 

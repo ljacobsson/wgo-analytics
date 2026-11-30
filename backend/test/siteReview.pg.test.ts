@@ -89,7 +89,7 @@ d('Site reviews (PostgreSQL)', async () => {
     title: 'Shop: things you need, delivered', description: 'Everything for your home, delivered tomorrow. Free returns within 30 days on every order.',
     canonical: null, robots: null, lang: 'en', viewport: 'width=device-width', og: {}, jsonLd: ['Organization'], headings: [{ level: 1, text: 'Shop' }],
     links: [], images: [], unlabeled: [], ctas: [{ text: 'Buy now', top: 1400 }], pageHeight: 3000, viewportHeight: 800, heavy: [], totalKb: 800,
-    text: 'Welcome. © 2023 Shop AB', words: 4, ...o,
+    text: 'Welcome. © 2023 Shop AB', words: 4, href: '', passwordField: false, ...o,
   });
   let site: Record<string, Extracted> = {};
   const resetSite = () => {

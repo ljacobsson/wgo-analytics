@@ -31,6 +31,8 @@ export interface Extracted {
   totalKb: number;
   text: string; // visible text, at most 20,000 characters
   words: number;
+  href: string; // where the page ended up after its scripts ran (a JavaScript redirect changes it)
+  passwordField: boolean; // a visible password field: a sign-in form
 }
 
 export interface RenderedPage {
@@ -126,6 +128,7 @@ const EXTRACT = `(() => {
     lang: document.documentElement.getAttribute('lang'), viewport: meta('meta[name="viewport"]'), og, jsonLd: jsonLd.slice(0, 20),
     headings, links, images, unlabeled, ctas, pageHeight: document.documentElement.scrollHeight, viewportHeight: innerHeight,
     heavy: heavy.slice(0, 5), totalKb, text: text.slice(0, 20000), words: text ? text.split(' ').length : 0,
+    href: location.href, passwordField: [...document.querySelectorAll('input[type=password]')].some((i) => i.offsetWidth > 1 && i.offsetHeight > 1),
   };
 })()`;
 
@@ -165,7 +168,11 @@ async function renderPage(browser: Browser, ua: string, dns: Map<string, Promise
     out.failed = out.failed.filter((f) => f.url !== out.finalUrl.slice(0, 300));
     if (!/text\/html|xhtml/i.test(out.contentType ?? '') || out.status >= 400) return out;
     await new Promise((r) => setTimeout(r, SETTLE_MS));
-    if (opts.extract !== false) out.data = await page.evaluate<Extracted>(EXTRACT);
+    if (opts.extract !== false) {
+      out.data = await page.evaluate<Extracted>(EXTRACT);
+      // a single-page app that sends signed-out visitors to /login does it in the page, not with an HTTP redirect
+      if (out.data.href) out.finalUrl = out.data.href;
+    }
     if (opts.screenshot) out.screenshot = await page.screenshot({ type: 'jpeg', quality: 55 });
   } catch (err) {
     out.error = String((err as Error)?.message ?? err).slice(0, 300);

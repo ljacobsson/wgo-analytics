@@ -17,7 +17,8 @@ export interface PageSnapshot {
   status: number;
   source: SiteCrawlPage['source'];
   views: number;
-  finalPath: string | null; // where it ended up, when it redirected within the site
+  finalPath: string | null; // where it ended up, when it redirected within the site (HTTP or JavaScript)
+  signIn: boolean; // showed a sign-in form instead of its content (the crawler is never signed in)
   data: Extracted | null;
   consoleErrors: string[];
   failed: Array<{ url: string; status: number }>;
@@ -140,21 +141,25 @@ export async function crawlSite(browser: () => Promise<SiteBrowser>, fetchText: 
   const pages: PageSnapshot[] = [];
   const shotsFor = new Set([...o.traffic].sort((a, b) => b[1] - a[1]).slice(0, o.screenshots).map(([p]) => pagePath(p, origin)));
   if (o.screenshots > 0) shotsFor.add('/');
-  let b: SiteBrowser | null = null;
+  // one browser for the whole crawl, started when the first page needs it. The workers share the promise: launching
+  // it once per worker would also unpack Chromium to /tmp several times at once on Lambda (spawn ETXTBSY).
+  let launched: Promise<SiteBrowser> | null = null;
   const progress = async () => {
-    await o.progress?.(pages.map((p) => ({ path: p.path, title: p.data?.title ?? null, status: p.status, views: p.views, source: p.source }))
+    await o.progress?.(pages.map(crawlPage)
       .sort(byViews)).catch(() => undefined);
   };
   try {
     const worker = async () => {
-      while (queue.length && pages.length < o.maxPages && Date.now() < o.deadline) {
+      // pages behind a sign-in or redirecting elsewhere don't use up the budget
+      const used = () => pages.filter((p) => !p.finalPath && !p.signIn).length;
+      while (queue.length && used() < o.maxPages && pages.length < o.maxPages * 3 && Date.now() < o.deadline) {
         const q = queue.shift()!;
         const cached = o.reuse?.get(q.path);
         let snap: PageSnapshot;
         if (cached && (!shotsFor.has(q.path) || cached.screenshots.desktop)) {
           snap = { ...cached, views: q.views, source: q.source };
         } else {
-          b ??= await browser();
+          const b = await (launched ??= browser());
           const shoot = shotsFor.has(q.path) && !!o.saveImage;
           const r = await b.render(origin + q.path, { screenshot: shoot });
           const finalPath = pagePath(r.finalUrl, origin);
@@ -162,6 +167,7 @@ export async function crawlSite(browser: () => Promise<SiteBrowser>, fetchText: 
             path: q.path, url: origin + q.path, status: r.status, source: q.source, views: q.views,
             finalPath: finalPath && finalPath !== q.path ? finalPath : null,
             data: r.data, consoleErrors: r.consoleErrors, failed: r.failed, loadMs: r.loadMs, error: r.error, screenshots: {},
+            signIn: !!r.data?.passwordField && !SIGN_IN_PATH.test(q.path) && !(finalPath && finalPath !== q.path),
           };
           if (shoot && r.screenshot && o.saveImage) {
             snap.screenshots.desktop = await o.saveImage(q.path, 'desktop', r.screenshot);
@@ -169,7 +175,7 @@ export async function crawlSite(browser: () => Promise<SiteBrowser>, fetchText: 
             if (m.screenshot) snap.screenshots.mobile = await o.saveImage(q.path, 'mobile', m.screenshot);
           }
         }
-        if (pages.length >= o.maxPages) break;
+        if (used() >= o.maxPages) break;
         pages.push(snap);
         if (snap.finalPath) known.set(snap.finalPath, known.get(snap.finalPath) ?? { path: snap.finalPath, source: 'link', views: 0 });
         for (const l of snap.data?.links ?? []) add(pagePath(l.href, origin), 'link', q.path);
@@ -178,7 +184,8 @@ export async function crawlSite(browser: () => Promise<SiteBrowser>, fetchText: 
     };
     await Promise.all(Array.from({ length: o.concurrency ?? 3 }, worker));
   } finally {
-    if (b) await (b as SiteBrowser).close().catch(() => undefined);
+    const started = launched as Promise<SiteBrowser> | null; // assigned in the workers
+    if (started) await started.then((b) => b.close()).catch(() => undefined);
   }
 
   // internal links: rendered pages that failed, and a sample of links nobody rendered
@@ -210,8 +217,19 @@ export async function crawlSite(browser: () => Promise<SiteBrowser>, fetchText: 
   return { origin, createdAt: new Date().toISOString(), robots, sitemaps, sitemapPaths, llmsTxt, pages, broken };
 }
 
+/** A snapshot as setup lists it. */
+export const crawlPage = (p: PageSnapshot): SiteCrawlPage => ({
+  path: p.path, title: p.data?.title ?? null, status: p.status, views: p.views, source: p.source, redirect: p.finalPath, signIn: !!p.signIn,
+});
+
 /** Most viewed first, then by path, so lists don't change order between crawls. */
 export const byViews = (a: { path: string; views: number }, b: { path: string; views: number }) =>
   b.views - a.views || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+
+/** Paths that are sign-in pages themselves: their form is the content, so they're reviewed like any page. */
+export const SIGN_IN_PATH = /(^|\/)(log-?in|sign-?in|signin|login|auth|sso|session\/new|users?\/sign_in)(\/|$|\?)/i;
+
+/** Pages a review reads: rendered HTML that neither redirected nor stood behind a sign-in. */
+export const reviewable = (p: PageSnapshot) => !!p.data && !p.finalPath && !p.signIn && p.status >= 200 && p.status < 300;
 
 const rank = (q: Queued) => (q.source === 'traffic' ? 0 : q.path === '/' ? 1 : q.source === 'sitemap' ? 2 : 3);

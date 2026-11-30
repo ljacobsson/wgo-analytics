@@ -65,7 +65,7 @@ describe('robots and sitemaps', () => {
 const data = (o: Partial<Extracted> = {}): Extracted => ({
   title: 'A page title that is fine', description: 'A description of the page that is long enough to pass the minimum length.', canonical: null,
   robots: null, lang: 'en', viewport: 'width=device-width', og: {}, jsonLd: ['Organization'], headings: [{ level: 1, text: 'Hello' }], links: [],
-  images: [], unlabeled: [], ctas: [], pageHeight: 2000, viewportHeight: 800, heavy: [], totalKb: 500, text: 'Hello world', words: 2, ...o,
+  images: [], unlabeled: [], ctas: [], pageHeight: 2000, viewportHeight: 800, heavy: [], totalKb: 500, text: 'Hello world', words: 2, href: '', passwordField: false, ...o,
 });
 
 describe('crawlSite', () => {
@@ -107,9 +107,49 @@ describe('crawlSite', () => {
     expect(snap.pages.find((p) => p.path === '/pricing')!.views).toBe(50);
   });
 
+  it('marks pages behind a sign-in, which use none of the page budget and get no checks', async () => {
+    const pages: Record<string, { finalUrl?: string; data: Extracted }> = {
+      '/': { data: data({ links: ['/app/projects', '/account', '/login', '/pricing'].map((p) => ({ href: `https://ex.com${p}`, text: p })) }) },
+      '/app/projects': { finalUrl: 'https://ex.com/login?next=%2Fapp%2Fprojects', data: data({ title: 'Sign in', passwordField: true, description: null }) }, // a JavaScript redirect
+      '/account': { data: data({ title: 'Sign in', passwordField: true, description: null }) }, // a sign-in form in place
+      '/login': { data: data({ title: 'Sign in', passwordField: true }) },
+      '/pricing': { data: data({ title: 'Pricing' }) },
+    };
+    const b = async (): Promise<SiteBrowser> => ({
+      async render(url) {
+        const p = pages[new URL(url).pathname];
+        return { status: p ? 200 : 404, finalUrl: p?.finalUrl ?? url, contentType: 'text/html', data: p?.data ?? null, consoleErrors: [], failed: [], loadMs: 1, screenshot: null, error: null };
+      },
+      async close() {},
+    });
+    const snap = await crawlSite(b, fetchText, { origin: 'https://ex.com', exclude: ['/admin/**'], maxPages: 3, traffic: new Map([['/app/projects', 900], ['/account', 500], ['/', 100]]), deadline: Date.now() + 10_000, screenshots: 0, concurrency: 1 });
+    const by = Object.fromEntries(snap.pages.map((p) => [p.path, p]));
+    expect(by['/app/projects']).toMatchObject({ finalPath: '/login?next=%2Fapp%2Fprojects', signIn: false });
+    expect(by['/account'].signIn).toBe(true);
+    // the two walled pages didn't count: three real pages were still read
+    expect(snap.pages.filter((p) => !p.finalPath && !p.signIn).map((p) => p.path).sort()).toEqual(['/', '/login', '/pricing']);
+    expect(by['/login'].signIn).toBe(false); // the sign-in page itself is a page like any other
+    const keys = runChecks(snap, new Map(), SITE_FINDING_CATEGORIES).map((f) => f.path);
+    expect(keys).not.toContain('/account');
+    expect(keys).not.toContain('/app/projects');
+  });
+
+  it('starts one browser however many pages render at once', async () => {
+    let launches = 0, closes = 0;
+    const slow = async (): Promise<SiteBrowser> => {
+      launches++;
+      await new Promise((r) => setTimeout(r, 20)); // a cold start: the other workers ask meanwhile
+      const real = await browser();
+      return { render: real.render, close: async () => { closes++; } };
+    };
+    const snap = await crawlSite(slow, fetchText, { origin: 'https://ex.com', exclude: [], maxPages: 10, traffic: new Map([['/pricing', 50], ['/', 20], ['/about', 5]]), deadline: Date.now() + 10_000, screenshots: 0, concurrency: 3 });
+    expect(snap.pages.length).toBeGreaterThan(2);
+    expect([launches, closes]).toEqual([1, 1]);
+  });
+
   it('reuses pages from a cached crawl', async () => {
     rendered.length = 0;
-    const cached = new Map<string, PageSnapshot>([['/pricing', { path: '/pricing', url: 'https://ex.com/pricing', status: 200, source: 'traffic', views: 1, finalPath: null, data: data(), consoleErrors: [], failed: [], loadMs: 1, error: null, screenshots: {} }]]);
+    const cached = new Map<string, PageSnapshot>([['/pricing', { path: '/pricing', url: 'https://ex.com/pricing', status: 200, source: 'traffic', views: 1, finalPath: null, data: data(), consoleErrors: [], failed: [], loadMs: 1, error: null, screenshots: {}, signIn: false }]]);
     await crawlSite(browser, fetchText, { origin: 'https://ex.com', exclude: [], maxPages: 2, traffic: new Map([['/pricing', 50]]), deadline: Date.now() + 10_000, screenshots: 0, reuse: cached, concurrency: 1 });
     expect(rendered).toEqual(['/']);
   });
@@ -117,7 +157,7 @@ describe('crawlSite', () => {
 
 describe('runChecks', () => {
   const page = (path: string, d: Partial<Extracted> | null, status = 200): PageSnapshot => ({
-    path, url: `https://ex.com${path}`, status, source: 'link', views: 0, finalPath: null, data: d ? data(d) : null, consoleErrors: [], failed: [], loadMs: 1, error: null, screenshots: {},
+    path, url: `https://ex.com${path}`, status, source: 'link', views: 0, finalPath: null, data: d ? data(d) : null, consoleErrors: [], failed: [], loadMs: 1, error: null, screenshots: {}, signIn: false,
   });
   const snap = (pages: PageSnapshot[], o: Partial<CrawlSnapshot> = {}): CrawlSnapshot => ({ origin: 'https://ex.com', createdAt: '', robots: null, sitemaps: ['s'], sitemapPaths: 1, llmsTxt: 'x', pages, broken: [], ...o });
   const t = (path: string, views: number, vitals: Partial<PageTraffic['vitals']> = {}): [string, PageTraffic] => [path, {

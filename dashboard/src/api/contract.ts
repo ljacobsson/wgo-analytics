@@ -1998,6 +1998,10 @@ export interface SiteCrawlPage {
   status: number; // HTTP status, 0 when it didn't load
   views: number; // pageviews over the last 14 days
   source: 'traffic' | 'sitemap' | 'link';
+  // The crawler isn't signed in: pages behind a sign-in redirect to it, or show a sign-in form instead of their
+  // content. Reviews skip both kinds and they don't count towards maxPages.
+  redirect: string | null; // where it sent the crawler (an HTTP or a JavaScript redirect), on the same site
+  signIn: boolean; // it showed a sign-in form (a password field) and isn't a sign-in page itself
 }
 export interface SiteCrawl {
   id: string;
