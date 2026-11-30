@@ -9,7 +9,8 @@
  * - `[data-wgo-block]` elements are kept as an empty, hatched box of the same size,
  * - scripts, inline event handlers, `javascript:` URLs, iframes' contents and <meta http-equiv> are dropped.
  *
- * Inline CSS (<style> elements, CSS-in-JS rules added through the CSSOM, adopted style sheets) is returned
+ * CSS (<style> elements, CSS-in-JS rules added through the CSSOM, adopted style sheets, and linked stylesheets whose
+ * rules the page can read, so a replay doesn't depend on the site still serving that file) is returned
  * separately, so a recorder can skip it when it hasn't changed since the previous snapshot. The HTML refers to
  * each sheet with an empty `<style data-wgo-c="N">` the player fills in.
  */
@@ -50,9 +51,46 @@ function sheetText(sheet: CSSStyleSheet | null | undefined, fallback = ''): stri
   return fallback
 }
 
+const CSS_URL = /\burl\(\s*(["']?)([^"')]*)\1\s*\)/g
+
+/**
+ * A linked stylesheet's rules, or null when they can't be read (not loaded yet, or cross-origin without CORS).
+ * Inlined into the snapshot they're relative to the page, not the sheet, so their URLs are made absolute. @imports
+ * that can be read are inlined too; the others stay, first (an @import after other rules is ignored).
+ */
+function linkedText(sheet: CSSStyleSheet | null | undefined, base: string, depth = 0): string | null {
+  if (!sheet) return null
+  let rules: CSSRuleList
+  try { rules = sheet.cssRules } catch { return null }
+  if (!rules) return null
+  const from = sheet.href ?? base
+  const imports: string[] = []
+  const body: string[] = []
+  for (const r of Array.from(rules)) {
+    const imp = r as CSSImportRule
+    if ('styleSheet' in imp && 'href' in imp) {
+      const inner = depth < 4 ? linkedText(imp.styleSheet, from, depth + 1) : null
+      if (inner === null) { imports.push(r.cssText.replace(CSS_URL, (_, q: string, u: string) => `url(${q}${abs(u, from)}${q})`)); continue }
+      const media = imp.media?.mediaText
+      const layer = (imp as CSSImportRule & { layerName?: string | null }).layerName
+      let t = media && media !== 'all' ? `@media ${media} {\n${inner}\n}` : inner
+      if (layer != null) t = `@layer${layer ? ` ${layer}` : ''} {\n${t}\n}`
+      body.push(t)
+      continue
+    }
+    body.push(r.cssText.replace(CSS_URL, (m, q: string, u: string) => (u ? `url(${q}${abs(u, from)}${q})` : m)))
+  }
+  return [...imports, ...body].join('\n')
+}
+
 export interface SerializeOpts {
   /** replace every text node's characters with `*` */
   maskText?: boolean
+  /**
+   * keep <link rel="stylesheet"> as a link instead of inlining its rules (the replay then loads it from the site,
+   * which breaks once a deploy has removed that file)
+   */
+  keepLinks?: boolean
 }
 
 export function serialize(doc: Document, opts: SerializeOpts = {}): Snapshot {
@@ -144,6 +182,15 @@ export function serialize(doc: Document, opts: SerializeOpts = {}): Snapshot {
     if (tag === 'link') {
       const rel = (el.getAttribute('rel') ?? '').toLowerCase()
       if (!/stylesheet|icon/.test(rel) || /\balternate\b/.test(rel)) return
+      const sheet = (el as HTMLLinkElement).sheet
+      if (/stylesheet/.test(rel) && !opts.keepLinks && sheet && !sheet.disabled) {
+        const text = linkedText(sheet, base)
+        if (text !== null) {
+          css.push(text)
+          push(`<style data-wgo-c="${css.length - 1}"${el.hasAttribute('media') ? ` media="${escAttr(el.getAttribute('media')!)}"` : ''}></style>`)
+          return
+        }
+      }
     }
     if (tag === 'style') {
       css.push(sheetText((el as HTMLStyleElement).sheet, el.textContent ?? ''))

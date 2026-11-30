@@ -73,6 +73,8 @@ function read(scope: FilterScope, f: Filter): Part {
     if (field === 'device' && eq) return { phrase: `on ${v}` };
     if ((field === 'country' || field === 'city' || field === 'region') && eq) return { phrase: `from ${v}` };
     if (field === 'referrer' && (eq || op === 'contains')) return { phrase: `referred by ${clip(v)}` };
+    if (field === 'referrerHost' && eq) return { phrase: `referred by ${clip(v)}` };
+    if (field === 'visitReferrer' && eq) return { phrase: v === '(direct)' ? 'from direct visits' : `from visits referred by ${clip(v)}` };
     if (field === 'referrer' && op === 'not_set') return { phrase: 'with no referrer' };
     if (field === 'userId' && eq) return { phrase: `by ${clip(v)}` };
     if (field === 'sessionId' && eq) return { phrase: `in session ${short(v)}` };

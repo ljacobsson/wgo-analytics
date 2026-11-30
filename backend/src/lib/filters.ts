@@ -8,9 +8,19 @@ import { HttpError } from './http';
  */
 
 type ColType = 'text' | 'number';
-interface Column { sql: string; type: ColType }
+/** `visit`: a visit-level field (see VISIT_REFERRER_SQL and filterSql). */
+interface Column { sql: string; type: ColType; visit?: true }
 
 const col = (sql: string, type: ColType = 'text'): Column => ({ sql, type });
+
+const host = (c: string) => `split_part(${c}, '/', 3)`;
+/**
+ * Visit referrer, per event: a pageview's external referrer host, or '(direct)' for a pageview without a referrer
+ * (as the referrer breakdown in analytics.ts keys it). NULL for other events and for in-app navigations, which
+ * carry the app's own URL as referrer.
+ */
+export const VISIT_REFERRER_SQL =
+  `CASE WHEN type = 'pageview' AND (referrer IS NULL OR ${host('referrer')} <> ${host('url')}) THEN COALESCE(NULLIF(${host('referrer')}, ''), '(direct)') END`;
 
 /**
  * Scopes the generic query (lib/query.ts) can read: the filterable ones, plus OpenTelemetry metric points and uptime
@@ -22,6 +32,10 @@ export type QueryScope = FilterScope | 'metrics' | 'checks';
 export const COLUMNS: Record<QueryScope, Record<string, Column>> = {
   events: {
     type: col('type'), path: col('path'), url: col('url'), title: col('title'), referrer: col('referrer'),
+    // host part of the referrer URL, as the referrer breakdown groups it
+    referrerHost: col(`NULLIF(split_part(referrer, '/', 3), '')`),
+    // a condition on it keeps every event of the matching visits, not only their landing pageviews
+    visitReferrer: { sql: VISIT_REFERRER_SQL, type: 'text', visit: true },
     selector: col('selector'), elementText: col('element_text'), elementTag: col('element_tag'), trackName: col('track_name'),
     errorMessage: col('error_message'), errorSource: col('error_source'), fingerprint: col('fingerprint'),
     httpMethod: col('http_method'), httpUrl: col('http_url'), httpRoute: col('http_route'),
@@ -87,8 +101,11 @@ export function parseFilters(raw: string | undefined): Filter[] {
 /** DuckDB JSON path with every key quoted: `$."props"."plan"`, `$."http.route"`. */
 export const jsonPath = (keys: string[]) => '$' + keys.map((k) => `."${k.replace(/["\\]/g, (c) => '\\' + c)}"`).join('');
 
+/** True for a visit-level field: its filters select whole visits (sessions), so a single event can't be checked alone. */
+export const isVisitField = (scope: QueryScope, field: string) => !!COLUMNS[scope][field]?.visit;
+
 /** Resolve a field to a SQL expression (+ its params) or reject it. */
-function expression(scope: QueryScope, field: string, bind: (v: unknown) => string): { sql: string; type: ColType | 'json' } {
+function expression(scope: QueryScope, field: string, bind: (v: unknown) => string): { sql: string; type: ColType | 'json'; visit?: true } {
   const c = COLUMNS[scope][field];
   if (c) return c;
   const dot = field.indexOf('.');
@@ -124,39 +141,53 @@ export function filterSql(filters: Filter[], scope: QueryScope, params: unknown[
   };
   const parts = filters.map(({ field, op, value = '' }) => {
     const e = expression(scope, field, bind);
-    // text view of the field: numeric columns compare as text for string operators
-    const text = e.type === 'number' ? `(${e.sql})::text` : e.sql;
-    const isNumber = NUMERIC.test(value);
-    // numeric view: json values only when they look like numbers, so a stray string never breaks the cast
-    const num = e.type === 'number' ? e.sql : `(CASE WHEN ${e.sql} ~ '^\\s*-?[0-9]+(\\.[0-9]+)?\\s*$' THEN (${e.sql})::double END)`;
-    switch (op) {
-      case 'eq':
-        return e.type === 'number' ? (isNumber ? `${e.sql} = ${bind(Number(value))}` : 'false') : `${text} = ${bind(value)}`;
-      case 'neq':
-        return e.type === 'number' ? (isNumber ? `${e.sql} IS DISTINCT FROM ${bind(Number(value))}` : 'true') : `${text} IS DISTINCT FROM ${bind(value)}`;
-      case 'contains':
-        return `${text} ILIKE ${bind(like(value, '%', '%'))} ESCAPE '\\'`;
-      case 'not_contains':
-        return `(${text} IS NULL OR ${text} NOT ILIKE ${bind(like(value, '%', '%'))} ESCAPE '\\')`;
-      case 'starts_with':
-        return `${text} ILIKE ${bind(like(value, '', '%'))} ESCAPE '\\'`;
-      case 'ends_with':
-        return `${text} ILIKE ${bind(like(value, '%', ''))} ESCAPE '\\'`;
-      case 'gt':
-      case 'gte':
-      case 'lt':
-      case 'lte': {
-        const sym = { gt: '>', gte: '>=', lt: '<', lte: '<=' }[op];
-        // numbers compare numerically; anything else (ISO dates, versions…) as text
-        return isNumber ? `${num} ${sym} ${bind(Number(value))}` : `${text} ${sym} ${bind(value)}`;
-      }
-      case 'set':
-        return `NULLIF(${text}, '') IS NOT NULL`;
-      case 'not_set':
-        return `NULLIF(${text}, '') IS NULL`;
-    }
+    if (!e.visit) return condition(e, op, value, bind);
+    // A visit field keeps every event of the visits where some event matches; a negated operator keeps the visits
+    // where none does ("visit referrer is not google" leaves out every visit that came from Google). The events view
+    // only holds the project's files for the queried days (store/duck.ts), so the subquery is already scoped to them.
+    const positive = NEGATED[op];
+    const inner = condition(e, positive ?? op, value, bind);
+    return `session_id ${positive ? 'NOT IN' : 'IN'} (SELECT session_id FROM events WHERE session_id IS NOT NULL AND (${inner}))`;
   });
   return ' AND ' + parts.map((p) => `(${p})`).join(' AND ');
+}
+
+/** For visit fields: the positive operator a negated one excludes. */
+const NEGATED: Partial<Record<FilterOp, FilterOp>> = { neq: 'eq', not_contains: 'contains', not_set: 'set' };
+
+/** One condition on one field's expression. */
+function condition(e: { sql: string; type: ColType | 'json' }, op: FilterOp, value: string, bind: (v: unknown) => string): string {
+  // text view of the field: numeric columns compare as text for string operators
+  const text = e.type === 'number' ? `(${e.sql})::text` : e.sql;
+  const isNumber = NUMERIC.test(value);
+  // numeric view: json values only when they look like numbers, so a stray string never breaks the cast
+  const num = e.type === 'number' ? e.sql : `(CASE WHEN ${e.sql} ~ '^\\s*-?[0-9]+(\\.[0-9]+)?\\s*$' THEN (${e.sql})::double END)`;
+  switch (op) {
+    case 'eq':
+      return e.type === 'number' ? (isNumber ? `${e.sql} = ${bind(Number(value))}` : 'false') : `${text} = ${bind(value)}`;
+    case 'neq':
+      return e.type === 'number' ? (isNumber ? `${e.sql} IS DISTINCT FROM ${bind(Number(value))}` : 'true') : `${text} IS DISTINCT FROM ${bind(value)}`;
+    case 'contains':
+      return `${text} ILIKE ${bind(like(value, '%', '%'))} ESCAPE '\\'`;
+    case 'not_contains':
+      return `(${text} IS NULL OR ${text} NOT ILIKE ${bind(like(value, '%', '%'))} ESCAPE '\\')`;
+    case 'starts_with':
+      return `${text} ILIKE ${bind(like(value, '', '%'))} ESCAPE '\\'`;
+    case 'ends_with':
+      return `${text} ILIKE ${bind(like(value, '%', ''))} ESCAPE '\\'`;
+    case 'gt':
+    case 'gte':
+    case 'lt':
+    case 'lte': {
+      const sym = { gt: '>', gte: '>=', lt: '<', lte: '<=' }[op];
+      // numbers compare numerically; anything else (ISO dates, versions…) as text
+      return isNumber ? `${num} ${sym} ${bind(Number(value))}` : `${text} ${sym} ${bind(value)}`;
+    }
+    case 'set':
+      return `NULLIF(${text}, '') IS NOT NULL`;
+    case 'not_set':
+      return `NULLIF(${text}, '') IS NULL`;
+  }
 }
 
 /** Parse the `filters` request param and compile it in one go. */

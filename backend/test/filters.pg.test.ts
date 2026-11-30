@@ -54,7 +54,7 @@ d('rich filters (PostgreSQL)', async () => {
         ev('http_error', { method: 'GET', url: 'https://api.shop.test/cart', status: 404, dur: 50 }),
       ]) as never, now),
       ...normalizeBatch(pid, batch('anon-2', firefox, [
-        ev('pageview', {}, { s: 'sess-b', path: '/docs/getting-started', url: 'https://shop.test/docs/getting-started' }),
+        ev('pageview', {}, { s: 'sess-b', path: '/docs/getting-started', url: 'https://shop.test/docs/getting-started', ref: 'https://www.google.com/' }),
         ev('custom', { name: 'checkout', props: { plan: 'free', value: 0 } }, { s: 'sess-b' }),
         ev('click', { sel: 'a.docs', tag: 'a', text: 'Read the docs' }, { s: 'sess-b', path: '/docs/getting-started' }),
       ]) as never, now),
@@ -120,6 +120,32 @@ d('rich filters (PostgreSQL)', async () => {
     expect((await A.httpErrors(pid, q([{ field: 'httpStatus', op: 'gte', value: '500' }]))).map((h) => h.status)).toEqual([503]);
     expect(await A.breakdown(pid, q([{ field: 'path', op: 'starts_with', value: '/docs' }], { dim: 'browser' }))).toEqual([{ key: 'Firefox', count: 1 }]);
     expect((await A.pages(pid, q([{ field: 'browser', op: 'eq', value: 'Chrome' }]))).map((p) => p.path)).toEqual(['/cart']);
+  });
+
+  it('filters whole visits on the visit referrer, as the referrer breakdown counts them', async () => {
+    const types = async (f: Filter[]) => (await A.events(pid, q(f))).events.map((e) => e.type).sort();
+    expect(await A.breakdown(pid, q([], { dim: 'referrer' }))).toEqual(expect.arrayContaining([{ key: '(direct)', count: 1 }, { key: 'www.google.com', count: 1 }]));
+    // every event of the visit from Google, not only its landing pageview (which carries the referrer)
+    expect(await types([{ field: 'visitReferrer', op: 'eq', value: 'www.google.com' }])).toEqual(['click', 'custom', 'pageview']);
+    expect(await types([{ field: 'referrerHost', op: 'eq', value: 'www.google.com' }])).toEqual(['pageview']);
+    expect(await types([{ field: 'visitReferrer', op: 'eq', value: '(direct)' }])).toHaveLength(5);
+    // negated: the visits that didn't come from Google
+    expect(await types([{ field: 'visitReferrer', op: 'neq', value: 'www.google.com' }])).toHaveLength(5);
+    expect(await types([{ field: 'visitReferrer', op: 'contains', value: 'google' }, { field: 'type', op: 'eq', value: 'click' }])).toEqual(['click']);
+    const stats = await A.stats(pid, q([{ field: 'visitReferrer', op: 'eq', value: 'www.google.com' }]));
+    expect(stats.totals).toMatchObject({ events: 3, pageviews: 1, clicks: 1, sessions: 1 });
+
+    // in a goal's own filters and as the page filter next to goals (both compiled into one CASE per goal), and in a funnel
+    const G = await import('../src/lib/goals');
+    const F = await import('../src/lib/funnel');
+    const checkout = { field: 'name', op: 'eq', value: 'checkout' } as const;
+    const fromGoogle = await G.createGoal(pid, 'me@test.dev', { name: 'Checkout from Google', filters: [checkout, { field: 'visitReferrer', op: 'eq', value: 'www.google.com' }] });
+    const any = await G.createGoal(pid, 'me@test.dev', { name: 'Checkout', filters: [checkout] });
+    const conv = async (f: Filter[]) => Object.fromEntries((await G.conversions(pid, q(f, { series: '0' }))).goals.map((g) => [g.id, g.conversions]));
+    expect(await conv([])).toEqual({ [fromGoogle.id]: 1, [any.id]: 2 });
+    expect(await conv([{ field: 'visitReferrer', op: 'eq', value: '(direct)' }])).toEqual({ [fromGoogle.id]: 0, [any.id]: 1 });
+    const funnel = await F.goalFunnel(pid, any.id, q([{ field: 'visitReferrer', op: 'eq', value: 'www.google.com' }]));
+    expect(funnel).toMatchObject({ sessions: 1, converted: 1 });
   });
 
   it('filters logs and traces on OpenTelemetry attributes and resource', async () => {

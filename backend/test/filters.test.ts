@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { filterSql, parseFilters } from '../src/lib/filters';
+import { matchesFilter } from '../src/lib/filterMatch';
+import type { AnalyticsEvent } from '../src/contract';
 
 const compile = (filters: unknown, scope: 'events' | 'logs' | 'spans' = 'events', base: unknown[] = ['pid', 'from', 'to']) => {
   const params = [...base];
@@ -28,6 +30,26 @@ describe('filter compiler', () => {
     expect(compile([{ field: 'path', op: 'contains', value: '50%_off' }]).params).toEqual(['%50\\%\\_off%']);
     expect(compile([{ field: 'path', op: 'starts_with', value: '/a' }]).params).toEqual(['/a%']);
     expect(compile([{ field: 'path', op: 'ends_with', value: '.png' }]).params).toEqual(['%.png']);
+  });
+
+  it('filters on the referrer host, as the referrer breakdown groups it', () => {
+    expect(compile([{ field: 'referrerHost', op: 'eq', value: 'www.example.se' }]))
+      .toEqual({ sql: " AND (NULLIF(split_part(referrer, '/', 3), '') = $4)", params: ['www.example.se'] });
+    const ev = (referrer: string | null) => ({ referrer }) as AnalyticsEvent;
+    const host = (value: string) => ({ field: 'referrerHost', op: 'eq' as const, value });
+    expect(matchesFilter(ev('https://www.example.se/'), host('www.example.se'))).toBe(true);
+    expect(matchesFilter(ev('https://www.example.se/a/b'), host('www.example.se'))).toBe(true);
+    expect(matchesFilter(ev('https://www.example.se.evil.com/'), host('www.example.se'))).toBe(false);
+    expect(matchesFilter(ev(null), { field: 'referrerHost', op: 'not_set' })).toBe(true);
+  });
+
+  it('compiles visit fields to whole visits, negated operators to the visits without a match', () => {
+    const { sql, params } = compile([{ field: 'visitReferrer', op: 'eq', value: 'www.example.se' }]);
+    expect(sql).toMatch(/^ AND \(session_id IN \(SELECT session_id FROM events WHERE session_id IS NOT NULL AND \(CASE WHEN type = 'pageview' .* = \$4\)\)\)$/);
+    expect(params).toEqual(['www.example.se']);
+    expect(compile([{ field: 'visitReferrer', op: 'neq', value: 'x' }]).sql).toMatch(/session_id NOT IN \(.* = \$4\)\)\)$/);
+    expect(compile([{ field: 'visitReferrer', op: 'not_set' }]).sql).toMatch(/session_id NOT IN \(.*IS NOT NULL\)\)\)$/);
+    expect(compile([{ field: 'visitReferrer', op: 'starts_with', value: 'www' }]).sql).toMatch(/session_id IN \(.*ILIKE \$4/);
   });
 
   it('compares numeric columns as numbers and numeric-looking values numerically', () => {

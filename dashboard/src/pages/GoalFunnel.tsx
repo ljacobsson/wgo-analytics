@@ -50,7 +50,7 @@ function segmentEvents(r: Pick<DriverRow, 'dim' | 'key' | 'at'>): Filter[] | nul
     case 'entry': case 'page':
       return r.key.startsWith('(') ? null : [{ field: 'type', op: 'eq', value: 'pageview' }, { field: 'path', op: 'eq', value: r.key }];
     case 'source':
-      return r.key.startsWith('(') ? null : [{ field: 'type', op: 'eq', value: 'pageview' }, { field: 'referrer', op: 'contains', value: r.key }];
+      return r.key.startsWith('(') && r.key !== '(direct)' ? null : [{ field: 'visitReferrer', op: 'eq', value: r.key }];
     case 'error': {
       const http = /^([A-Z]+) (\S+) (\d{1,3})$/.exec(r.key);
       const page: Filter[] = r.at != null ? [{ field: 'path', op: 'eq', value: r.at }] : [];

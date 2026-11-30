@@ -20,6 +20,18 @@ async function bodyOf(body: unknown): Promise<{ e: Array<{ d: { r: unknown[][] }
   return JSON.parse(typeof body === 'string' ? body : await gunzip(body as Uint8Array<ArrayBuffer>))
 }
 
+/** happy-dom doesn't load stylesheets: give a <link> the sheet a browser would have parsed */
+function setSheet(el: Element, href: string, rules: Array<string | object> | 'cross-origin') {
+  const sheet = {
+    href, disabled: false,
+    get cssRules() {
+      if (rules === 'cross-origin') throw new DOMException('Cannot access rules', 'SecurityError')
+      return rules.map((r) => (typeof r === 'string' ? { cssText: r } : r))
+    },
+  }
+  Object.defineProperty(el, 'sheet', { value: sheet, configurable: true })
+}
+
 describe('snapshot serializer', () => {
   it('never captures what was typed: text fields become bullets, textareas too', () => {
     document.body.innerHTML = '<input id="a" value="default"><input id="p" type="password"><textarea id="t"></textarea><input type="submit" value="Send">'
@@ -84,6 +96,52 @@ describe('snapshot serializer', () => {
     const { html } = serialize(document)
     expect(html).not.toContain('crossorigin')
     expect(html).toContain(`<link rel="stylesheet" href="${location.origin}/app.css">`)
+  })
+
+  it('inlines linked stylesheets it can read, with their URLs made absolute', () => {
+    document.head.innerHTML = '<link rel="stylesheet" crossorigin href="/assets/index-abc.css" media="screen">'
+    const o = location.origin
+    setSheet(document.querySelector('link')!, `${o}/assets/index-abc.css`, [
+      '@font-face { src: url("./font-x.woff2"); }',
+      `.a { background: url(img/a.png), url('${o}/abs.png'), url("data:image/png;base64,AA"); }`,
+    ])
+    const { html, css } = serialize(document)
+    // the replay no longer depends on the site still serving this build's CSS file
+    expect(html).not.toContain('<link')
+    expect(html).toContain('<style data-wgo-c="0" media="screen"></style>')
+    expect(css[0]).toContain(`url("${o}/assets/font-x.woff2")`)
+    expect(css[0]).toContain(`url(${o}/assets/img/a.png)`)
+    expect(css[0]).toContain(`url('${o}/abs.png')`)
+    expect(css[0]).toContain('url("data:image/png;base64,AA")')
+  })
+
+  it('inlines readable @imports (keeping their media and layer) and keeps the others first', () => {
+    document.head.innerHTML = '<link rel="stylesheet" href="/css/main.css">'
+    const o = location.origin
+    const imported = { href: `${o}/css/print.css`, cssRules: [{ cssText: 'p { background: url("bg.png"); }' }] }
+    setSheet(document.querySelector('link')!, `${o}/css/main.css`, [
+      { cssText: '@import url("other.css");', href: 'other.css', styleSheet: { href: `${o}/css/other.css`, get cssRules() { throw new DOMException('x', 'SecurityError') } }, media: { mediaText: '' } },
+      { cssText: '@import url("print.css") print;', href: 'print.css', styleSheet: imported, media: { mediaText: 'print' }, layerName: 'base' },
+      'h1 { color: red; }',
+    ])
+    const { css } = serialize(document)
+    expect(css[0].split('\n')[0]).toBe(`@import url("${o}/css/other.css");`)
+    expect(css[0]).toContain(`@layer base {\n@media print {\np { background: url("${o}/css/bg.png"); }\n}\n}`)
+    expect(css[0].indexOf('h1 { color: red; }')).toBeGreaterThan(css[0].indexOf('bg.png'))
+  })
+
+  it('keeps the link when its rules cannot be read, or when asked to', () => {
+    document.head.innerHTML = '<link rel="stylesheet" href="https://cdn.example.com/x.css"><link rel="stylesheet" href="/late.css"><link rel="stylesheet" href="/own.css">'
+    const [cdn, , own] = Array.from(document.querySelectorAll('link'))
+    setSheet(cdn, 'https://cdn.example.com/x.css', 'cross-origin') // cross-origin without CORS
+    setSheet(own, `${location.origin}/own.css`, ['p { color: red; }'])
+    let { html, css } = serialize(document)
+    expect(html).toContain('<link rel="stylesheet" href="https://cdn.example.com/x.css">')
+    expect(html).toContain(`<link rel="stylesheet" href="${location.origin}/late.css">`) // not loaded yet
+    expect(css).toEqual(['p { color: red; }'])
+    ;({ html, css } = serialize(document, { keepLinks: true }))
+    expect(html).toContain(`<link rel="stylesheet" href="${location.origin}/own.css">`)
+    expect(css).toEqual([])
   })
 
   it('returns inline CSS separately, with placeholders in the HTML', () => {
@@ -325,6 +383,30 @@ describe('recorder', () => {
     await until(3)
     expect(seen[2].snap.html).toContain('three')
     expect(seen[2].snap.css).toBeNull() // the server has it from the second: the player takes it from there
+    stop()
+  }, 15_000)
+
+  it('links stylesheets again when inlining them makes the snapshot too large', async () => {
+    document.head.innerHTML = '<link rel="stylesheet" href="/huge.css">'
+    // random class names barely compress
+    const rules = Array.from({ length: 12_000 }, () => `.c${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)} { color: red; }`)
+    setSheet(document.querySelector('link')!, `${location.origin}/huge.css`, rules)
+    const snaps: SnapPayload[] = []
+    const metas: Array<Record<string, unknown>> = []
+    mockFetch(async (url, init) => {
+      if (url.endsWith('/replay/start')) return { ok: true, status: 200, json: async () => ({ ok: true }) }
+      for (const r of (await bodyOf(init.body)).e.flatMap((e) => e.d.r).filter((r) => r[0] === 0)) {
+        metas.push(r[2] as Record<string, unknown>)
+        snaps.push(await payloadOf(r[2] as { z?: string; j?: SnapPayload }))
+      }
+      return { ok: true, status: 200 }
+    })
+    const stop = start(host())
+    await vi.advanceTimersByTimeAsync(MIN_SESSION_MS)
+    await vi.waitFor(async () => { await vi.advanceTimersByTimeAsync(500); expect(snaps.length).toBeGreaterThan(0) }, { timeout: 4000, interval: 10 })
+    expect(metas[0].big).toBeUndefined()
+    expect(snaps[0].html).toContain(`<link rel="stylesheet" href="${location.origin}/huge.css">`)
+    expect(snaps[0].css).toEqual([])
     stop()
   }, 15_000)
 

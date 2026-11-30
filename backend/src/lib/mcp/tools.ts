@@ -141,7 +141,7 @@ const TRIGGER_WRITE = { ...LABEL_WRITE, openWorldHint: true } as const;
 const SEND = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true } as const;
 type Hints = { readOnlyHint: boolean; destructiveHint: boolean; idempotentHint: boolean; openWorldHint: boolean };
 
-const EVENT_FIELDS = 'A built-in event field: type (pageview, click, error, http_error, custom, vitals, identify), path, url, title, referrer, selector, elementText, elementTag, trackName (data-track), name (custom event name), errorMessage, httpRoute, httpStatus, userId, browser, os, device, country…; or props.<path> for event properties, e.g. props.props.plan for a custom event\'s `plan`';
+const EVENT_FIELDS = 'A built-in event field: type (pageview, click, error, http_error, custom, vitals, identify), path, url, title, referrer (full URL), referrerHost (e.g. www.google.com, on the pageview that carries it), visitReferrer (visit-level: the referrer host or "(direct)" a visit came from, as the referrer breakdown groups it; keeps every event of matching visits), selector, elementText, elementTag, trackName (data-track), name (custom event name), errorMessage, httpRoute, httpStatus, userId, browser, os, device, country…; or props.<path> for event properties, e.g. props.props.plan for a custom event\'s `plan`';
 /** A filter as in the dashboard's filter bar and the API; `field` describes the fields of its scope. */
 const filterOf = (field: string) => z.object({
   field: z.string().min(1).max(200).describe(field),

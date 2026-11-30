@@ -5,7 +5,7 @@ import type { AnalyticsEvent, Filter, FilterScope, LogRecord, SlackTemplate, Spa
 import { TRIGGER_WINDOWS } from '../contract';
 import { query } from './db';
 import { matchesAll, type MatchRow } from './filterMatch';
-import { filterSql, parseFilters } from './filters';
+import { filterSql, isVisitField, parseFilters } from './filters';
 import { canPick, labelsFor, savedTarget, type Target } from './destinations';
 import { HttpError } from './http';
 import { isUuid } from './projects';
@@ -68,6 +68,9 @@ function validateFilters(filters: unknown, scope: FilterScope, kind: TriggerKind
   // a threshold/anomaly trigger may watch every row of its scope ("no pageviews in 30 minutes")
   if (!list.length && kind === 'match') throw new HttpError(400, 'A trigger needs at least one filter');
   filterSql(list, scope, []); // rejects unknown fields with a 400
+  // a match trigger checks each event alone as it arrives, without the rest of its visit
+  const visit = kind === 'match' ? list.find((f) => isVisitField(scope, f.field)) : undefined;
+  if (visit) throw new HttpError(400, `${visit.field} is a visit-level field: use it in a threshold or anomaly trigger, not a match trigger`);
   return list;
 }
 

@@ -59,7 +59,7 @@ export function filtersParam(scope: FilterScope): string | undefined {
 }
 
 const LABELS: Record<string, string> = {
-  type: 'Event type', path: 'Path', url: 'URL', title: 'Page title', referrer: 'Referrer', selector: 'Selector',
+  type: 'Event type', path: 'Path', url: 'URL', title: 'Page title', referrer: 'Referrer', referrerHost: 'Referrer host', visitReferrer: 'Visit referrer', selector: 'Selector',
   elementText: 'Element text', elementTag: 'Element tag', trackName: 'Track name', errorMessage: 'Error message',
   errorSource: 'Error source', fingerprint: 'Error fingerprint', httpMethod: 'HTTP method', httpUrl: 'HTTP URL',
   httpRoute: 'HTTP route', httpStatus: 'HTTP status', durationMs: 'Duration (ms)', name: 'Name', sessionId: 'Session ID',

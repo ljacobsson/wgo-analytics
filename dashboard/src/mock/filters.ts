@@ -1,9 +1,11 @@
 import type { AnalyticsEvent, FieldsResponse, FieldValuesResponse, Filter, FilterScope, LogRecord } from '../api/contract';
-import { BUILTIN, NUMBER_FIELDS, matches, valueOf } from '../lib/filterMatch';
+import { BUILTIN, NUMBER_FIELDS, eventVisitReferrer, matches as matchRow, valueOf, type VisitKeys } from '../lib/filterMatch';
 
 /** Mock-mode mirror of backend/src/lib/filters.ts semantics (applied in memory). */
 
-export { matches };
+// generated events carry their visit's referrer on every event, so each one knows its visit's referrer
+const mockVisit: VisitKeys = (row, field) => (field === 'visitReferrer' && 'referrer' in row ? [eventVisitReferrer({ ...row, type: 'pageview' })] : undefined);
+export const matches = (scope: FilterScope, row: object, filters: Filter[]) => matchRow(scope, row, filters, mockVisit);
 
 export function parse(raw: string | undefined): Filter[] {
   try {

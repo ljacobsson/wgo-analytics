@@ -14,7 +14,7 @@ import { AttributeTable, eventAttributeRows } from './EventAttributes';
 import { useSentinel } from '../ui/useSentinel';
 import { ColumnsMenu, EventCell, eventRowMinWidth, useEventColumns, userFilter, type EventColumn } from '../ui/EventColumns';
 import { currentFilters, filtersParam, mergeFilters, trafficShown, useFilters } from '../lib/filters';
-import { matches, matchesEventSearch } from '../lib/filterMatch';
+import { isVisitField, matches, matchesEventSearch } from '../lib/filterMatch';
 import { FEED_CAP, LiveCtx, useFirehose } from '../live/store';
 import { RowsSkeleton } from './common';
 import { httpUrl, NewTabLink } from '../ui/ExternalUrl';
@@ -125,9 +125,13 @@ export function EventsPage() {
   const liveKey = JSON.stringify([project.id, range.preset, type, q, sessionId, fRaw, bots, dev]);
   const match = useMemo(() => {
     const f = fRaw ? (JSON.parse(fRaw) as Filter[]) : [];
+    // visit filters: the warehouse already filtered whole visits, so a live event of a visit it returned matches them
+    const visitF = f.filter((x) => isVisitField(x.field)), rowF = f.filter((x) => !isVisitField(x.field));
+    const visits = visitF.length ? new Set(fetched.map((e) => e.sessionId)) : null;
     return (e: AnalyticsEvent) => trafficShown(e, bots, dev) && (!type || e.type === type) && (!sessionId || e.sessionId === sessionId)
-      && (!q || matchesEventSearch(e, q)) && matches('events', e, f);
-  }, [fRaw, bots, dev, type, sessionId, q]);
+      && (!q || matchesEventSearch(e, q)) && matches('events', e, rowF)
+      && (!visits || (e.sessionId != null && visits.has(e.sessionId)) || matches('events', e, visitF));
+  }, [fRaw, bots, dev, type, sessionId, q, fetched]);
   const [revealed, setRevealed] = useState<{ key: string; events: AnalyticsEvent[] }>({ key: liveKey, events: [] });
   const [arriving, setArriving] = useState<Map<string, number>>(() => new Map());
   const arriveTimer = useRef<ReturnType<typeof setTimeout>>(undefined);

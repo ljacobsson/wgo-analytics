@@ -9,6 +9,7 @@ import { SlackChannelDialog } from './SlackConnect';
 import { SlackMessageEditor } from './SlackMessageEditor';
 import { cn, relTime } from '../lib/format';
 import { describeFilter, FILTER_PARAM, SCOPE_LABEL } from '../lib/filters';
+import { isVisitField } from '../lib/filterMatch';
 import { suggestName } from '../lib/naming';
 import { useProject } from '../lib/project';
 import { useRoute, useSetParams } from '../lib/router';
@@ -112,6 +113,7 @@ function TriggerDialog({ open, initial, prefill, onClose }: { open: boolean; ini
   const [sensitivity, setSensitivity] = useState<'low' | 'medium' | 'high'>('medium');
   const [slackTemplate, setSlackTemplate] = useState<SlackTemplate | null>(null);
   const [designing, setDesigning] = useState(false);
+  const hasVisitCond = scope === 'events' && filters.some((f) => isVisitField(f.field));
 
   useEffect(() => {
     if (!open) return;
@@ -126,7 +128,8 @@ function TriggerDialog({ open, initial, prefill, onClose }: { open: boolean; ini
     setUrl(d?.type === 'webhook' ? d.url : '');
     setCooldown(initial?.cooldownSeconds ?? 300);
     setSlackTemplate(initial?.slackTemplate ?? null);
-    setKind(initial?.kind ?? 'match');
+    // a match trigger checks each event alone, so conditions on a whole visit start as a threshold
+    setKind(initial?.kind ?? (prefill.filters.some((f) => isVisitField(f.field)) ? 'threshold' : 'match'));
     setAgg(initial?.metric?.agg ?? 'count');
     setField(initial?.metric?.field ?? '');
     setWindow(initial?.windowMinutes ?? 15);
@@ -206,7 +209,8 @@ function TriggerDialog({ open, initial, prefill, onClose }: { open: boolean; ini
           <div className="mb-1.5 text-[12px] font-medium text-muted">Fire</div>
           <div className="inline-flex rounded-lg border border-line bg-[var(--hl)] p-0.5" title={initial ? 'A trigger’s kind can’t be changed' : undefined}>
             {([['match', 'On each match'], ['threshold', 'When a number crosses a value'], ['anomaly', 'When a number is unusual']] as const).map(([k, label]) => (
-              <button key={k} disabled={!!initial && k !== kind} onClick={() => setKind(k)}
+              <button key={k} disabled={(!!initial && k !== kind) || (k === 'match' && hasVisitCond && kind !== 'match')} onClick={() => setKind(k)}
+                title={k === 'match' && hasVisitCond ? 'Visit conditions look at a whole visit; an “on each match” trigger checks each event alone' : undefined}
                 className={cn('rounded-md px-3 py-1 text-[12.5px] font-medium', kind === k ? 'bg-[var(--raised)] text-fg shadow-sm' : 'text-muted enabled:hover:text-fg enabled:cursor-pointer disabled:opacity-40')}>{label}</button>))}
           </div>
           {!initial && kind !== 'match' && (
@@ -219,6 +223,7 @@ function TriggerDialog({ open, initial, prefill, onClose }: { open: boolean; ini
           <div className="rounded-lg border border-line p-2.5">
             <FilterChips key={scope} scope={scope} value={filters} onChange={setFilters} />
             {!filters.length && kind === 'match' && <p className="mt-1.5 text-[11.5px] text-faint">Add at least one condition, {SCOPE_HINT[scope]}</p>}
+            {hasVisitCond && kind === 'match' && <p className="mt-1.5 text-[11.5px] text-faint">Visit conditions look at a whole visit, so they need a trigger that fires when a number crosses a value or is unusual.</p>}
           </div>
         </div>
         {kind !== 'match' && (

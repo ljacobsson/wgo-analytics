@@ -3,7 +3,7 @@ import { Transport } from '../transport'
 import { selector } from '../selector'
 import { labelOf, TARGET } from '../capture/clicks'
 import { ls, memoryStore, on, uuid } from '../util'
-import { serialize } from './serialize'
+import { serialize, type Snapshot } from './serialize'
 import { unit } from './sample'
 
 /**
@@ -110,6 +110,8 @@ export function start(h: ReplayHost): () => void {
    */
   const acked = new Set<string>()
   const cssOf = new WeakMap<WireEvent, string>()
+  /** linked stylesheets are inlined into snapshots unless that makes them too large */
+  let keepLinks = false
   let lastSnap = 0
   let gap = 1000
   let snapTimer: ReturnType<typeof setTimeout> | undefined
@@ -173,20 +175,32 @@ export function start(h: ReplayHost): () => void {
     if (mode === 'off') return
     const at = Date.now()
     lastSnap = at
-    let s
-    try { s = serialize(document, { maskText: h.c.mask }) } catch (e) { log('snapshot failed', e); return }
-    const ch = hash(s.css.join('\u0000'))
+    const take = () => serialize(document, { maskText: h.c.mask, keepLinks })
+    let s: Snapshot
+    try { s = take() } catch (e) { log('snapshot failed', e); return }
+    let ch = hash(s.css.join('\u0000'))
     const hh = hash(s.html) + ch
     if (hh === lastHash && !force) return
     lastHash = hh
-    // in live mode CSS the server already has isn't sent again; buffered snapshots may be dropped, so they keep it
-    const omit = mode === 'live' && acked.has(ch)
-    const body = JSON.stringify({ html: s.html, css: omit ? null : s.css })
-    const meta = { w: innerWidth, h: innerHeight, sx: Math.round(scrollX), sy: Math.round(scrollY), u: h.clean(location.href), ti: document.title, ch }
-    let z: string | null = null
-    try { z = await gzip64(body) } catch { /* sent as is */ }
+    const pack = async () => {
+      // in live mode CSS the server already has isn't sent again; buffered snapshots may be dropped, so they keep it
+      const omit = mode === 'live' && acked.has(ch)
+      const body = JSON.stringify({ html: s.html, css: omit ? null : s.css })
+      let z: string | null = null
+      try { z = await gzip64(body) } catch { /* sent as is */ }
+      return { omit, z, size: z ? z.length : body.length }
+    }
+    let p = await pack()
+    if (p.size > MAX_SNAPSHOT && !keepLinks) {
+      // the page's stylesheets make it too large: keep linking them, for the rest of this page
+      keepLinks = true
+      try { s = take() } catch (e) { log('snapshot failed', e); return }
+      ch = hash(s.css.join('\u0000'))
+      p = await pack()
+    }
+    const { omit, z, size } = p
     if ((mode as string) === 'off') return // stopped while compressing
-    const size = z ? z.length : body.length
+    const meta = { w: innerWidth, h: innerHeight, sx: Math.round(scrollX), sy: Math.round(scrollY), u: h.clean(location.href), ti: document.title, ch }
     if (size > MAX_SNAPSHOT) { rec([0, { ...meta, big: 1 }], at); log('page too large to record', size); return }
     // the snapshot gets a chunk of its own: the backend silently drops chunks over MAX_CHUNK_CHARS, and an accepted
     // request must mean the snapshot (and its CSS) was stored

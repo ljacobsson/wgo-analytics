@@ -17,7 +17,14 @@ const NUMBER_FIELDS = Object.fromEntries(
 const own = (o: unknown, k: string): unknown =>
   o && typeof o === 'object' && !Array.isArray(o) && Object.hasOwn(o, k) ? (o as Record<string, unknown>)[k] : undefined;
 
+/** split_part(referrer, '/', 3), as filters.ts computes referrerHost. */
+const referrerHost = (row: MatchRow): string | null => {
+  const ref = own(row, 'referrer');
+  return typeof ref === 'string' ? ref.split('/')[2] || null : null;
+};
+
 function resolve(row: MatchRow, field: string, scope: FilterScope): unknown {
+  if (scope === 'events' && field === 'referrerHost') return referrerHost(row);
   if (field in COLUMNS[scope]) return own(row, field);
   const dot = field.indexOf('.');
   const prefix = field.slice(0, dot), rest = field.slice(dot + 1);

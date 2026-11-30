@@ -66,6 +66,8 @@ d('triggers (PostgreSQL)', async () => {
     const base = { name: 'x', filters: [{ field: 'type', op: 'eq', value: 'click' }] as Filter[], destination: { type: 'webhook' as const, url: 'https://example.com/hook' } };
     await expect(T.createTrigger(pid, 'me@x.test', { ...base, filters: [] })).rejects.toMatchObject({ status: 400 });
     await expect(T.createTrigger(pid, 'me@x.test', { ...base, filters: [{ field: 'body', op: 'eq', value: 'x' }] })).rejects.toThrow(/Unknown field/);
+    // a match trigger sees one event at a time, not its visit
+    await expect(T.createTrigger(pid, 'me@x.test', { ...base, filters: [{ field: 'visitReferrer', op: 'eq', value: 'www.google.com' }] })).rejects.toThrow(/visit-level/);
     await expect(T.createTrigger(pid, 'me@x.test', { ...base, destination: { type: 'webhook', url: 'http://example.com' } })).rejects.toThrow(/https/);
     await expect(T.createTrigger(pid, 'me@x.test', { ...base, destination: { type: 'slack', integrationId: randomUUID() } })).rejects.toThrow(/not connected/);
     await expect(T.createTrigger(pid, 'me@x.test', { ...base, cooldownSeconds: -1 })).rejects.toThrow(/cooldown/);

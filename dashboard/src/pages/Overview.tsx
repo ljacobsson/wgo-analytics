@@ -147,9 +147,13 @@ function GoalTiles({ onWhy }: { onWhy: (s: ExplainSpec) => void }) {
   );
 }
 
-/** A breakdown row as a condition: browser = Chrome; the empty referrer is direct traffic (no referrer). */
+/**
+ * A breakdown row as a condition: browser = Chrome. Referrer rows count visits, so they filter on the visit
+ * referrer (a host or "(direct)"), which keeps every event of those visits.
+ */
 const dimConditions = (field: string, key: string): RowCondition[] =>
-  [{ filter: key ? { field, op: 'eq', value: key } : { field, op: 'not_set' }, checked: true }];
+  field === 'referrer' ? [{ filter: { field: 'visitReferrer', op: 'eq', value: key || '(direct)' }, checked: true }]
+    : [{ filter: key ? { field, op: 'eq', value: key } : { field, op: 'not_set' }, checked: true }];
 
 function Breakdowns() {
   const { project } = useProject(); const { range } = useTime();
