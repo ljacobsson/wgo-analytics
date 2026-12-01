@@ -63,14 +63,51 @@ export interface EventRow {
   lat: number | null;
   lon: number | null;
   bot: string | null;
+  // the campaign a pageview's URL carried (campaignOf); null on other events and on pageviews without one
+  utm_source: string | null;
+  utm_medium: string | null;
+  utm_campaign: string | null;
+  utm_term: string | null;
+  utm_content: string | null;
 }
 
 export const EVENT_COLUMNS: (keyof EventRow)[] = [
   'project_id', 'ts', 'id', 'type', 'session_id', 'anon_id', 'user_id', 'url', 'path', 'title', 'referrer',
   'selector', 'element_text', 'element_tag', 'track_name', 'error_message', 'error_stack', 'error_source', 'fingerprint',
   'http_method', 'http_url', 'http_route', 'http_status', 'duration_ms', 'name', 'props', 'browser', 'os', 'device',
-  'country', 'region', 'city', 'lat', 'lon', 'bot',
+  'country', 'region', 'city', 'lat', 'lon', 'bot', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content',
 ];
+
+export type Campaign = Pick<EventRow, 'utm_source' | 'utm_medium' | 'utm_campaign' | 'utm_term' | 'utm_content'>;
+export const NO_CAMPAIGN: Campaign = { utm_source: null, utm_medium: null, utm_campaign: null, utm_term: null, utm_content: null };
+const UTM_KEYS = ['source', 'medium', 'campaign', 'term', 'content'] as const;
+/** Ad click IDs added by auto-tagging, and the source they stand for. */
+const CLICK_SOURCE: Record<string, string> = { gclid: 'google', gbraid: 'google', wbraid: 'google', msclkid: 'bing' };
+
+/**
+ * The campaign of a pageview: the SDK's `d.utm` (read from the URL before its query string is stripped), else the
+ * URL's own utm_* parameters (sites with captureQueryParams on, and other SDKs). An ad click ID without
+ * utm_source counts as its ad network (google, bing) with medium cpc.
+ */
+export function campaignOf(d: Record<string, unknown>, url: string | null): Campaign {
+  const out: Campaign = { ...NO_CAMPAIGN };
+  const sent = d.utm && typeof d.utm === 'object' ? (d.utm as Record<string, unknown>) : null;
+  let query: URLSearchParams | null = null;
+  if (!sent && url?.includes('?')) {
+    try { query = new URL(url).searchParams; } catch { /* not a URL */ }
+  }
+  for (const k of UTM_KEYS) {
+    const v = sent ? sent[k] : query?.get(`utm_${k}`);
+    out[`utm_${k}`] = typeof v === 'string' ? str(v.trim(), 200) : null;
+  }
+  const click = sent ? (typeof sent.click === 'string' ? sent.click : null) : Object.keys(CLICK_SOURCE).find((k) => query?.get(k)) ?? null;
+  const network = click ? CLICK_SOURCE[click] : undefined;
+  if (network && !out.utm_source) {
+    out.utm_source = network;
+    out.utm_medium ??= 'cpc';
+  }
+  return out;
+}
 
 const TYPES = new Set<EventType>(['pageview', 'click', 'error', 'http_error', 'custom', 'vitals', 'identify', 'scroll']);
 export const MAX_EVENTS_PER_BATCH = 1000;
@@ -120,6 +157,8 @@ export function normalizeBatch(projectId: string, batch: WireBatch, receivedAt =
     if (!e || !TYPES.has(e.t)) continue;
     const ts = eventTime(e.ts, skew, receivedAt);
     const d = (e.d && typeof e.d === 'object' ? e.d : {}) as Record<string, unknown>;
+    // a pageview's campaign gets its own columns, not a copy in props
+    const payload = e.t === 'pageview' ? Object.fromEntries(Object.entries(d).filter(([k]) => k !== 'utm')) : d;
     const row: EventRow = {
       project_id: projectId,
       ts: new Date(ts),
@@ -136,13 +175,14 @@ export function normalizeBatch(projectId: string, batch: WireBatch, receivedAt =
       error_message: null, error_stack: null, error_source: null, fingerprint: null,
       http_method: null, http_url: null, http_route: null, http_status: null, duration_ms: null,
       name: null,
-      props: { ...d, ...(Object.keys(ctxExtras).length ? { $ctx: ctxExtras } : {}) },
+      props: { ...payload, ...(Object.keys(ctxExtras).length ? { $ctx: ctxExtras } : {}) },
       browser: ua.browser,
       os: ua.os,
       device: ua.device,
       ...geo,
       // your own testing (even automated) is development traffic first
       bot: isDevUrl(e.url, devHosts) ? DEV_REASON : bot,
+      ...(e.t === 'pageview' ? campaignOf(d, str(e.url)) : NO_CAMPAIGN),
     };
     switch (e.t) {
       case 'click':
@@ -274,6 +314,11 @@ export function toApiEvent(r: EventRow): AnalyticsEvent {
     lat: r.lat ?? null,
     lon: r.lon ?? null,
     bot: r.bot ?? null,
+    utmSource: r.utm_source ?? null,
+    utmMedium: r.utm_medium ?? null,
+    utmCampaign: r.utm_campaign ?? null,
+    utmTerm: r.utm_term ?? null,
+    utmContent: r.utm_content ?? null,
   };
 }
 

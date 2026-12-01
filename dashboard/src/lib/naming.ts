@@ -75,6 +75,9 @@ function read(scope: FilterScope, f: Filter): Part {
     if (field === 'referrer' && (eq || op === 'contains')) return { phrase: `referred by ${clip(v)}` };
     if (field === 'referrerHost' && eq) return { phrase: `referred by ${clip(v)}` };
     if (field === 'visitReferrer' && eq) return { phrase: v === '(direct)' ? 'from direct visits' : `from visits referred by ${clip(v)}` };
+    if (field === 'utmCampaign' && eq) return { phrase: `from campaign ${clip(v)}` };
+    if ((field === 'utmSource' || field === 'utmMedium') && eq) return { phrase: `from ${clip(v)} visits` };
+    if (field === 'utmCampaign' && op === 'not_set') return { phrase: 'from visits without a campaign' };
     if (field === 'referrer' && op === 'not_set') return { phrase: 'with no referrer' };
     if (field === 'userId' && eq) return { phrase: `by ${clip(v)}` };
     if (field === 'sessionId' && eq) return { phrase: `in session ${short(v)}` };

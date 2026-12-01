@@ -177,7 +177,7 @@ export async function moveLegacyRows(deadline: number): Promise<{ done: boolean;
   if (await getJobState(LEGACY)) return { done: true, moved };
   for (const table of RAW_TABLES) {
     const def = TABLES[table];
-    const cols = ['project_id', ...def.columns.map(([n]) => n)].join(', ');
+    const cols = ['project_id', ...def.columns.map(([n]) => n).filter((n) => !def.parquetOnly?.includes(n))].join(', ');
     for (;;) {
       if (Date.now() > deadline) return { done: false, moved };
       let rows: Array<Record<string, unknown> & { project_id: string }>;

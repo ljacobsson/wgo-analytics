@@ -202,6 +202,20 @@ describe('pageviews', () => {
     expect(eventsOf(f).filter((e) => e.t === 'scroll')).toHaveLength(3) // one for each page left
   })
 
+  it('sends the campaign of a landing URL, without the rest of its query string', async () => {
+    const f = mockFetch()
+    history.replaceState(null, '', '/landing?utm_source=newsletter&utm_campaign=spring%20sale&gclid=abc123&email=a@b.c')
+    A.init(cfg({ autocapture: on }))
+    history.pushState(null, '', '/next')
+    await vi.advanceTimersByTimeAsync(0)
+    await A.flush()
+    const [landing, next] = eventsOf(f).filter((e) => e.t === 'pageview')
+    expect(landing.url).not.toContain('?')
+    expect(landing.d).toEqual({ utm: { source: 'newsletter', campaign: 'spring sale', click: 'gclid' } })
+    expect(JSON.stringify(landing)).not.toContain('abc123') // the click ID itself never leaves the page
+    expect(next.d).toBeUndefined()
+  })
+
   it('does not capture anything when pageviews autocapture is off', async () => {
     const f = mockFetch()
     A.init(cfg())

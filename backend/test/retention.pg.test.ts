@@ -50,7 +50,7 @@ d('retention cohorts (PostgreSQL)', async () => {
     title: null, referrer: null, selector: null, element_text: null, element_tag: null, track_name: null, error_message: null,
     error_stack: null, error_source: null, fingerprint: null, http_method: null, http_url: null, http_route: null, http_status: null,
     duration_ms: null, name: null, props: {}, browser: null, os: null, device: null, country: null, region: null, city: null,
-    lat: null, lon: null, bot: null, ...o,
+    lat: null, lon: null, bot: null, utm_source: null, utm_medium: null, utm_campaign: null, utm_term: null, utm_content: null, ...o,
   });
   const at = (day: number, hour = 10) => new Date(day + hour * HOUR);
   const visits = (pid2: string, day: number, who: { anon: string; device: string; ref?: string; path?: string; user?: string }) => [

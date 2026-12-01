@@ -3,8 +3,12 @@ import { BUILTIN, NUMBER_FIELDS, eventVisitReferrer, matches as matchRow, valueO
 
 /** Mock-mode mirror of backend/src/lib/filters.ts semantics (applied in memory). */
 
-// generated events carry their visit's referrer on every event, so each one knows its visit's referrer
-const mockVisit: VisitKeys = (row, field) => (field === 'visitReferrer' && 'referrer' in row ? [eventVisitReferrer({ ...row, type: 'pageview' })] : undefined);
+// generated events carry their visit's referrer and campaign on every event, so each one knows its visit's
+const mockVisit: VisitKeys = (row, field) => {
+  if (field === 'visitReferrer' && 'referrer' in row) return [eventVisitReferrer({ ...row, type: 'pageview' })];
+  if (field.startsWith('utm') && field in row) return [(row as Record<string, string | null>)[field]];
+  return undefined;
+};
 export const matches = (scope: FilterScope, row: object, filters: Filter[]) => matchRow(scope, row, filters, mockVisit);
 
 export function parse(raw: string | undefined): Filter[] {

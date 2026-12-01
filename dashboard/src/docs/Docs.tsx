@@ -15,7 +15,7 @@ const HOST = 'https://wgo.example.com';
 const GROUPS: Array<{ title: string; items: Array<[id: string, label: string]> }> = [
   { title: 'Getting started', items: [['install', 'Installation'], ['first-steps', 'First steps'], ['configuration', 'Configuration'], ['updating', 'Updating and removing']] },
   { title: 'Sending data', items: [['web', 'Web apps'], ['sourcemaps', 'Source maps'], ['otel', 'Backends (OpenTelemetry)'], ['trace-linking', 'Browser requests and traces']] },
-  { title: 'Features', items: [['flows', 'User flows'], ['retention', 'Retention and cohorts'], ['mcp', 'AI assistants (MCP)'], ['triggers', 'Filters and triggers'], ['suppress', 'Suppressing errors'], ['releases', 'Releases and deploys'], ['why', 'Why did this change?'], ['uptime', 'Uptime checks'], ['costs', 'What the install costs'], ['kiosks', 'Kiosk screens'], ['android', 'Android widget'], ['teams', 'Teams and access']] },
+  { title: 'Features', items: [['campaigns', 'Campaigns'], ['flows', 'User flows'], ['retention', 'Retention and cohorts'], ['mcp', 'AI assistants (MCP)'], ['triggers', 'Filters and triggers'], ['suppress', 'Suppressing errors'], ['releases', 'Releases and deploys'], ['why', 'Why did this change?'], ['uptime', 'Uptime checks'], ['costs', 'What the install costs'], ['kiosks', 'Kiosk screens'], ['android', 'Android widget'], ['teams', 'Teams and access']] },
   { title: 'Operating WGO', items: [['privacy', 'Cookies and privacy'], ['cost', 'Cost awareness'], ['architecture', 'How it works'], ['local-dev', 'Local development'], ['limits', 'Known limits']] },
 ];
 const IDS = GROUPS.flatMap((g) => g.items.map(([id]) => id));
@@ -255,6 +255,17 @@ sam delete --stack-name wgo-certificate --region us-east-1   # only if a certifi
           </Section>
 
           {/* ───────────── Features ───────────── */}
+          <Section id="campaigns" title="Campaigns">
+            <P>Each visit gets the campaign of the page it landed on: the <C>utm_source</C>, <C>utm_medium</C>, <C>utm_campaign</C>, <C>utm_term</C> and <C>utm_content</C> parameters of its URL. A Google or Microsoft ad click without them (auto-tagging adds <C>gclid</C> or <C>msclkid</C>) counts as source <C>google</C> or <C>bing</C>, medium <C>cpc</C>.</P>
+            <List items={[
+              <>The <B>Campaigns</B> card on the Overview shows visits per campaign, source, medium, term or content. Visits without a campaign are counted next to the title.</>,
+              <>Filter on <B>Campaign</B>, <B>Campaign source</B> and the rest anywhere: they keep every event of the matching visits, so <C>Campaign is spring-sale</C> shows those visits' clicks, errors and goals too. <B>is not set</B> leaves the visits without a campaign.</>,
+              <>A goal's funnel splits conversion by campaign under <B>By segment</B>, and <B>Why?</B> names the campaigns behind a change in a goal's conversion rate.</>,
+              <>The SDK reads these parameters before it strips the query string, and sends only them: never the ad click ID itself, nor the rest of the query.</>,
+              <>Google Ads auto-tagging alone gives no campaign name. To see campaigns by name, add <C>utm_source=google&amp;utm_medium=cpc&amp;utm_campaign=&#123;_campaign&#125;</C> as the account's final URL suffix, with a custom parameter <C>_campaign</C> on each campaign, or use <C>&#123;campaignid&#125;</C>.</>,
+            ]} />
+          </Section>
+
           <Section id="flows" title="User flows">
             <P>The User flows page follows sessions page by page: each column is the next page they viewed, the bands show where they went, and the red part of each page is the sessions that left there. Pages where sessions hit a JavaScript error or a failed request are outlined in red; turn on <b>Highlight errors</b> to fade out the rest.</P>
             <List items={[
@@ -342,7 +353,7 @@ sam delete --stack-name wgo-certificate --region us-east-1   # only if a certifi
               <><B>When it started,</B> if the change began at a clear point in the range.</>,
               <><B>Which release</B> went out just before, if one did.</>,
             ]} />
-            <P>Goal conversion works the same way, by entry page, source, device, browser, country and release. AI assistants get it as the <C>explain_change</C> tool, and threshold triggers include it in their notifications.</P>
+            <P>Goal conversion works the same way, by entry page, source, campaign, device, browser, country and release. AI assistants get it as the <C>explain_change</C> tool, and threshold triggers include it in their notifications.</P>
           </Section>
 
           <Section id="uptime" title="Uptime checks">
@@ -409,7 +420,7 @@ sam delete --stack-name wgo-certificate --region us-east-1   # only if a certifi
             <H3>Cookieless mode</H3>
             <P>Add <C>data-cookieless</C> to the script tag (or <C>cookieless: true</C> with npm) and the SDK keeps everything in memory, writing nothing to <C>localStorage</C>, <C>sessionStorage</C> or cookies. The trade-off: every page load is a new visitor and session, so counts go up and multi-page funnels break at each full page load. Single-page apps keep one session while the tab stays open.</P>
             <H3>What is collected</H3>
-            <P>With each event: the anonymous id, the session id, the page URL and referrer (query strings stripped unless <C>captureQueryParams</C> is on), browser, OS and device type, language, screen size, time zone and a city-level location from CloudFront. <B>IP addresses are never stored.</B> For clicks, the SDK records the element's selector and a short label. It never records what someone typed, and records no label for fields that look like passwords, secrets, tokens or card numbers.</P>
+            <P>With each event: the anonymous id, the session id, the page URL and referrer (query strings stripped unless <C>captureQueryParams</C> is on; a landing page's campaign parameters are kept on their own, see <Doc to="campaigns">Campaigns</Doc>), browser, OS and device type, language, screen size, time zone and a city-level location from CloudFront. <B>IP addresses are never stored.</B> For clicks, the SDK records the element's selector and a short label. It never records what someone typed, and records no label for fields that look like passwords, secrets, tokens or card numbers.</P>
             <Callout title="Consent">
               Under EU and UK rules, storing an identifier in <C>localStorage</C> is treated the same as setting a cookie, so "no cookies" doesn't mean you can skip consent.
               If you need consent first, load the SDK from your consent callback. <C>data-respect-do-not-track</C> turns the SDK off for browsers that send Do Not Track.

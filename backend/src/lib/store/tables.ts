@@ -17,6 +17,8 @@ export interface TableDef {
   /** sort order of compacted files (row-group min/max then prune scans on the leading column) */
   sort: string[];
   columns: Array<[string, ColType]>;
+  /** columns added after raw data moved to Parquet: the legacy DSQL tables (store/maintain.ts moveLegacyRows) lack them */
+  parquetOnly?: string[];
 }
 
 export type RawTable = 'events' | 'logs' | 'spans' | 'metric_points' | 'replays' | 'checks' | 'visitor_days';
@@ -32,7 +34,9 @@ export const TABLES: Record<RawTable, TableDef> = {
       ['error_stack', s], ['error_source', s], ['fingerprint', s], ['http_method', s], ['http_url', s], ['http_route', s],
       ['http_status', i], ['duration_ms', i], ['name', s], ['props', j], ['browser', s], ['os', s], ['device', s],
       ['country', s], ['region', s], ['city', s], ['lat', d], ['lon', d], ['bot', s],
+      ['utm_source', s], ['utm_medium', s], ['utm_campaign', s], ['utm_term', s], ['utm_content', s],
     ],
+    parquetOnly: ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content'],
   },
   logs: {
     name: 'logs', time: 'ts', key: ['id'], sort: ['ts'],

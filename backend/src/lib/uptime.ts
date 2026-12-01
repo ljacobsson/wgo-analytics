@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { UptimeBucket, UptimeCheck, UptimeCheckInput, UptimeIncident, UptimeResults, UptimeRunResult, UptimeState } from '../contract';
 import { query } from './db';
-import { toApiEvent, type EventRow } from './events';
+import { NO_CAMPAIGN, toApiEvent, type EventRow } from './events';
 import { HttpError } from './http';
 import { pool } from './rollups';
 import { rawQuery } from './store/duck';
@@ -267,7 +267,7 @@ function stateEvent(c: CheckRow, state: UptimeState, r: ProbeResult, ts: Date): 
     error_stack: null, error_source: null, fingerprint: null, http_method: null, http_url: null, http_route: null, http_status: null,
     duration_ms: null, name: 'wgo.uptime',
     props: { check: c.name, checkId: c.id, url: c.url, state, status: r.status, error: r.error, durationMs: Math.round(r.durationMs) },
-    browser: null, os: null, device: null, country: null, region: null, city: null, lat: null, lon: null, bot: null,
+    browser: null, os: null, device: null, country: null, region: null, city: null, lat: null, lon: null, bot: null, ...NO_CAMPAIGN,
   };
 }
 

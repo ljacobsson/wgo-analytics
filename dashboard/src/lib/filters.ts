@@ -67,6 +67,7 @@ const LABELS: Record<string, string> = {
   region: 'Region', city: 'City', lat: 'Latitude', lon: 'Longitude', bot: 'Bot reason', body: 'Message', service: 'Service',
   severityText: 'Severity', severityNumber: 'Severity number', traceId: 'Trace ID', spanId: 'Span ID',
   statusCode: 'Status code', statusMessage: 'Status message', kind: 'Span kind',
+  utmSource: 'Campaign source', utmMedium: 'Campaign medium', utmCampaign: 'Campaign', utmTerm: 'Campaign term', utmContent: 'Campaign content',
   checkId: 'Uptime check', ok: 'Succeeded (1/0)', status: 'HTTP status', error: 'Error', unit: 'Unit', value: 'Value',
 };
 

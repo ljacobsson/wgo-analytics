@@ -8,13 +8,16 @@ import type { AnalyticsEvent, Filter, FilterScope } from '../api/contract';
 export const NUMBER_FIELDS = new Set(['httpStatus', 'durationMs', 'lat', 'lon', 'severityNumber', 'statusCode', 'kind']);
 export const BUILTIN: Record<FilterScope, string[]> = {
   events: ['type', 'path', 'url', 'title', 'referrer', 'referrerHost', 'visitReferrer', 'selector', 'elementText', 'elementTag', 'trackName', 'errorMessage', 'errorSource', 'fingerprint',
-    'httpMethod', 'httpUrl', 'httpRoute', 'httpStatus', 'durationMs', 'name', 'sessionId', 'anonId', 'userId', 'browser', 'os', 'device', 'country', 'region', 'city', 'lat', 'lon'],
+    'httpMethod', 'httpUrl', 'httpRoute', 'httpStatus', 'durationMs', 'name', 'sessionId', 'anonId', 'userId', 'browser', 'os', 'device', 'country', 'region', 'city', 'lat', 'lon',
+    'utmSource', 'utmMedium', 'utmCampaign', 'utmTerm', 'utmContent'],
   logs: ['body', 'service', 'severityText', 'severityNumber', 'traceId', 'spanId'],
   spans: ['name', 'service', 'durationMs', 'statusCode', 'statusMessage', 'kind', 'traceId', 'spanId'],
 };
 
+/** The campaign fields: the utm_* parameters of a visit's landing pageview (backend lib/events.ts campaignOf). */
+export const CAMPAIGN_FIELDS = ['utmSource', 'utmMedium', 'utmCampaign', 'utmTerm', 'utmContent'] as const;
 /** Visit-level fields: a filter on one keeps every event of the visits (sessions) where some event matches. */
-export const VISIT_FIELDS = new Set(['visitReferrer']);
+export const VISIT_FIELDS = new Set<string>(['visitReferrer', ...CAMPAIGN_FIELDS]);
 export const isVisitField = (field: string) => VISIT_FIELDS.has(field);
 
 const hostOf = (u: string) => u.split('/')[2] ?? '';

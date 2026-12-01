@@ -32,15 +32,18 @@ const STATE = 'rollup';
 
 export const floorHour = (t: number) => Math.floor(t / HOUR) * HOUR;
 
-export const BREAKDOWN_DIMS = ['browser', 'os', 'device', 'referrer', 'country', 'city'] as const;
+/** The campaign dims: the utm_* parameters of a visit's landing pageview (lib/events.ts campaignOf). */
+export const CAMPAIGN_DIMS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content'] as const;
+export const BREAKDOWN_DIMS = ['browser', 'os', 'device', 'referrer', 'country', 'city', ...CAMPAIGN_DIMS] as const;
 export type BreakdownDim = (typeof BREAKDOWN_DIMS)[number];
+export const isCampaignDim = (dim: string): dim is (typeof CAMPAIGN_DIMS)[number] => (CAMPAIGN_DIMS as readonly string[]).includes(dim);
 /**
  * 'bot': key = detection reason, sessions = distinct bot sessions in the hour (the only non-human rows)
  * 'signal': key = spans | logs | metric_points, events = rows stored in the hour (runSignalCounts)
  */
 export type RollupDim = 'type' | 'page' | 'bot' | 'signal' | BreakdownDim;
 /** Key used when a session has no value for a dimension (matches the raw breakdown query). */
-export const MISSING_KEY = (dim: BreakdownDim) => (dim === 'referrer' ? '(direct)' : 'Unknown');
+export const MISSING_KEY = (dim: BreakdownDim) => (dim === 'referrer' ? '(direct)' : isCampaignDim(dim) ? '(none)' : 'Unknown');
 
 // ---------------------------------------------------------------- job
 
@@ -55,6 +58,11 @@ interface SessionRow {
   country: string | null;
   city: string | null;
   referrer: string | null;
+  utm_source: string | null;
+  utm_medium: string | null;
+  utm_campaign: string | null;
+  utm_term: string | null;
+  utm_content: string | null;
   pageviews: string;
 }
 
@@ -78,13 +86,15 @@ export async function rollupHour(pid: string, hourMs: number): Promise<void> {
       [pid, hour, end],
     ),
     // every session active in the hour; `first` tells whether it started in it. Session attributes are
-    // constant within a session, so max() just picks the value. Referrer: external referrer of a pageview.
+    // constant within a session, so max() just picks the value. Referrer: external referrer of a pageview. Campaign:
+    // only pageviews carry it.
     rawQuery<SessionRow>(pid, w,
       `SELECT session_id, max(anon_id) AS anon_id, min(ts) AS first, max(ts) AS last,
               max(browser) AS browser, max(os) AS os, max(device) AS device, max(country) AS country,
               max(CASE WHEN city IS NULL THEN NULL ELSE city || ', ' || COALESCE(country, '?') END) AS city,
               max(CASE WHEN type = 'pageview' AND referrer IS NOT NULL AND split_part(referrer, '/', 3) <> split_part(url, '/', 3)
                        THEN NULLIF(split_part(referrer, '/', 3), '') END) AS referrer,
+              ${CAMPAIGN_DIMS.map((c) => `max(${c}) AS ${c}`).join(', ')},
               sum(CASE WHEN type = 'pageview' THEN 1 ELSE 0 END) AS pageviews
          FROM events WHERE project_id = $1 AND ts >= $2 AND ts < $3 AND ${HUMAN_SQL} AND session_id IS NOT NULL
         GROUP BY session_id`,
@@ -113,8 +123,8 @@ export async function rollupHour(pid: string, hourMs: number): Promise<void> {
     if (s.anon_id) userHll.add(s.anon_id);
     if (s.first.getTime() < hourMs) continue; // started earlier: counted in the hour it started
     for (const dim of BREAKDOWN_DIMS) {
-      // referrer: only sessions that had a pageview count, as in the raw breakdown
-      if (dim === 'referrer' && Number(s.pageviews) === 0) continue;
+      // referrer and campaign: only sessions that had a pageview count, as in the raw breakdown
+      if ((dim === 'referrer' || isCampaignDim(dim)) && Number(s.pageviews) === 0) continue;
       const key = s[dim] ?? MISSING_KEY(dim);
       const m = started.get(dim)!;
       m.set(key, (m.get(key) ?? 0) + 1);

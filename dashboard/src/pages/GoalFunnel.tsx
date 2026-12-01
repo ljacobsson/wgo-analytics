@@ -21,11 +21,13 @@ const MAX_STEPS = 6;
 const MIN_SESSIONS = 20; // as the server: smaller segments are never called better or worse
 
 const DIM_LABEL: Record<DriverDim, string> = {
-  entry: 'Landed on', page: 'Viewed', source: 'Came from', device: 'Device', browser: 'Browser', country: 'Country', error: 'Hit error',
+  entry: 'Landed on', page: 'Viewed', source: 'Came from', campaign: 'Campaign', device: 'Device', browser: 'Browser', country: 'Country', error: 'Hit error',
 };
 const DIM_TAB: Record<DriverDim, string> = {
-  entry: 'Entry page', page: 'Pages viewed', source: 'Source', device: 'Device', browser: 'Browser', country: 'Country', error: 'Errors',
+  entry: 'Entry page', page: 'Pages viewed', source: 'Source', campaign: 'Campaign', device: 'Device', browser: 'Browser', country: 'Country', error: 'Errors',
 };
+/** A campaign segment as a visit filter: its campaign, or the visits without one. */
+const campaignFilter = (key: string): Filter => (key === '(none)' ? { field: 'utmCampaign', op: 'not_set' } : { field: 'utmCampaign', op: 'eq', value: key });
 const DIMS = Object.keys(DIM_TAB) as DriverDim[];
 
 /** 42s · 3m 10s · 2h 5m · 3d 4h */
@@ -43,6 +45,7 @@ const fmtImpact = (n: number) => `${n >= 0 ? '+' : '−'}${fmtNum(Math.abs(Math.
 /** Session-level segments can narrow the whole page; the rest open the matching events. */
 function segmentFilter(r: Pick<DriverRow, 'dim' | 'key'>): Filter | null {
   if ((r.dim === 'device' || r.dim === 'browser' || r.dim === 'country') && r.key !== 'Unknown') return { field: r.dim, op: 'eq', value: r.key };
+  if (r.dim === 'campaign') return campaignFilter(r.key);
   return null;
 }
 function segmentEvents(r: Pick<DriverRow, 'dim' | 'key' | 'at'>): Filter[] | null {
@@ -51,6 +54,8 @@ function segmentEvents(r: Pick<DriverRow, 'dim' | 'key' | 'at'>): Filter[] | nul
       return r.key.startsWith('(') ? null : [{ field: 'type', op: 'eq', value: 'pageview' }, { field: 'path', op: 'eq', value: r.key }];
     case 'source':
       return r.key.startsWith('(') && r.key !== '(direct)' ? null : [{ field: 'visitReferrer', op: 'eq', value: r.key }];
+    case 'campaign':
+      return [campaignFilter(r.key)];
     case 'error': {
       const http = /^([A-Z]+) (\S+) (\d{1,3})$/.exec(r.key);
       const page: Filter[] = r.at != null ? [{ field: 'path', op: 'eq', value: r.at }] : [];

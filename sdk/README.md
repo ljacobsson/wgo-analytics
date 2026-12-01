@@ -147,7 +147,7 @@ Only `writeKey` and `endpoint` are required.
 | `httpIgnore` | `[]` | Strings (substring match) or RegExps of URLs never reported |
 | `tracePropagation` | `true` | Send a W3C `traceparent` header with same-origin requests, so a failed request links to its backend trace ([details](#linking-requests-to-backend-traces)) |
 | `traceOrigins` | `[]` | Other API URLs that get the header too: strings (substring match) or RegExps. Their CORS must allow `traceparent` |
-| `captureQueryParams` | `false` | Keep query strings in URLs (privacy default: stripped) |
+| `captureQueryParams` | `false` | Keep query strings in URLs (privacy default: stripped). A pageview's campaign (`utm_*`, and which kind of ad click ID it had) is always sent, on its own |
 | `compress` | `true` | gzip payloads over 1 KB when `CompressionStream` exists (see note) |
 | `beforeSend` | | `(event) => event \| null` to modify or drop events |
 | `respectDoNotTrack` | `false` | Do nothing if the browser sends Do Not Track |

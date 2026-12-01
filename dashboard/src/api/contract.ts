@@ -175,6 +175,13 @@ export interface AnalyticsEvent {
   city: string | null;
   lat: number | null; // rounded to 1 decimal (~11 km)
   lon: number | null;
+  // the campaign a pageview's landing URL carried (utm_* parameters; an ad click ID without utm_source counts as
+  // source google or bing, medium cpc); null on other events
+  utmSource?: string | null;
+  utmMedium?: string | null;
+  utmCampaign?: string | null;
+  utmTerm?: string | null;
+  utmContent?: string | null;
   // why this is left out: a bot ('user-agent' | 'automation' | 'timezone-mismatch') or 'development' traffic
   // (DevTrafficSettings); null for humans
   bot: string | null;
@@ -520,15 +527,15 @@ export interface ConversionsResponse {
 //   place of the goal's own. The page filters narrow every number, the denominator included.
 //   - steps: the funnel steps and then the goal. A session reaches step i when it has a matching event at or after the
 //     time it reached step i-1, so the steps count in order.
-//   - drivers: sessions split by entry page, pages viewed and errors hit before converting, source, device, browser
+//   - drivers: sessions split by entry page, pages viewed and errors hit before converting, source, campaign, device, browser
 //     and country, each with its conversion rate. `best` holds segments that convert clearly better than their
 //     baseline (the 95% interval lies above it), sorted by extra conversions; `worst` the ones clearly worse, sorted by
 //     conversions missed. The baseline is the overall rate, except for errors: those compare with the other sessions
 //     that viewed the page the error happened on, since only sessions that get that far can hit it.
-export type DriverDim = 'entry' | 'page' | 'source' | 'device' | 'browser' | 'country' | 'error';
+export type DriverDim = 'entry' | 'page' | 'source' | 'campaign' | 'device' | 'browser' | 'country' | 'error';
 export interface DriverRow {
   dim: DriverDim;
-  key: string; // the page path, referrer host or "(direct)", error message or "GET /api/x 500", device, …
+  key: string; // the page path, referrer host or "(direct)", utm_campaign or "(none)", error message or "GET /api/x 500", device, …
   at: string | null; // errors: the page they happened on
   sessions: number;
   converted: number; // of those sessions, how many converted
@@ -1260,7 +1267,7 @@ export interface ReleasesResponse {
 //   events: events matching `where` (e.g. type = error); sessions: sessions with such an event; goal: a goal's
 //   conversion rate. The baseline defaults to the window of the same length right before `from`.
 export type ExplainMetric = 'events' | 'sessions' | 'goal';
-export type ExplainDim = 'path' | 'browser' | 'os' | 'device' | 'country' | 'release' | 'source' | 'entry' | 'error' | 'request';
+export type ExplainDim = 'path' | 'browser' | 'os' | 'device' | 'country' | 'release' | 'source' | 'campaign' | 'entry' | 'error' | 'request';
 
 export interface ExplainDriver {
   dim: ExplainDim;

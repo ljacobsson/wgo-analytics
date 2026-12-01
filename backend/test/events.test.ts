@@ -16,6 +16,37 @@ const batch = (e: WireBatch['e'], extra: Partial<WireBatch> = {}): WireBatch => 
 });
 const base = { s: 'sess-1', url: 'https://shop.test/cart?x=1', path: '/cart', ts: NOW - 1000 };
 
+describe('campaigns', () => {
+  const pv = (extra: Partial<WireBatch['e'][number]>) => normalizeBatch(PID, batch([{ ...base, id: 'p', t: 'pageview', ...extra }]), NOW)[0];
+  const campaign = (r: ReturnType<typeof pv>) => [r.utm_source, r.utm_medium, r.utm_campaign, r.utm_term, r.utm_content];
+
+  it('takes the SDK\'s campaign into its own columns, not props', () => {
+    const r = pv({ d: { utm: { source: ' newsletter ', medium: 'email', campaign: 'spring', term: 'shoes', content: 'hero' } } });
+    expect(campaign(r)).toEqual(['newsletter', 'email', 'spring', 'shoes', 'hero']);
+    expect(r.props).toEqual({ $ctx: { lang: 'en', sdk: 'wgo-js/0.1.0' } });
+    expect(toApiEvent(r)).toMatchObject({ utmSource: 'newsletter', utmCampaign: 'spring' });
+  });
+
+  it('counts an ad click ID without utm_source as its ad network, medium cpc', () => {
+    expect(campaign(pv({ d: { utm: { click: 'gclid' } } }))).toEqual(['google', 'cpc', null, null, null]);
+    expect(campaign(pv({ d: { utm: { click: 'msclkid', campaign: 'brand' } } }))).toEqual(['bing', 'cpc', 'brand', null, null]);
+    // tagged links win over the click ID
+    expect(campaign(pv({ d: { utm: { click: 'gclid', source: 'partner', medium: 'referral' } } }))).toEqual(['partner', 'referral', null, null, null]);
+  });
+
+  it('reads the URL when the SDK sent no campaign (captureQueryParams, other SDKs)', () => {
+    expect(campaign(pv({ url: 'https://shop.test/?utm_source=fb&utm_campaign=winter%20sale' }))).toEqual(['fb', null, 'winter sale', null, null]);
+    expect(campaign(pv({ url: 'https://shop.test/?gbraid=xyz' }))).toEqual(['google', 'cpc', null, null, null]);
+    expect(campaign(pv({ url: 'https://shop.test/cart' }))).toEqual([null, null, null, null, null]);
+  });
+
+  it('only pageviews carry it', () => {
+    const [click] = normalizeBatch(PID, batch([{ ...base, url: 'https://shop.test/?utm_source=x', id: 'c', t: 'click', d: { sel: 'a', utm: { source: 'y' } } }]), NOW);
+    expect(click.utm_source).toBeNull();
+    expect(click.props).toMatchObject({ utm: { source: 'y' } }); // not a pageview: its payload is left as sent
+  });
+});
+
 describe('normalizeBatch', () => {
   it('maps each event type onto columns', () => {
     const rows = normalizeBatch(PID, batch([

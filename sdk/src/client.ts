@@ -11,6 +11,7 @@ import { startVitals } from './capture/vitals'
 import { bearer, findIdentity, jwtIdentity } from './identity'
 import { ls, matchesAny, memoryStore, on, uuid } from './util'
 import { unit } from './replay/sample'
+import { campaignOf } from './campaign'
 
 function resolve(c: Config): ResolvedConfig {
   const a = c.autocapture || {}
@@ -199,6 +200,11 @@ export class Client {
       if (title) e.title = title
       if (o.ref) e.ref = o.ref
       if (d) e.d = d as Record<string, unknown>
+      if (t === 'pageview' && !of) {
+        // the campaign travels on its own: the URL's query string is stripped
+        const c = campaignOf(location.search)
+        if (c) e.d = { ...e.d, utm: c }
+      }
       if (this.cfg.beforeSend) {
         let r: WireEvent | null = e
         try { r = this.cfg.beforeSend(e) } catch { /* a throwing hook must not lose the event */ }

@@ -22,6 +22,11 @@ const host = (c: string) => `split_part(${c}, '/', 3)`;
 export const VISIT_REFERRER_SQL =
   `CASE WHEN type = 'pageview' AND (referrer IS NULL OR ${host('referrer')} <> ${host('url')}) THEN COALESCE(NULLIF(${host('referrer')}, ''), '(direct)') END`;
 
+/** The campaign fields (API name, column): visit-level, from the landing pageview's utm_* parameters. */
+export const CAMPAIGN_FIELDS = [
+  ['utmSource', 'utm_source'], ['utmMedium', 'utm_medium'], ['utmCampaign', 'utm_campaign'], ['utmTerm', 'utm_term'], ['utmContent', 'utm_content'],
+] as const;
+
 /**
  * Scopes the generic query (lib/query.ts) can read: the filterable ones, plus OpenTelemetry metric points and uptime
  * check runs. The public FilterScope (triggers, the filter bar) stays the first three.
@@ -44,6 +49,9 @@ export const COLUMNS: Record<QueryScope, Record<string, Column>> = {
     browser: col('browser'), os: col('os'), device: col('device'),
     country: col('country'), region: col('region'), city: col('city'), lat: col('lat', 'number'), lon: col('lon', 'number'),
     bot: col('bot'),
+    // the visit's campaign (set on its landing pageview, lib/events.ts campaignOf); like visitReferrer, a condition
+    // keeps every event of the matching visits
+    ...Object.fromEntries(CAMPAIGN_FIELDS.map(([field, column]) => [field, { sql: column, type: 'text', visit: true } satisfies Column])),
   },
   logs: {
     body: col('body'), service: col('service'), severityText: col('severity_text'), severityNumber: col('severity_number', 'number'),

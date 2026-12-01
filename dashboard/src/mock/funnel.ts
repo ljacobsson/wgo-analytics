@@ -1,7 +1,7 @@
 import type { AnalyticsEvent, DriverDim, DriverRow, Filter, FunnelStepResult, Goal, GoalFunnel, GoalStep, JourneyRow } from '../api/contract';
 import { matches } from './filters';
 import { rate, rnd, weighted } from './rng';
-import { BROWSERS, DEVICES, OSES, PLACES, REFERRERS } from './universe';
+import { BROWSERS, CAMPAIGNS, DEVICES, OSES, PLACES, REFERRERS } from './universe';
 
 /**
  * Mock of GET /goals/{id}/funnel. The mock's regular event stream has one page per session, which makes for dull
@@ -13,7 +13,7 @@ import { BROWSERS, DEVICES, OSES, PLACES, REFERRERS } from './universe';
 const SEC = 1000;
 const SLOT = 40 * SEC; // at most one session starts per slot
 const MAX_SESSIONS = 4000;
-const DIMS: DriverDim[] = ['entry', 'page', 'source', 'device', 'browser', 'country', 'error'];
+const DIMS: DriverDim[] = ['entry', 'page', 'source', 'campaign', 'device', 'browser', 'country', 'error'];
 const MIN_SESSIONS = 20;
 
 const ENTRY = [
@@ -39,7 +39,7 @@ const blank = (): AnalyticsEvent => ({
   id: '', type: 'pageview', ts: '', sessionId: null, anonId: null, userId: null, url: null, path: null, title: null, referrer: null, selector: null,
   elementText: null, elementTag: null, trackName: null, errorMessage: null, errorStack: null, errorSource: null, fingerprint: null, httpMethod: null,
   httpUrl: null, httpRoute: null, httpStatus: null, durationMs: null, name: null, props: {}, browser: null, os: null, device: null, country: null,
-  region: null, city: null, lat: null, lon: null, bot: null,
+  region: null, city: null, lat: null, lon: null, bot: null, utmSource: null, utmMedium: null, utmCampaign: null, utmTerm: null, utmContent: null,
 });
 
 /** One synthetic session, its events in time order. */
@@ -50,8 +50,9 @@ function session(slot: number): AnalyticsEvent[] {
   const os = device === 'mobile' ? (browser === 'Safari' ? 'iOS' : 'Android') : weighted(OSES.filter((o) => o.k !== 'iOS' && o.k !== 'Android'), slot, 7003).k;
   const place = weighted(PLACES, slot, 7004);
   const source = weighted(REFERRERS, slot, 7005).k;
-  const social = source === 't.co' || source === 'reddit.com';
-  const keen = source === 'google.com' || source === 'github.com';
+  const campaign = weighted(CAMPAIGNS, slot, 7007).k;
+  const social = source === 't.co' || source === 'reddit.com' || campaign?.medium === 'paid_social';
+  const keen = source === 'google.com' || source === 'github.com' || campaign?.campaign === 'brand';
   const sid = `fs${slot.toString(36)}`;
   const out: AnalyticsEvent[] = [];
   let t = slot * SLOT + Math.floor(r(2) * SLOT * 0.5);
@@ -61,6 +62,8 @@ function session(slot: number): AnalyticsEvent[] {
     e.id = `${sid}_${out.length}`; e.ts = new Date(t).toISOString(); e.sessionId = sid; e.anonId = `a${sid}`;
     e.browser = browser; e.os = os; e.device = device;
     Object.assign(e, { country: place.c, region: place.r, city: place.city, lat: place.lat, lon: place.lon });
+    // the visit's campaign on every event, as the mock does with visit-level fields (the backend keeps it on the landing pageview)
+    if (campaign) Object.assign(e, { utmSource: campaign.source, utmMedium: campaign.medium, utmCampaign: campaign.campaign, utmTerm: campaign.term, utmContent: campaign.content });
     if (e.path) e.url = 'https://shop.acme.dev' + e.path;
     out.push(e);
   };
@@ -181,6 +184,7 @@ export function funnel(from: number, to: number, goal: Goal, stepsOverride: Goal
     count('entry', views[0]?.path ?? '(no pageview)', conv);
     const ref = views[0] ? (views[0].referrer && host(views[0].referrer) !== host(views[0].url) ? host(views[0].referrer) : '(direct)') : '(no pageview)';
     count('source', ref, conv);
+    count('campaign', evs[0].utmCampaign ?? '(none)', conv);
     count('device', evs[0].device ?? 'Unknown', conv);
     count('browser', evs[0].browser ?? 'Unknown', conv);
     count('country', evs[0].country ?? 'Unknown', conv);

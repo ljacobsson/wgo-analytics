@@ -50,7 +50,7 @@ d('maintenance (PostgreSQL)', async () => {
     title: null, referrer: null, selector: null, element_text: null, element_tag: null, track_name: null, error_message: null,
     error_stack: null, error_source: null, fingerprint: null, http_method: null, http_url: null, http_route: null, http_status: null,
     duration_ms: null, name: null, props: {}, browser: null, os: null, device: null, country: null, region: null, city: null,
-    lat: null, lon: null, bot: null, ...o,
+    lat: null, lon: null, bot: null, utm_source: null, utm_medium: null, utm_campaign: null, utm_term: null, utm_content: null, ...o,
   });
 
   beforeAll(async () => {
@@ -70,7 +70,9 @@ d('maintenance (PostgreSQL)', async () => {
       for (let i = 0; i < 1 + (h % 4); i++) {
         const s = { session_id: `s-${h}-${i}`, anon_id: `a-${(h * 7 + i) % 40}`, browser: i % 2 ? 'Firefox' : 'Chrome', country: i % 3 ? 'SE' : null };
         const t = start + (5 + i) * 60_000;
-        rows.push(row({ ...s, ts: new Date(t), type: 'pageview', path: `/p${i % 3}`, referrer: i % 2 ? 'https://google.com/q' : null }));
+        // campaigns on the landing pageview: an ad, a newsletter, or none
+        const utm = [{ utm_source: 'google', utm_medium: 'cpc', utm_campaign: 'spring' }, { utm_source: 'newsletter', utm_medium: 'email', utm_campaign: 'weekly' }, {}][i % 3];
+        rows.push(row({ ...s, ...utm, ts: new Date(t), type: 'pageview', path: `/p${i % 3}`, referrer: i % 2 ? 'https://google.com/q' : null }));
         rows.push(row({ ...s, ts: new Date(t + 30_000), type: 'click', selector: 'button' }));
         if (h % 10 === 0) {
           rows.push(row({ ...s, ts: new Date(t + 60_000), type: 'error', error_message: 'Boom', fingerprint: 'fp-new', error_stack: 'Error: Boom\n    at app.js:1:1' }));
@@ -171,10 +173,27 @@ d('maintenance (PostgreSQL)', async () => {
 
   it('pages and breakdowns from rollups match raw events', async () => {
     expect(await A.pages(pid, range)).toEqual(await A.pages(pid, { ...range, filters: RAW }));
-    for (const dim of ['browser', 'country', 'referrer']) {
+    for (const dim of ['browser', 'country', 'referrer', 'utm_source', 'utm_campaign']) {
       const sort = (rows: Array<{ key: string; count: number }>) => [...rows].sort((a, b) => a.key.localeCompare(b.key));
       expect(sort(await A.breakdown(pid, { ...range, dim }))).toEqual(sort(await A.breakdown(pid, { ...range, dim, filters: RAW })));
     }
+  });
+
+  it('counts each visit once under its campaign, and filters whole visits by it', async () => {
+    const campaigns = await A.breakdown(pid, { ...range, dim: 'utm_campaign' });
+    expect(campaigns.map((r) => r.key).sort()).toEqual(['(none)', 'spring', 'weekly']);
+    const [{ n }] = await raw<{ n: number }>(
+      `SELECT count(DISTINCT session_id)::int AS n FROM events WHERE project_id = $1 AND bot IS NULL AND type = 'pageview' AND ts >= $2 AND ts < $3`,
+      [pid, new Date(range.from), new Date(range.to)]);
+    expect(campaigns.reduce((a, r) => a + r.count, 0)).toBe(n); // the clicks of a visit don't count it as '(none)'
+    // a visit filter keeps the visit's clicks too
+    const spring = JSON.stringify([{ field: 'utmCampaign', op: 'eq', value: 'spring' }]);
+    const [clicks] = await raw<{ n: number }>(
+      `SELECT count(*)::int AS n FROM events WHERE project_id = $1 AND bot IS NULL AND type = 'click' AND session_id IN
+         (SELECT session_id FROM events WHERE utm_campaign = 'spring') AND ts >= $2 AND ts < $3`, [pid, new Date(range.from), new Date(range.to)]);
+    const stats = await A.stats(pid, { ...range, filters: spring });
+    expect(stats.totals.clicks).toBe(clicks.n);
+    expect(stats.totals.clicks).toBeGreaterThan(0);
   });
 
   it('the widget reads 7-day stats from rollups', async () => {

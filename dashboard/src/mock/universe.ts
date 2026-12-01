@@ -56,6 +56,15 @@ export const BROWSERS = [{ k: 'Chrome', w: 56 }, { k: 'Safari', w: 22 }, { k: 'F
 export const OSES = [{ k: 'Windows', w: 34 }, { k: 'macOS', w: 24 }, { k: 'iOS', w: 17 }, { k: 'Android', w: 16 }, { k: 'Linux', w: 8 }, { k: 'ChromeOS', w: 1 }];
 export const DEVICES = [{ k: 'desktop', w: 58 }, { k: 'mobile', w: 37 }, { k: 'tablet', w: 5 }];
 export const REFERRERS = [{ k: '(direct)', w: 38 }, { k: 'google.com', w: 29 }, { k: 'news.ycombinator.com', w: 11 }, { k: 't.co', w: 8 }, { k: 'github.com', w: 6 }, { k: 'reddit.com', w: 5 }, { k: 'linkedin.com', w: 3 }];
+/** Landing-page campaigns; null: a visit without one (most of them). */
+export const CAMPAIGNS: Array<{ k: { source: string; medium: string; campaign: string | null; term: string | null; content: string | null } | null; w: number }> = [
+  { k: null, w: 70 },
+  { k: { source: 'google', medium: 'cpc', campaign: 'spring-sale', term: 'desk lamp', content: null }, w: 9 },
+  { k: { source: 'google', medium: 'cpc', campaign: 'brand', term: 'acme lighting', content: null }, w: 6 },
+  { k: { source: 'newsletter', medium: 'email', campaign: 'weekly-digest', term: null, content: 'hero-button' }, w: 7 },
+  { k: { source: 'facebook', medium: 'paid_social', campaign: 'spring-sale', term: null, content: 'video-ad' }, w: 5 },
+  { k: { source: 'bing', medium: 'cpc', campaign: null, term: null, content: null }, w: 3 },
+];
 export const CUSTOM = ['checkout_completed', 'search', 'newsletter_signup', 'coupon_applied', 'video_played'];
 export const SERVICES = ['api-gateway', 'auth-service', 'catalog-service', 'cart-service', 'payment-service', 'postgres'];
 

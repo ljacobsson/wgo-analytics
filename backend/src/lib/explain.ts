@@ -114,6 +114,7 @@ const DIM_PHRASE: Record<ExplainDim, (k: string) => string> = {
   country: (k) => `from ${k}`,
   release: (k) => `in release ${k}`,
   source: (k) => (k === '(direct)' ? 'from direct visits' : `from ${k}`),
+  campaign: (k) => (k === '(none)' ? 'from visits without a campaign' : `from campaign ${k}`),
   error: (k) => `from "${k.length > 80 ? k.slice(0, 79) + '…' : k}"`,
   request: (k) => `from ${k}`,
 };
@@ -241,7 +242,7 @@ async function goalSegments(pid: string, w: { cur: Win; base: Win }, p: Q, goal:
   const params: unknown[] = [pid, all.from, all.to, w.cur.from, w.base.to];
   const F = filtersFrom(p, 'events', params);
   const hit = `COALESCE((${filterSql(goal, 'events', params).slice(' AND '.length)}), false)`;
-  const dims: ExplainDim[] = ['entry', 'source', 'device', 'browser', 'os', 'country', 'release'];
+  const dims: ExplainDim[] = ['entry', 'source', 'campaign', 'device', 'browser', 'os', 'country', 'release'];
   const seg = (d: ExplainDim) =>
     `(SELECT '${d}' AS dim, ${d} AS key, sum(cur::int)::int AS c, sum((NOT cur)::int)::int AS b,
              sum(CASE WHEN cur AND conv THEN 1 ELSE 0 END)::int AS cc, sum(CASE WHEN NOT cur AND conv THEN 1 ELSE 0 END)::int AS bc
@@ -252,6 +253,7 @@ async function goalSegments(pid: string, w: { cur: Win; base: Win }, p: Q, goal:
               COALESCE((array_agg(path ORDER BY ts) FILTER (WHERE type = 'pageview' AND path IS NOT NULL))[1], '(none)') AS entry,
               COALESCE((array_agg(CASE WHEN referrer IS NULL OR split_part(referrer, '/', 3) = split_part(url, '/', 3) THEN '(direct)' ELSE split_part(referrer, '/', 3) END ORDER BY ts)
                 FILTER (WHERE type = 'pageview'))[1], '(none)') AS source,
+              COALESCE(max(utm_campaign), '(none)') AS campaign,
               COALESCE(max(device), '(none)') AS device, COALESCE(max(browser), '(none)') AS browser, COALESCE(max(os), '(none)') AS os,
               COALESCE(max(country), '(none)') AS country, COALESCE(max(${RELEASE_SQL}), '(none)') AS release
          FROM events WHERE project_id = $1 AND ts >= $2 AND ts < $3 AND session_id IS NOT NULL${F}

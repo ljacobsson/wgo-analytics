@@ -52,6 +52,14 @@ describe('filter compiler', () => {
     expect(compile([{ field: 'visitReferrer', op: 'starts_with', value: 'www' }]).sql).toMatch(/session_id IN \(.*ILIKE \$4/);
   });
 
+  it('compiles campaign fields as visit fields', () => {
+    expect(compile([{ field: 'utmCampaign', op: 'eq', value: 'spring' }])).toEqual({
+      sql: ' AND (session_id IN (SELECT session_id FROM events WHERE session_id IS NOT NULL AND (utm_campaign = $4)))', params: ['spring'],
+    });
+    // visits without a campaign
+    expect(compile([{ field: 'utmSource', op: 'not_set' }]).sql).toBe(" AND (session_id NOT IN (SELECT session_id FROM events WHERE session_id IS NOT NULL AND (NULLIF(utm_source, '') IS NOT NULL)))");
+  });
+
   it('compares numeric columns as numbers and numeric-looking values numerically', () => {
     expect(compile([{ field: 'httpStatus', op: 'gte', value: '500' }])).toEqual({ sql: ' AND (http_status >= $4)', params: [500] });
     expect(compile([{ field: 'httpStatus', op: 'starts_with', value: '5' }]).sql).toBe(" AND ((http_status)::text ILIKE $4 ESCAPE '\\')");

@@ -22,7 +22,7 @@ export const worthExplaining = (cur?: number, prev?: number) =>
 
 const DIM_LABEL: Record<ExplainDim, string> = {
   path: 'Page', entry: 'Entry page', browser: 'Browser', os: 'Operating system', device: 'Device', country: 'Country',
-  release: 'Release', source: 'Source', error: 'Error', request: 'Request',
+  release: 'Release', source: 'Source', campaign: 'Campaign', error: 'Error', request: 'Request',
 };
 
 /** The filter that narrows the dashboard to a driver's segment (none for composite keys). */
@@ -34,6 +34,7 @@ function conditionsOf(d: ExplainDriver): RowCondition[] {
     case 'release': return f('props.$ctx.release', d.key);
     case 'error': return f('errorMessage', d.key, d.key.length >= 200 ? 'starts_with' : 'eq');
     case 'source': return d.key === '(direct)' ? [] : f('referrer', d.key, 'contains');
+    case 'campaign': return d.key === '(none)' ? [{ filter: { field: 'utmCampaign', op: 'not_set' }, checked: true }] : f('utmCampaign', d.key);
     default: return [];
   }
 }

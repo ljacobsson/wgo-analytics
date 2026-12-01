@@ -12,6 +12,7 @@ import * as SV from '../surveys';
 import * as FL from '../flows';
 import { SITE_FINDING_CATEGORIES, SLACK_TEMPLATE_VARIABLES, SURVEY_TRIGGER_FIELDS, TRIGGER_WINDOWS, type Dashboard, type Project, type Trigger } from '../../contract';
 import { OPS } from '../filters';
+import { BREAKDOWN_DIMS } from '../rollups';
 import * as M from '../monitor';
 import * as DST from '../destinations';
 import * as S from '../slack';
@@ -141,7 +142,7 @@ const TRIGGER_WRITE = { ...LABEL_WRITE, openWorldHint: true } as const;
 const SEND = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true } as const;
 type Hints = { readOnlyHint: boolean; destructiveHint: boolean; idempotentHint: boolean; openWorldHint: boolean };
 
-const EVENT_FIELDS = 'A built-in event field: type (pageview, click, error, http_error, custom, vitals, identify), path, url, title, referrer (full URL), referrerHost (e.g. www.google.com, on the pageview that carries it), visitReferrer (visit-level: the referrer host or "(direct)" a visit came from, as the referrer breakdown groups it; keeps every event of matching visits), selector, elementText, elementTag, trackName (data-track), name (custom event name), errorMessage, httpRoute, httpStatus, userId, browser, os, device, country…; or props.<path> for event properties, e.g. props.props.plan for a custom event\'s `plan`';
+const EVENT_FIELDS = 'A built-in event field: type (pageview, click, error, http_error, custom, vitals, identify), path, url, title, referrer (full URL), referrerHost (e.g. www.google.com, on the pageview that carries it), visitReferrer (visit-level: the referrer host or "(direct)" a visit came from, as the referrer breakdown groups it; keeps every event of matching visits), utmSource, utmMedium, utmCampaign, utmTerm, utmContent (visit-level, like visitReferrer: the campaign of the visit\'s landing page; set/not_set for visits with or without one), selector, elementText, elementTag, trackName (data-track), name (custom event name), errorMessage, httpRoute, httpStatus, userId, browser, os, device, country…; or props.<path> for event properties, e.g. props.props.plan for a custom event\'s `plan`';
 /** A filter as in the dashboard's filter bar and the API; `field` describes the fields of its scope. */
 const filterOf = (field: string) => z.object({
   field: z.string().min(1).max(200).describe(field),
@@ -929,8 +930,8 @@ export function buildMcpServer(email: string, origin?: string, ingestOrigin?: st
   projectTool(
     'breakdown',
     'Sessions by dimension',
-    'Top 12 values of one dimension by distinct sessions.',
-    { ...windowShape, dim: z.enum(['browser', 'os', 'device', 'referrer', 'country', 'city']).describe('Dimension to group by') },
+    'Top 12 values of one dimension by distinct sessions. utm_source, utm_medium, utm_campaign, utm_term and utm_content are the campaign of each visit\'s landing page (an ad click ID without utm_source counts as google or bing / cpc); "(none)" is visits without one. For one campaign\'s goals, pages or devices, filter on utmCampaign in query_measures, goal_funnel or search_events.',
+    { ...windowShape, dim: z.enum(BREAKDOWN_DIMS).describe('Dimension to group by') },
     (pid, a) => A.breakdown(pid, { ...windowParams(a), dim: a.dim }),
   );
 

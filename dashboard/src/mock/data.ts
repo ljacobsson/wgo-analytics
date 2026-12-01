@@ -5,7 +5,7 @@ import type {
 import type { BrowserRequest, ConversionsResponse, Filter, Goal, TraceResponse } from '../api/contract';
 import { matches } from './filters';
 import { hash, hex, pick, rate, rnd, uuidOf, weighted } from './rng';
-import { BROWSERS, CLICKS, CUSTOM, DEVICES, ERRORS, HTTP_ERRORS, OSES, PAGES, PLACES, REFERRERS, SERVICES } from './universe';
+import { BROWSERS, CAMPAIGNS, CLICKS, CUSTOM, DEVICES, ERRORS, HTTP_ERRORS, OSES, PAGES, PLACES, REFERRERS, SERVICES } from './universe';
 
 const iso = (ms: number) => new Date(ms).toISOString();
 const SEC = 1000;
@@ -115,6 +115,13 @@ export function geo(from: number, to: number): GeoResponse {
 export function breakdown(from: number, to: number, dim: string): BreakdownRow[] {
   if (dim === 'country') return geo(from, to).countries.map((c) => ({ key: c.country, count: c.sessions }));
   const total = totalsFor(from, to).sessions;
+  if (dim.startsWith('utm_')) {
+    // visits per campaign value, '(none)' for visits without one
+    const k = dim.slice(4) as 'source' | 'medium' | 'campaign' | 'term' | 'content';
+    const tw = CAMPAIGNS.reduce((a, c) => a + c.w, 0), by = new Map<string, number>();
+    CAMPAIGNS.forEach((c) => { const key = c.k?.[k] ?? '(none)'; by.set(key, (by.get(key) ?? 0) + c.w); });
+    return [...by].map(([key, w], i) => ({ key, count: Math.round(total * w / tw * (0.9 + rnd(i, 9) * 0.2)) })).sort((a, b) => b.count - a.count);
+  }
   const src = dim === 'browser' ? BROWSERS : dim === 'os' ? OSES : dim === 'device' ? DEVICES : REFERRERS;
   const tw = src.reduce((a, c) => a + c.w, 0);
   return src.map((s, i) => ({ key: s.k, count: Math.round(total * s.w / tw * (0.9 + rnd(i, 7) * 0.2)) })).sort((a, b) => b.count - a.count);
@@ -126,7 +133,7 @@ export function vitals(from: number): VitalsResponse {
 
 // ---------- events (walk backwards through 1-second slots) ----------
 const TYPE_W: Array<{ t: EventType; w: number }> = [{ t: 'pageview', w: 32 }, { t: 'click', w: 50 }, { t: 'custom', w: 6 }, { t: 'error', w: 3 }, { t: 'http_error', w: 4 }, { t: 'vitals', w: 5 }];
-const empty = (): AnalyticsEvent => ({ id: '', type: 'pageview', ts: '', sessionId: null, anonId: null, userId: null, url: null, path: null, title: null, referrer: null, selector: null, elementText: null, elementTag: null, trackName: null, errorMessage: null, errorStack: null, errorSource: null, fingerprint: null, httpMethod: null, httpUrl: null, httpRoute: null, httpStatus: null, durationMs: null, name: null, props: {}, browser: null, os: null, device: null, country: null, region: null, city: null, lat: null, lon: null, bot: null });
+const empty = (): AnalyticsEvent => ({ id: '', type: 'pageview', ts: '', sessionId: null, anonId: null, userId: null, url: null, path: null, title: null, referrer: null, selector: null, elementText: null, elementTag: null, trackName: null, errorMessage: null, errorStack: null, errorSource: null, fingerprint: null, httpMethod: null, httpUrl: null, httpRoute: null, httpStatus: null, durationMs: null, name: null, props: {}, browser: null, os: null, device: null, country: null, region: null, city: null, lat: null, lon: null, bot: null, utmSource: null, utmMedium: null, utmCampaign: null, utmTerm: null, utmContent: null });
 const BLOCK = 90;
 export function eventAt(s: number, k = 0): AnalyticsEvent | null {
   if (rnd(s, k, 11) > Math.min(0.9, rate(s * SEC) * 2.2)) return null;
@@ -141,6 +148,9 @@ export function eventAt(s: number, k = 0): AnalyticsEvent | null {
   e.title = page === '/' ? 'Acme: lighting for humans' : 'Acme · ' + page.slice(1);
   if (rnd(block, sk, 27) < 0.95) { const pl = weighted(PLACES, block, sk, 28); Object.assign(e, { country: pl.c, region: pl.r, city: pl.city, lat: pl.lat, lon: pl.lon }); }
   e.referrer = rnd(block, sk, 20) > 0.5 ? 'https://' + weighted(REFERRERS, block, sk, 21).k : null;
+  // the visit's campaign, on every event of it (as its referrer)
+  const c = weighted(CAMPAIGNS, block, sk, 29).k;
+  if (c) Object.assign(e, { utmSource: c.source, utmMedium: c.medium, utmCampaign: c.campaign, utmTerm: c.term, utmContent: c.content });
   if (type === 'click') { const c = weighted(CLICKS, s, k, 22); e.selector = c.selector; e.elementText = c.text; e.elementTag = c.tag; e.trackName = c.track; e.path = c.path; e.url = 'https://shop.acme.dev' + c.path; e.props = { x: Math.round(rnd(s, 1) * 1400), y: Math.round(rnd(s, 2) * 800), rage: rnd(s, k, 23) < c.rage }; }
   else if (type === 'error') { const x = weighted(ERRORS, s, k, 24); e.errorMessage = x.msg; e.errorStack = x.mapped?.stack ?? x.stack; e.errorSource = x.source; e.fingerprint = x.fp; e.props = { kind: x.kind }; if ('missing' in x && x.missing) e.missingSourcemaps = x.missing; }
   else if (type === 'http_error') { const h = weighted(HTTP_ERRORS, s, k, 25); e.httpMethod = h.method; e.httpUrl = h.url; e.httpRoute = h.route; e.httpStatus = h.status; e.durationMs = Math.round(h.ms * (0.7 + rnd(s, 3) * 0.6)); e.props = { status: h.status, ...(h.route.startsWith('/') ? { trace: browserTraceId(s, k), span: hex(16, s, 98) } : {}) }; }

@@ -29,9 +29,12 @@ from your real users, without any extra code. Events show up within seconds.
   share of sessions that convert, how that changed since the previous period, and the trend.
 - 🪜 Open a goal to see how people reach it. Add the steps you expect (Pricing → Signup form → goal) to see
   how many sessions get through each one in order and where the rest leave. WGO also ranks what converts clearly
-  better or worse than average: entry pages, pages viewed, traffic sources, devices, browsers and countries. It
+  better or worse than average: entry pages, pages viewed, traffic sources, campaigns, devices, browsers and countries. It
   shows the errors that cost conversions, compared with other visitors to the same page, and the most common
   journeys with their conversion rate.
+- 📣 See which campaigns bring visitors: each visit gets the utm_source, utm_medium and utm_campaign of the page it
+  landed on, and Google or Microsoft ad clicks count as paid search even without them. Break traffic down by
+  campaign, filter any page to one campaign's visits, and compare how each campaign converts on a goal.
 - 🗺️ A live map shows where visitors are, to the nearest city. Locations come from CloudFront, and IP addresses
   are never stored.
 - 🎬 Watch what a visitor did: their pointer, clicks, scrolling and page changes, replayed over snapshots of the

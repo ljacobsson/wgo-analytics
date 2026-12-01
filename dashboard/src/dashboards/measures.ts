@@ -26,7 +26,7 @@ export interface MeasureDef {
 const f = (field: string, value: string, op: Filter['op'] = 'eq'): Filter => ({ field, op, value });
 const type = (t: string) => [f('type', t)];
 
-const WEB_SPLITS = ['path', 'country', 'device', 'browser', 'os', 'referrer'];
+const WEB_SPLITS = ['path', 'country', 'device', 'browser', 'os', 'referrer', 'utmCampaign', 'utmSource'];
 const def = (id: string, category: Category, label: string, description: string, m: MeasureQuery, unit: TileUnit, better: 'up' | 'down' | undefined, viz: TileViz, splits: string[]): MeasureDef => ({
   id, category, label, description, viz, splits, measure: { ...m, label, unit, ...(better ? { better } : {}) },
 });

@@ -170,6 +170,32 @@ function Breakdowns() {
   );
 }
 
+type CampaignDim = 'utm_campaign' | 'utm_source' | 'utm_medium' | 'utm_term' | 'utm_content';
+/** The visit-level filter field of each campaign dim. */
+const CAMPAIGN_FIELD: Record<CampaignDim, string> = { utm_campaign: 'utmCampaign', utm_source: 'utmSource', utm_medium: 'utmMedium', utm_term: 'utmTerm', utm_content: 'utmContent' };
+
+/**
+ * Visits by the campaign of their landing page (utm_* parameters; Google and Microsoft ad clicks without them count
+ * as google or bing / cpc). Visits without a campaign are left out of the bars and counted in the subtitle.
+ */
+function Campaigns() {
+  const { project } = useProject(); const { range } = useTime();
+  const [dim, setDim] = useState<CampaignDim>('utm_campaign');
+  const b = useBreakdown(project.id, range, dim);
+  const field = CAMPAIGN_FIELD[dim];
+  const tagged = b.data?.filter((r) => r.key !== '(none)') ?? [];
+  const none = b.data?.find((r) => r.key === '(none)')?.count ?? 0;
+  return (
+    <Card>
+      <CardHeader title="Campaigns" sub={none ? `by sessions · ${fmtNum(none)} without a campaign` : 'by sessions'}
+        right={<Segmented value={dim} onChange={setDim} options={[{ value: 'utm_campaign', label: 'Campaign' }, { value: 'utm_source', label: 'Source' }, { value: 'utm_medium', label: 'Medium' }, { value: 'utm_term', label: 'Term' }, { value: 'utm_content', label: 'Content' }]} />} />
+      {b.isPending ? <div className="space-y-2 p-4">{Array.from({ length: 6 }, (_, i) => <Skeleton key={i} className="h-7" />)}</div>
+        : tagged.length ? <BarList color="var(--s5)" rows={tagged.slice(0, 8).map((r) => ({ key: r.key, label: r.key, value: r.count, actions: <RowActions scope="events" conditions={[{ filter: { field, op: 'eq', value: r.key }, checked: true }]} /> }))} />
+        : <EmptyState title="No campaign visits in this range">Visits count here when their landing page has utm_source, utm_campaign and the like in its URL, or comes from a Google or Microsoft ad click.</EmptyState>}
+    </Card>
+  );
+}
+
 /** Traffic by hour of the day in the viewer's time zone, as two clock faces. */
 function HoursCard() {
   const { project } = useProject(); const { range } = useTime();
@@ -403,6 +429,7 @@ export function Overview() {
             : clicks.data?.length ? <BarList color="var(--s3)" rows={clicks.data.slice(0, 8).map((c) => ({ key: c.selector, label: clickLabel(c), value: c.count, actions: <RowActions scope="events" conditions={clickConditions(c)} /> }))} /> : <EmptyState title="No clicks yet" />}
         </Card>
         <Breakdowns />
+        <Campaigns />
         <HoursCard />
       </div>
     </div>

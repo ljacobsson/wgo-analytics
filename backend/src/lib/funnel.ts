@@ -12,7 +12,7 @@ import { rawQuery } from './store/duck';
  * needs a row per session.
  */
 
-export const DRIVER_DIMS: DriverDim[] = ['entry', 'page', 'source', 'device', 'browser', 'country', 'error'];
+export const DRIVER_DIMS: DriverDim[] = ['entry', 'page', 'source', 'campaign', 'device', 'browser', 'country', 'error'];
 /** Segments smaller than this are too noisy to call better or worse. */
 export const MIN_SESSIONS = 20;
 const RANKED = 8;
@@ -166,7 +166,7 @@ async function sessionSegments(pid: string, r: { from: Date; to: Date }, p: Reco
         FROM e WHERE ${where} AND (goal_at IS NULL OR ts < goal_at) GROUP BY 2, 6 ORDER BY 3 DESC LIMIT 100)`;
   return rawQuery<SessionRow>(pid, r,
     `WITH ev AS (
-       SELECT session_id, ts, type, path, device, browser, country,
+       SELECT session_id, ts, type, path, device, browser, country, utm_campaign,
               -- external referrer host of a pageview ('' = direct; SPA navigations carry the app's own URL)
               CASE WHEN type = 'pageview' THEN
                 CASE WHEN referrer IS NULL OR split_part(referrer, '/', 3) = split_part(url, '/', 3) THEN '' ELSE split_part(referrer, '/', 3) END
@@ -180,12 +180,13 @@ async function sessionSegments(pid: string, r: { from: Date; to: Date }, p: Reco
        SELECT session_id, max(goal_at) AS goal_at,
               (array_agg(path ORDER BY ts) FILTER (WHERE type = 'pageview' AND path IS NOT NULL))[1] AS entry,
               (array_agg(ref ORDER BY ts) FILTER (WHERE ref IS NOT NULL))[1] AS source,
-              max(device) AS device, max(browser) AS browser, max(country) AS country,
+              max(device) AS device, max(browser) AS browser, max(country) AS country, max(utm_campaign) AS campaign,
               (array_agg(path ORDER BY ts) FILTER (WHERE type = 'pageview' AND path IS NOT NULL AND (goal_at IS NULL OR ts <= goal_at)))[1:8] AS pages
          FROM e GROUP BY session_id)
      SELECT 'total' AS dim, NULL::text AS key, count(*)::int AS sessions, count(goal_at)::int AS converted, NULL::text[] AS pages, NULL::text AS at FROM s
      UNION ALL ${seg('entry', `COALESCE(entry, '(no pageview)')`)}
      UNION ALL ${seg('source', `CASE WHEN source IS NULL THEN '(no pageview)' WHEN source = '' THEN '(direct)' ELSE source END`)}
+     UNION ALL ${seg('campaign', `COALESCE(campaign, '(none)')`)}
      UNION ALL ${seg('device', `COALESCE(device, 'Unknown')`)}
      UNION ALL ${seg('browser', `COALESCE(browser, 'Unknown')`)}
      UNION ALL ${seg('country', `COALESCE(country, 'Unknown')`)}
