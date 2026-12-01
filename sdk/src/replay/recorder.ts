@@ -10,7 +10,8 @@ import { unit } from './sample'
  * Session recording, without video: snapshots of the page (serialize.ts) and a compact stream of what the visitor
  * does between them. Each record is a tuple `[kind, t, ...]`, `t` in ms after the chunk's `ts`:
  *
- *   [0, t, snapshot]          page snapshot {z: gzip+base64 of {html, css}, w, h, sx, sy, u: url, ti: title, ch}
+ *   [0, t, snapshot]          page snapshot {z: gzip+base64 of {html, css}, w, h, sx, sy, u: url, ti: title, ch}; a
+ *                             larger one has no z but zp: its id on this page and zn: the number of parts z is cut into
  *   [1, t, x, y]              pointer moved (viewport coordinates)
  *   [2, t, x, y, touch?]      click or tap
  *   [3, t, x, y, selector?]   scroll position of the window, or of the element
@@ -20,6 +21,7 @@ import { unit } from './sample'
  *   [7, t, selector, ms, text?, name?]
  *                             the mouse rested on a clickable element (the one a click there would report) for `ms`,
  *                             recorded when it left: label (none when the project masks all text) and data-track name
+ *   [8, t, id, i, part]       part i of the z of the snapshot with zp = id (each part has a chunk of its own)
  *
  * Chunks travel as `replay` events through their own queue to /ingest. A session is recorded only once the server
  * grants it a slot (POST /replay/start), which enforces the project's hourly and daily limits. Until then (and
@@ -41,6 +43,12 @@ const BUFFER_MS = 60_000
 const BUFFER_BYTES = 3_000_000
 /** below the backend's MAX_CHUNK_CHARS (lib/recordings.ts), with room for the snapshot's metadata (it has a chunk of its own) */
 const MAX_SNAPSHOT = 150_000
+/** a snapshot larger than MAX_SNAPSHOT is cut into parts of this size, each in a chunk of its own */
+const PART = MAX_SNAPSHOT
+/** a page larger than this (compressed) isn't recorded */
+const MAX_SPLIT = 1_500_000
+/** a page that needs a split snapshot is snapshotted at most this often: each one is up to MAX_SPLIT of upload */
+const SPLIT_GAP = 15_000
 const MOVE_MS = 50
 const SCROLL_MS = 100
 /** a shorter hover is the pointer passing over on its way somewhere else */
@@ -114,6 +122,10 @@ export function start(h: ReplayHost): () => void {
   let keepLinks = false
   let lastSnap = 0
   let gap = 1000
+  /** the shortest gap between snapshots of this page (longer once it needed a split snapshot) */
+  let minGap = 0
+  /** ids of split snapshots, per page */
+  let splits = 0
   let snapTimer: ReturnType<typeof setTimeout> | undefined
   let stops: (() => void)[] = []
   /** ends the hover in progress (recording it if it lasted long enough) */
@@ -128,7 +140,8 @@ export function start(h: ReplayHost): () => void {
     r.splice(1, 0, t)
     cur.r.push(r)
     cur.last = Math.max(cur.last, t)
-    if (r[0] === 0) { cur.snap = true; cur.bytes += JSON.stringify(r[2]).length } else cur.bytes += 16
+    if (r[0] === 0) cur.snap = true
+    cur.bytes += r[0] === 0 || r[0] === 8 ? JSON.stringify(r).length : 16
     if (cur.r.length >= 400) flush()
   }
 
@@ -201,11 +214,21 @@ export function start(h: ReplayHost): () => void {
     const { omit, z, size } = p
     if ((mode as string) === 'off') return // stopped while compressing
     const meta = { w: innerWidth, h: innerHeight, sx: Math.round(scrollX), sy: Math.round(scrollY), u: h.clean(location.href), ti: document.title, ch }
-    if (size > MAX_SNAPSHOT) { rec([0, { ...meta, big: 1 }], at); log('page too large to record', size); return }
+    if (size > MAX_SNAPSHOT && (!z || size > MAX_SPLIT)) { rec([0, { ...meta, big: 1 }], at); log('page too large to record', size); return }
     // the snapshot gets a chunk of its own: the backend silently drops chunks over MAX_CHUNK_CHARS, and an accepted
     // request must mean the snapshot (and its CSS) was stored
     flush()
-    rec([0, z ? { ...meta, z } : { ...meta, j: { html: s.html, css: omit ? null : s.css } }], at)
+    if (size <= MAX_SNAPSHOT) rec([0, z ? { ...meta, z } : { ...meta, j: { html: s.html, css: omit ? null : s.css } }], at)
+    else {
+      // too large for one chunk: the snapshot's metadata first (a buffer is trimmed from a snapshot on), then its parts
+      const id = ++splits
+      const n = Math.ceil(size / PART)
+      rec([0, { ...meta, zp: id, zn: n }], at)
+      for (let i = 0; i < n; i++) { flush(); rec([8, id, i, z!.slice(i * PART, (i + 1) * PART)], at) }
+      minGap = SPLIT_GAP
+      log('large page: snapshot sent in', n, 'parts', size)
+    }
+    // CSS counts as stored once the chunk that completes the snapshot is
     if (cur && !omit) cur.css = ch
     flush()
   }
@@ -215,7 +238,7 @@ export function start(h: ReplayHost): () => void {
 
   const schedule = (delay?: number) => {
     if (snapTimer !== undefined || mode === 'off') return
-    const d = delay ?? Math.max(300, lastSnap + gap - Date.now())
+    const d = Math.max(delay ?? Math.max(300, lastSnap + gap - Date.now()), lastSnap + minGap - Date.now())
     snapTimer = setTimeout(() => {
       snapTimer = undefined
       // a page that keeps changing on its own (tickers, animations) is snapshotted less and less often

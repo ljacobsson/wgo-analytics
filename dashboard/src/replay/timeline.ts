@@ -14,10 +14,18 @@ export interface SnapMeta {
   j?: Payload;
   /** the page was too large to record */
   big?: 1;
+  /** a snapshot too large for one chunk: its z comes in zn parts (records of kind 8), with this id on its page */
+  zp?: number;
+  zn?: number;
 }
 interface Payload { html: string; css: string[] | null }
 
-export interface Snap { at: number; page: string; meta: SnapMeta; payload?: Promise<Payload | null>; html?: Promise<string | null> }
+export interface Snap {
+  at: number; page: string; meta: SnapMeta;
+  /** the parts of a split snapshot's z, by index */
+  parts?: string[];
+  payload?: Promise<Payload | null>; html?: Promise<string | null>;
+}
 
 type P2 = [number, number, number];
 interface Track {
@@ -83,11 +91,23 @@ export function buildTimeline(chunks: RecordingChunk[]): Timeline {
   const snaps: Snap[] = [];
   const busy: number[] = [];
   const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+  /** parts of split snapshots, by page and id: they can come in any order */
+  const parts = new Map<string, string[]>();
+  const partsOf = (page: string, id: unknown) => {
+    const k = `${page}\u0000${String(id)}`;
+    let p = parts.get(k);
+    if (!p) parts.set(k, (p = []));
+    return p;
+  };
 
   for (const { at, page, r } of frames) {
-    const t = track(page);
     const kind = r[0];
     const a = r.slice(2);
+    if (kind === 8) {
+      if (Number.isInteger(a[1]) && typeof a[2] === 'string') partsOf(page, a[0])[a[1] as number] = a[2];
+      continue;
+    }
+    const t = track(page);
     if (kind === 6 && a[0] === 1) { t.hidden.push([at, 1]); continue; }
     if (!active.length || active[active.length - 1][1] !== page) active.push([at, page]);
     if (kind !== 6) busy.push(at);
@@ -96,6 +116,7 @@ export function buildTimeline(chunks: RecordingChunk[]): Timeline {
         const meta = a[0] as SnapMeta;
         if (!meta || typeof meta !== 'object') break;
         const s: Snap = { at, page, meta };
+        if (meta.zn) s.parts = partsOf(page, meta.zp);
         const prev = t.snaps[t.snaps.length - 1];
         if (meta.u && (!prev || prev.meta.u !== meta.u)) navs.push({ at, url: meta.u, page });
         t.snaps.push(s);
@@ -218,8 +239,14 @@ function payload(s: Snap): Promise<Payload | null> {
   s.payload ??= (async () => {
     if (s.meta.big) return null;
     if (s.meta.j) return s.meta.j;
-    if (!s.meta.z) return null;
-    try { return JSON.parse(await inflate(s.meta.z)) as Payload; } catch { return null; }
+    let z = s.meta.z;
+    if (!z && s.meta.zn && s.parts) {
+      // a part missing (dropped on the way): nothing to show
+      for (let i = 0; i < s.meta.zn; i++) if (typeof s.parts[i] !== 'string') return null;
+      z = s.parts.slice(0, s.meta.zn).join('');
+    }
+    if (!z) return null;
+    try { return JSON.parse(await inflate(z)) as Payload; } catch { return null; }
   })();
   return s.payload;
 }

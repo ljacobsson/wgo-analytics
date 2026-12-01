@@ -410,6 +410,37 @@ describe('recorder', () => {
     stop()
   }, 15_000)
 
+  it('sends a page too large for one chunk in parts, each in a chunk of its own', async () => {
+    // random text barely compresses: a few parts
+    document.body.innerHTML = `<p>${Array.from({ length: 40_000 }, () => Math.random().toString(36).slice(2)).join(' ')}</p><p>the end</p>`
+    const recs: unknown[][][] = []
+    mockFetch(async (url, init) => {
+      if (url.endsWith('/replay/start')) return { ok: true, status: 200, json: async () => ({ ok: true }) }
+      for (const e of (await bodyOf(init.body)).e) recs.push(e.d.r)
+      return { ok: true, status: 200 }
+    })
+    const stop = start(host())
+    await vi.advanceTimersByTimeAsync(MIN_SESSION_MS)
+    const meta = () => recs.flat().find((r) => r[0] === 0)?.[2] as { zp?: number; zn?: number; z?: string; big?: 1 } | undefined
+    const parts = () => recs.flat().filter((r) => r[0] === 8)
+    await vi.waitFor(async () => {
+      await vi.advanceTimersByTimeAsync(500)
+      expect(meta()?.zn).toBeGreaterThan(1)
+      expect(parts()).toHaveLength(meta()!.zn!)
+    }, { timeout: 4000, interval: 10 })
+    const m = meta()!
+    expect(m.big).toBeUndefined()
+    expect(m.z).toBeUndefined()
+    for (const chunk of recs) if (chunk.some((r) => r[0] === 0 || r[0] === 8)) expect(chunk).toHaveLength(1)
+    for (const p of parts()) {
+      expect(p[2]).toBe(m.zp)
+      expect(JSON.stringify([p]).length).toBeLessThan(160_000) // the backend's MAX_CHUNK_CHARS
+    }
+    const z = parts().sort((a, b) => (a[3] as number) - (b[3] as number)).map((p) => p[4]).join('')
+    expect((await payloadOf({ z })).html).toContain('<p>the end</p>')
+    stop()
+  }, 15_000)
+
   it('gives a snapshot a chunk of its own', async () => {
     const f = mockFetch((url) => (url.endsWith('/replay/start') ? { ok: true, status: 200, json: async () => ({ ok: true }) } : { ok: true, status: 200 }))
     const stop = start(host())
