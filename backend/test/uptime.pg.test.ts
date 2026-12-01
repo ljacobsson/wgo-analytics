@@ -130,19 +130,26 @@ d('uptime checks and costs (PostgreSQL)', async () => {
       // last month's last hour: counted on its UTC day in the daily series, not in this month's events
       await query('INSERT INTO rollups (project_id, dim, hour, key, events, sessions) VALUES ($1, $2, $3, $4, $5, $6)', [pid, 'type', new Date('2026-10-31T23:00:00Z'), 'pageview', 300, 0]);
       // spans, logs and metric points (rollups.ts runSignalCounts), summed per UTC day next to events
-      for (const [hour, key, n] of [['2026-10-31T22:00:00Z', 'spans', 40], ['2026-11-01T00:00:00Z', 'spans', 7], ['2026-11-01T05:00:00Z', 'logs', 5], ['2026-11-01T05:00:00Z', 'metric_points', 9]] as const) {
+      // events counted from every stored row replace the 'type' rollups (humans only) for their hour; recordings too
+      for (const [hour, key, n] of [
+        ['2026-10-31T22:00:00Z', 'spans', 40], ['2026-11-01T00:00:00Z', 'spans', 7], ['2026-11-01T05:00:00Z', 'logs', 5], ['2026-11-01T05:00:00Z', 'metric_points', 9],
+        [new Date(now - 3600e3).toISOString(), 'events', 1500], ['2026-11-01T05:00:00Z', 'recordings', 4],
+      ] as const) {
         await query('INSERT INTO rollups (project_id, dim, hour, key, events, sessions) VALUES ($1, $2, $3, $4, $5, 0)', [pid, 'signal', new Date(hour), key, n]);
       }
       const a = await C.getCosts(pid, now, { ce: ce(false), usage, shares });
-      expect(a).toMatchObject({ setup: false, monthToDate: 0.8, lastMonth: 1.5, usage: { eventsThisMonth: 1200, projectEventsThisMonth: 1200, dataBucketBytes: 123, dsqlStorageBytes: 456 } });
+      expect(a).toMatchObject({ setup: false, monthToDate: 0.8, lastMonth: 1.5, usage: { eventsThisMonth: 1500, projectEventsThisMonth: 1500, dataBucketBytes: 123, dsqlStorageBytes: 456 } });
       expect(a.categories.map((c) => [c.category, c.amount])).toEqual([['storage', 0], ['ingestion', 0.6], ['querying', 0.2], ['other', 0]]);
       expect(a.daily.map((x) => [x.day, x.signals])).toEqual([
-        ['2026-10-31', { events: 300, spans: 40, logs: 0, metricPoints: 0 }],
-        ['2026-11-01', { events: 0, spans: 7, logs: 5, metricPoints: 9 }],
+        ['2026-10-31', { events: 300, recordings: 0, spans: 40, logs: 0, metricPoints: 0 }],
+        ['2026-11-01', { events: 0, recordings: 4, spans: 7, logs: 5, metricPoints: 9 }],
       ]);
-      expect(a.usage.signalsThisMonth).toEqual({ events: 1200, spans: 7, logs: 5, metricPoints: 9 });
-      expect(a.usage.projectSignalsThisMonth).toEqual({ events: 1200, spans: 7, logs: 5, metricPoints: 9 });
+      expect(a.usage.signalsThisMonth).toEqual({ events: 1500, recordings: 4, spans: 7, logs: 5, metricPoints: 9 });
+      expect(a.usage.projectSignalsThisMonth).toEqual({ events: 1500, recordings: 4, spans: 7, logs: 5, metricPoints: 9 });
       expect(a.usage.projectShare).toBe(1);
+      // last month: October's 300 events and 40 spans, from the same rollups
+      expect(a.previousMonth).toMatchObject({ month: '2026-10', total: 1.5, signals: { events: 300, recordings: 0, spans: 40, logs: 0, metricPoints: 0 } });
+      expect(a.previousMonth?.projectSignals).toEqual({ events: 300, recordings: 0, spans: 40, logs: 0, metricPoints: 0 });
       expect(calls).toBe(1);
       const [{ n }] = await query<{ n: string }>('SELECT count(*) AS n FROM cost_cache');
       expect(Number(n)).toBe(1);
@@ -176,6 +183,22 @@ d('uptime checks and costs (PostgreSQL)', async () => {
       const b = await C.getCosts(undefined, now + 60e3, { ce: ce(false), usage, shares });
       expect(calls).toBe(2);
       expect(b.categories).toHaveLength(4);
+      // and when its ingestion split has no recordings yet
+      const noRecordings = { ...b, ingestionPaths: { events: 0, otel: 0 } };
+      await query('UPDATE cost_cache SET data = $1::jsonb', [JSON.stringify(noRecordings)]);
+      const c = await C.getCosts(undefined, now + 2 * 60e3, { ce: ce(false), usage, shares });
+      expect(calls).toBe(3);
+      expect(c.ingestionPaths).toEqual({ events: 0, recordings: 0, otel: 0 });
+    });
+
+    it('asks again when the cached report is from an earlier month', async () => {
+      await query('DELETE FROM cost_cache');
+      calls = 0;
+      const lastDay = Date.UTC(2026, 9, 31, 22); // cached late on 31 October
+      await C.getCosts(undefined, lastDay, { ce: ce(false), usage, shares });
+      expect(calls).toBe(1);
+      await C.getCosts(undefined, lastDay + 3 * 3600e3, { ce: ce(false), usage, shares }); // 1 November, within 12 hours
+      expect(calls).toBe(2);
     });
   });
 });

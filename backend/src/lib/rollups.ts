@@ -181,18 +181,26 @@ export async function runRollups(deadline: number, now = Date.now()): Promise<{ 
   return { until: wm, caughtUp: wm >= target, hours };
 }
 
-// ---------------------------------------------------------------- OpenTelemetry counts
+// ---------------------------------------------------------------- what was stored, for the Costs page
 
-/** Raw tables counted per hour as dim 'signal' rows, with the column that places a row in time. */
-export const SIGNAL_TABLES = { spans: 'start_time', logs: 'ts', metric_points: 'ts' } as const;
+/**
+ * Raw tables counted per hour as dim 'signal' rows, with the column that places a row in time. events: every stored
+ * row, bots and development traffic included (the 'type' rollups count humans only); replays: recorded sessions,
+ * by their first chunk (key 'recordings').
+ */
+export const SIGNAL_TABLES = { spans: 'start_time', logs: 'ts', metric_points: 'ts', events: 'ts', replays: 'ts' } as const;
 export type SignalTable = keyof typeof SIGNAL_TABLES;
-const SIGNAL_STATE = 'rollup:signals';
+const signalKey = (table: SignalTable) => (table === 'replays' ? 'recordings' : table);
+// '2': events and replays were added, so every stored hour is counted again
+const SIGNAL_STATE = 'rollup:signals:2';
+/** How far before an hour a recording's earlier chunks are looked for (a session that started before isn't new). */
+const RECORDING_LOOKBACK_MS = 6 * HOUR;
 /** Hours counted per query (one project and table): a first run backfills a day at a time. */
 const SIGNAL_STEP = 24 * HOUR;
 
 /**
- * Counts the spans, log records and metric points each project stored per hour, for the Costs page: rollup rows
- * with dim 'signal'. Their own watermark (`job_state` 'rollup:signals'), so a first run backfills what raw data is
+ * Counts the events, recordings, spans, log records and metric points each project stored per hour, for the Costs
+ * page: rollup rows with dim 'signal'. Their own watermark (`job_state` SIGNAL_STATE), so a first run backfills what raw data is
  * still stored (up to 92 days) without touching the event rollups. Each pass counts the hour before the watermark
  * again, for late batches. Returns the new watermark and whether it reached the latest complete hour.
  */
@@ -212,14 +220,22 @@ export async function runSignalCounts(deadline: number, now = Date.now()): Promi
     const w = { from: new Date(wm - HOUR), to: new Date(Math.min(target, wm + SIGNAL_STEP)) };
     await pool(stored.filter((x) => x.first < w.to.getTime()), 4, async ({ pid, table }) => {
       const col = SIGNAL_TABLES[table];
-      const counts = await rawQuery<{ h: number; n: string }>(pid, w,
-        `SELECT (floor(extract(epoch from ${col}) / 3600) * 3600000)::BIGINT AS h, count(*) AS n FROM ${table}
-          WHERE project_id = $1 AND ${col} >= $2 AND ${col} < $3 GROUP BY 1`,
-        [pid, w.from, w.to],
-      );
+      const hourOf = (c: string) => `(floor(extract(epoch from ${c}) / 3600) * 3600000)::BIGINT`;
+      const counts = table === 'replays'
+        ? await rawQuery<{ h: number; n: string }>(pid, { from: new Date(w.from.getTime() - RECORDING_LOOKBACK_MS), to: w.to },
+          `SELECT ${hourOf('first')} AS h, count(*) AS n FROM (
+             SELECT session_id, min(ts) AS first FROM replays WHERE project_id = $1 AND ts >= $4 AND ts < $3 GROUP BY 1
+           ) s WHERE first >= $2 GROUP BY 1`,
+          [pid, w.from, w.to, new Date(w.from.getTime() - RECORDING_LOOKBACK_MS)],
+        )
+        : await rawQuery<{ h: number; n: string }>(pid, w,
+          `SELECT ${hourOf(col)} AS h, count(*) AS n FROM ${table}
+            WHERE project_id = $1 AND ${col} >= $2 AND ${col} < $3 GROUP BY 1`,
+          [pid, w.from, w.to],
+        );
       if (!counts.length) return;
       const { sql, params } = buildInsert('rollups', ['project_id', 'dim', 'hour', 'key', 'events', 'sessions'],
-        counts.map((c) => [pid, 'signal', new Date(Number(c.h)), table, Number(c.n), 0]), {},
+        counts.map((c) => [pid, 'signal', new Date(Number(c.h)), signalKey(table), Number(c.n), 0]), {},
         'ON CONFLICT (project_id, dim, hour, key) DO UPDATE SET events = EXCLUDED.events');
       await query(sql, params);
     });

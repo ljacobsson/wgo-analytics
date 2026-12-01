@@ -1372,10 +1372,23 @@ export type CostCategory = 'storage' | 'ingestion' | 'querying' | 'other';
 // What came in, counted from the hourly rollups (complete hours only): browser events (bots and suppressed errors not
 // counted) and OpenTelemetry spans, log records and metric points. Signals sent before they were counted (or older
 // than raw retention when counting started) are 0.
-export interface SignalCounts { events: number; spans: number; logs: number; metricPoints: number }
-// The ingestion cost by what was taken in (backend lib/costSplit.ts): browser events, and OpenTelemetry spans, logs and
-// metric points together. Recordings and source maps are in neither. Estimates; 0 while CloudWatch has no numbers.
-export interface IngestionPaths { events: number; otel: number }
+// events: every stored event row (bots and development traffic included); recordings: recorded sessions
+export interface SignalCounts { events: number; recordings: number; spans: number; logs: number; metricPoints: number }
+// The ingestion cost by what was taken in (backend lib/costSplit.ts): browser events, session recordings, and
+// OpenTelemetry spans, logs and metric points together. Surveys and source maps are in none. Estimates; 0 while
+// CloudWatch has no numbers (recordings: also before the events writer reported its bytes).
+export interface IngestionPaths { events: number; recordings: number; otel: number }
+// One whole UTC month (last month on the Costs page): its cost, split as this month's is, and what came in.
+export interface MonthCosts {
+  month: string; // YYYY-MM
+  total: number;
+  services: Array<{ service: string; amount: number }>; // largest first
+  categories: Array<{ category: CostCategory; amount: number; services: Array<{ service: string; amount: number }> }>;
+  ingestionPaths: IngestionPaths;
+  signals: SignalCounts; // whole install
+  projectSignals?: SignalCounts; // with `pid`
+  projectShare?: number; // with `pid`, as usage.projectShare
+}
 export interface CostsResponse {
   setup: boolean;
   reason?: string; // set with `setup`: why there are no numbers
@@ -1383,19 +1396,21 @@ export interface CostsResponse {
   monthToDate: number;
   lastMonth: number;
   forecast?: number; // month-to-date projected linearly to the end of the month
-  // last 30 days; `signals`: what the whole install took in that UTC day (absent only with `setup`)
+  // from the 1st of last month or 30 days back, whichever is earlier; `signals`: what the whole install took in that
+  // UTC day (absent only with `setup`)
   daily: Array<{ day: string; amount: number; byCategory: Record<CostCategory, number>; ingestion?: IngestionPaths; signals?: SignalCounts }>;
   services: Array<{ service: string; amount: number }>; // month to date, largest first
   // month to date, in the order storage, ingestion, querying, other; each with its services, largest first
   categories: Array<{ category: CostCategory; amount: number; services: Array<{ service: string; amount: number }> }>;
   ingestionPaths?: IngestionPaths; // month to date (absent with `setup`)
+  previousMonth?: MonthCosts; // last month (absent with `setup`)
   usage: {
     eventsThisMonth: number; // = signalsThisMonth.events
     projectEventsThisMonth?: number; // with `pid`
     signalsThisMonth?: SignalCounts; // whole install (absent only with `setup`)
     projectSignalsThisMonth?: SignalCounts; // with `pid`
-    // with `pid`: the project's estimated share of the cost (0-1): its share of the events and of the OpenTelemetry
-    // items, weighted by what taking each in cost (without that split: its share of everything that came in)
+    // with `pid`: the project's estimated share of the cost (0-1): its share of the events, the recordings and the
+    // OpenTelemetry items, weighted by what taking each in cost (without that split: its share of everything that came in)
     projectShare?: number;
     dataBucketBytes: number | null;
     dsqlStorageBytes: number | null;

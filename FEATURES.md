@@ -139,7 +139,7 @@ outdated content, calls to action nobody scrolls to, missing alt text, slow page
 WGO runs in your AWS account, so the bill is yours, and so is the view of it.
 
 - 💰 The Costs page shows what the install costs this month, per day and per AWS service, and about how much that
-  is per million events. Only admins see it.
+  is per million events, per thousand session recordings and per million OpenTelemetry items. Only admins see it.
 - 🧮 Budgets set a monthly limit for the whole install or one project. They alert as spend passes the percentages you
   choose, or when the month's forecast passes the limit, in Slack or by webhook.
 - ✋ A budget can also stop collecting data when it's reached, until the month ends or you raise the limit.

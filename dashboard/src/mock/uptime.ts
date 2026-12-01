@@ -90,8 +90,11 @@ export function mockCosts(pid: string, now: number, setup: boolean): CostsRespon
   const d = new Date(now);
   const dom = d.getUTCDate();
   const r3 = (n: number) => Math.round(n * 1000) / 1000;
-  const daily = Array.from({ length: 30 }, (_, i) => {
-    const t = now - (29 - i) * 86400e3;
+  // as the backend: from the 1st of last month or 30 days back, whichever is earlier
+  const first = Math.min(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - 1, 1), now - 29 * 86400e3);
+  const n = Math.floor((now - first) / 86400e3) + 1;
+  const daily = Array.from({ length: n }, (_, i) => {
+    const t = now - (n - 1 - i) * 86400e3;
     const k = Math.floor(t / 86400e3);
     // storage grows slowly, ingestion follows traffic (lower on weekends), querying comes in bursts
     const storage = 0.018 + i * 0.0003;
@@ -103,44 +106,59 @@ export function mockCosts(pid: string, now: number, setup: boolean): CostsRespon
     const weekday = [0, 6].includes(new Date(t).getUTCDay()) ? 0.6 : 1;
     const signals = {
       events: Math.round((38_000 + rnd(7, k) * 12_000) * weekday),
+      recordings: Math.round((70 + rnd(29, k) * 30) * weekday),
       spans: Math.round(95_000 + rnd(19, k) * 30_000), logs: Math.round(22_000 + rnd(23, k) * 9_000), metricPoints: 64_800,
     };
-    // about 45% of ingestion takes in browser events, 40% OpenTelemetry, the rest recordings and source maps
-    const split = { events: r3(ingestion * 0.45), otel: r3(ingestion * 0.4) };
+    // about 20% of ingestion takes in browser events, 30% recordings, 40% OpenTelemetry, the rest surveys and source maps
+    const split = { events: r3(ingestion * 0.2), recordings: r3(ingestion * 0.3), otel: r3(ingestion * 0.4) };
     return { day: new Date(t).toISOString().slice(0, 10), amount: r3(storage + ingestion + querying + other), byCategory, ingestion: split, signals };
   });
-  const monthPrefix = new Date(now).toISOString().slice(0, 7);
-  const month = daily.filter((x) => x.day.startsWith(monthPrefix));
-  const monthToDate = Math.round(month.reduce((a, b) => a + b.amount, 0) * 100) / 100;
   const r2 = (n: number) => Math.round(n * 100) / 100;
-  const total = (c: CostCategory) => month.reduce((a, b) => a + b.byCategory[c], 0);
   const split: Record<CostCategory, Array<[string, number]>> = {
     storage: [['Amazon Simple Storage Service', 0.62], ['Amazon Aurora DSQL', 0.31], ['AmazonCloudWatch', 0.07]],
     ingestion: [['AWS Lambda', 0.34], ['Amazon CloudFront', 0.26], ['Amazon API Gateway', 0.17], ['Amazon Aurora DSQL', 0.13], ['Amazon Simple Queue Service', 0.1]],
     querying: [['Amazon Aurora DSQL', 0.46], ['AWS Lambda', 0.38], ['Amazon API Gateway', 0.1], ['Amazon Simple Storage Service', 0.06]],
     other: [['AWS Lambda', 0.7], ['AmazonCloudWatch', 0.3]],
   };
-  const categories = (['storage', 'ingestion', 'querying', 'other'] as CostCategory[]).map((category) => ({
-    category, amount: r2(total(category)), services: split[category].map(([service, share]) => ({ service, amount: r2(total(category) * share) })),
-  }));
-  const services = new Map<string, number>();
-  for (const c of categories) for (const s of c.services) services.set(s.service, (services.get(s.service) ?? 0) + s.amount);
-  const signalsThisMonth = month.reduce((a, b) => ({ events: a.events + b.signals.events, spans: a.spans + b.signals.spans, logs: a.logs + b.signals.logs, metricPoints: a.metricPoints + b.signals.metricPoints }), { events: 0, spans: 0, logs: 0, metricPoints: 0 });
-  const eventsThisMonth = signalsThisMonth.events;
   // the demo project sends the backend telemetry too
   const part = pid === 'prj_demo' ? 0.38 : 0.12;
-  const projectSignals = { events: Math.round(eventsThisMonth * part), spans: pid === 'prj_demo' ? signalsThisMonth.spans : 0, logs: pid === 'prj_demo' ? signalsThisMonth.logs : 0, metricPoints: pid === 'prj_demo' ? signalsThisMonth.metricPoints : 0 };
+  /** One month's figures from its days, as the backend shapes them. */
+  const monthOf = (prefix: string) => {
+    const month = daily.filter((x) => x.day.startsWith(prefix));
+    const total = (c: CostCategory) => month.reduce((a, b) => a + b.byCategory[c], 0);
+    const categories = (['storage', 'ingestion', 'querying', 'other'] as CostCategory[]).map((category) => ({
+      category, amount: r2(total(category)), services: split[category].map(([service, share]) => ({ service, amount: r2(total(category) * share) })),
+    }));
+    const services = new Map<string, number>();
+    for (const c of categories) for (const s of c.services) services.set(s.service, (services.get(s.service) ?? 0) + s.amount);
+    const signals = month.reduce((a, b) => ({ events: a.events + b.signals.events, recordings: a.recordings + b.signals.recordings, spans: a.spans + b.signals.spans, logs: a.logs + b.signals.logs, metricPoints: a.metricPoints + b.signals.metricPoints }), { events: 0, recordings: 0, spans: 0, logs: 0, metricPoints: 0 });
+    const projectSignals = { events: Math.round(signals.events * part), recordings: Math.round(signals.recordings * part), spans: pid === 'prj_demo' ? signals.spans : 0, logs: pid === 'prj_demo' ? signals.logs : 0, metricPoints: pid === 'prj_demo' ? signals.metricPoints : 0 };
+    const sumPath = (k: 'events' | 'recordings' | 'otel') => r2(month.reduce((a, b) => a + b.ingestion[k], 0));
+    const ingestionPaths = { events: sumPath('events'), recordings: sumPath('recordings'), otel: sumPath('otel') };
+    const otelOf = (c: typeof signals) => c.spans + c.logs + c.metricPoints;
+    // as the backend: the shares of events, recordings and OpenTelemetry items, weighted by what taking each in cost
+    const projectShare = (ingestionPaths.events * (projectSignals.events / signals.events)
+      + ingestionPaths.recordings * (projectSignals.recordings / signals.recordings)
+      + ingestionPaths.otel * (otelOf(projectSignals) / otelOf(signals)))
+      / (ingestionPaths.events + ingestionPaths.recordings + ingestionPaths.otel);
+    return {
+      month: prefix, total: Math.round(month.reduce((a, b) => a + b.amount, 0) * 100) / 100,
+      services: [...services].sort((a, b) => b[1] - a[1]).map(([service, amount]) => ({ service, amount: r2(amount) })),
+      categories, ingestionPaths, signals, projectSignals, projectShare: Math.round(projectShare * 10_000) / 10_000,
+    };
+  };
+  const cur = monthOf(new Date(now).toISOString().slice(0, 7));
+  const previousMonth = monthOf(new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() - 1, 1)).toISOString().slice(0, 7));
+  const monthToDate = cur.total;
+  const signalsThisMonth = cur.signals;
+  const eventsThisMonth = signalsThisMonth.events;
+  const projectSignals = cur.projectSignals;
   const projectEvents = projectSignals.events;
-  const ingestionPaths = { events: r2(month.reduce((a, b) => a + b.ingestion.events, 0)), otel: r2(month.reduce((a, b) => a + b.ingestion.otel, 0)) };
-  const otelOf = (c: typeof signalsThisMonth) => c.spans + c.logs + c.metricPoints;
-  // as the backend: the shares of events and OpenTelemetry items, weighted by what taking each in cost
-  const projectShare = (ingestionPaths.events * (projectSignals.events / signalsThisMonth.events) + ingestionPaths.otel * (otelOf(projectSignals) / otelOf(signalsThisMonth)))
-    / (ingestionPaths.events + ingestionPaths.otel);
+  const { categories, ingestionPaths, projectShare, services } = cur;
   return {
-    setup: false, currency: 'USD', monthToDate, lastMonth: 3.12,
+    setup: false, currency: 'USD', monthToDate,
     forecast: Math.round((monthToDate / Math.max(1, dom)) * new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate() * 100) / 100,
-    daily, categories, ingestionPaths,
-    services: [...services].sort((a, b) => b[1] - a[1]).map(([service, amount]) => ({ service, amount: r2(amount) })),
-    usage: { eventsThisMonth, projectEventsThisMonth: projectEvents, signalsThisMonth, projectSignalsThisMonth: projectSignals, projectShare: Math.round(projectShare * 10_000) / 10_000, dataBucketBytes: 3.4e9, dsqlStorageBytes: 0.21e9 }, fetchedAt,
+    daily, categories, ingestionPaths, services, previousMonth, lastMonth: previousMonth.total,
+    usage: { eventsThisMonth, projectEventsThisMonth: projectEvents, signalsThisMonth, projectSignalsThisMonth: projectSignals, projectShare, dataBucketBytes: 3.4e9, dsqlStorageBytes: 0.21e9 }, fetchedAt,
   };
 }

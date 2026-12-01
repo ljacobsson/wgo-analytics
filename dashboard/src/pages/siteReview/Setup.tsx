@@ -38,11 +38,11 @@ function groupPages(pages: SiteCrawlPage[]): Group[] {
 /** Behind a sign-in: it redirected the (signed-out) crawler, or showed a sign-in form. Reviews skip it. */
 const walled = (p: SiteCrawlPage) => !!p.redirect || p.signIn;
 
-function PageRow({ p, off, indent }: { p: SiteCrawlPage; off: boolean; indent?: boolean }) {
+function PageRow({ p, off, indent, onExclude }: { p: SiteCrawlPage; off: boolean; indent?: boolean; onExclude?: () => void }) {
   const wall = walled(p);
   return (
-    <li className={`flex items-center gap-3 px-4 py-1.5 text-[12.5px] ${indent ? 'pl-11' : ''} ${off ? 'text-faint line-through opacity-60' : wall ? 'text-faint' : ''}`}>
-      <span className="min-w-0 flex-1 truncate">
+    <li className={`group/row flex items-center gap-3 px-4 py-1.5 text-[12.5px] ${indent ? 'pl-11' : ''} ${off ? 'text-faint' : wall ? 'text-faint' : ''}`}>
+      <span className={`min-w-0 flex-1 truncate ${off ? 'line-through opacity-60' : ''}`}>
         <span className="font-mono text-[11.5px]">{p.path}</span>
         {wall
           ? <span className="ml-2 text-faint" title="WGO crawls as a signed-out visitor, so reviews skip this page">{p.redirect ? <>redirects to <span className="font-mono text-[11.5px]">{p.redirect}</span></> : 'shows a sign-in form'}, skipped</span>
@@ -50,6 +50,9 @@ function PageRow({ p, off, indent }: { p: SiteCrawlPage; off: boolean; indent?: 
       </span>
       <span className="w-20 shrink-0 text-right text-muted tnum">{fmtNum(p.views)} views</span>
       <span className={`w-9 shrink-0 text-right tnum ${p.status === 200 ? 'text-faint' : 'text-bad'}`} title={p.status === 0 ? 'The page did not load' : `HTTP ${p.status}`}>{p.status === 0 ? 'none' : p.status}</span>
+      <span className="w-28 shrink-0 text-right">
+        {onExclude && !off && <button className="cursor-pointer text-[12px] text-accent opacity-0 hover:underline focus-visible:opacity-100 group-hover/row:opacity-100" onClick={onExclude} title={`Add ${p.path} to the exclude patterns`}>Exclude</button>}
+      </span>
     </li>
   );
 }
@@ -57,11 +60,12 @@ function PageRow({ p, off, indent }: { p: SiteCrawlPage; off: boolean; indent?: 
 function PageTree({ pages, globs, patterns, canEdit, addPattern }: { pages: SiteCrawlPage[]; globs: RegExp[]; patterns: string[]; canEdit: boolean; addPattern: (p: string) => void }) {
   const groups = useMemo(() => groupPages(pages), [pages]);
   const [open, setOpen] = useState<Set<string>>(new Set());
+  const exclude = (path: string) => (canEdit && !patterns.includes(path) ? () => addPattern(path) : undefined);
   const flip = (k: string) => setOpen((s) => { const n = new Set(s); if (n.has(k)) n.delete(k); else n.add(k); return n; });
   return (
     <ul className="divide-y divide-line/60 border-t border-line/60">
       {groups.map((g) => {
-        if (!g.group) return <PageRow key={g.key} p={g.pages[0]} off={excluded(g.pages[0].path, globs)} />;
+        if (!g.group) return <PageRow key={g.key} p={g.pages[0]} off={excluded(g.pages[0].path, globs)} onExclude={exclude(g.pages[0].path)} />;
         const off = g.pages.filter((p) => excluded(p.path, globs)).length;
         const pattern = `/${g.seg}/**`;
         const all = off === g.pages.length;
@@ -75,11 +79,12 @@ function PageTree({ pages, globs, patterns, canEdit, addPattern }: { pages: Site
                 <span className="text-faint tnum">{g.pages.length} page{g.pages.length === 1 ? '' : 's'}{off > 0 && !all ? `, ${off} excluded` : all ? ', all excluded' : ''}{!all && g.pages.every(walled) ? ', all behind a sign-in' : ''}</span>
               </button>
               <span className="w-20 shrink-0 text-right text-muted tnum">{fmtNum(g.views)} views</span>
+              <span className="w-9 shrink-0" />
               <span className="w-28 shrink-0 text-right">
                 {canEdit && !all && !patterns.includes(pattern) && <button className="cursor-pointer text-[12px] text-accent hover:underline" onClick={() => addPattern(pattern)}>Exclude {pattern}</button>}
               </span>
             </div>
-            {on && <ul className="pb-1">{g.pages.map((p) => <PageRow key={p.path} p={p} off={excluded(p.path, globs)} indent />)}</ul>}
+            {on && <ul className="pb-1">{g.pages.map((p) => <PageRow key={p.path} p={p} off={excluded(p.path, globs)} indent onExclude={exclude(p.path)} />)}</ul>}
           </li>
         );
       })}

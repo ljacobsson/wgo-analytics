@@ -111,7 +111,7 @@ d('maintenance (PostgreSQL)', async () => {
     expect(again.hours).toBe(0);
   });
 
-  it('counts spans, logs and metric points per hour, backfilling what is stored', async () => {
+  it('counts events, recordings, spans, logs and metric points per hour, backfilling what is stored', async () => {
     const at = (t: number) => new Date(t);
     const span = (t: number) => ({ project_id: pid, start_time: at(t), end_time: at(t + 50), span_id: randomUUID(), trace_id: randomUUID(), name: 'GET /', service: 'api' });
     const log = (t: number) => ({ project_id: pid, ts: at(t), id: randomUUID(), body: 'hello', service: 'api' });
@@ -127,12 +127,19 @@ d('maintenance (PostgreSQL)', async () => {
     await writeRows('spans', [...spans, span(now)]); // the current hour isn't complete: not counted yet
     await writeRows('logs', logs);
     await writeRows('metric_points', points);
+    // recordings: a session is counted in the hour of its first chunk, however many hours its chunks span
+    const chunk = (session: string, t: number) => ({ project_id: pid, ts: at(t), id: randomUUID(), session_id: session, anon_id: null, page_id: 'p', seq: 0, dur: 1000, url: null, data: '[]' });
+    await writeRows('replays', [chunk('rec-a', thisHour - 5 * HOUR), chunk('rec-a', thisHour - 4 * HOUR + 60_000), chunk('rec-a', thisHour - 3 * HOUR), chunk('rec-b', thisHour - 2 * HOUR)]);
     const counts = async () => Object.fromEntries((await query<{ key: string; n: number }>(
       `SELECT key, sum(events)::int AS n FROM rollups WHERE project_id = $1 AND dim = 'signal' GROUP BY key`, [pid])).map((r) => [r.key, r.n]));
 
     const res = await R.runSignalCounts(Date.now() + 60_000, now);
     expect(res).toEqual({ until: R.floorHour(now - 5 * 60_000), caughtUp: true });
-    expect(await counts()).toEqual({ spans: spans.length, logs: logs.length, metric_points: 3 });
+    // events: every stored row before the watermark, bots and development traffic included
+    const [{ stored }] = await rawQuery<{ stored: number }>(pid, { from: new Date(0), to: new Date(res.until) },
+      'SELECT count(*)::INTEGER AS stored FROM events WHERE project_id = $1 AND ts < $2', [pid, new Date(res.until)]);
+    expect(stored).toBeGreaterThan(0);
+    expect(await counts()).toEqual({ events: stored, recordings: 2, spans: spans.length, logs: logs.length, metric_points: 3 });
     const [{ h }] = await query<{ h: Date }>(`SELECT min(hour) AS h FROM rollups WHERE project_id = $1 AND dim = 'signal' AND key = 'logs'`, [pid]);
     expect(h.getTime()).toBe(thisHour - 72 * HOUR);
 

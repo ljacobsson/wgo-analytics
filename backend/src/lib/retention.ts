@@ -54,10 +54,11 @@ export async function runRetention(deadline: number, rolledUntil: number, now = 
   const days = new Map(projects.map((p) => [p.id, effectiveRetention(p.retention_days)]));
   const raw = await deleteExpired(projects.map((p) => p.id), (pid, table) => {
     const cutoff = now - days.get(pid)! * DAY;
-    if (table === 'replays') return Math.max(cutoff, now - RECORDING_RETENTION_DAYS * DAY);
+    // events and recordings also wait until they are counted for the Costs page (rollups.ts runSignalCounts)
+    if (table === 'replays') return Math.min(Math.max(cutoff, now - RECORDING_RETENTION_DAYS * DAY), signalsUntil);
     // visitor_days (lib/visitors.ts) outlive raw events, like rollups; events wait until their day became visitor_days
     if (table === 'visitor_days') return now - ROLLUP_RETENTION_DAYS * DAY;
-    if (table === 'events') return Math.min(cutoff, rolledUntil, visitorsUntil);
+    if (table === 'events') return Math.min(cutoff, rolledUntil, visitorsUntil, signalsUntil);
     // spans, logs and metric points wait until they are counted (rollups.ts runSignalCounts)
     return table in SIGNAL_TABLES ? Math.min(cutoff, signalsUntil) : cutoff;
   }, deadline);

@@ -1,6 +1,7 @@
 import type { SQSEvent } from 'aws-lambda';
 import { recordIdentities } from '../lib/identities';
 import { rowsFromMessages } from '../lib/store/queue';
+import { logStoredBytes } from '../lib/storedBytes';
 import { writeRows } from '../lib/store/write';
 
 /**
@@ -13,8 +14,10 @@ import { writeRows } from '../lib/store/write';
  * missed pair is recorded with the user's next event (they keep carrying the user id).
  */
 export async function eventsHandler(event: SQSEvent): Promise<{ written: number }> {
-  const { events, replays } = rowsFromMessages(event.Records.map((r) => r.body));
+  const bodies = event.Records.map((r) => r.body);
+  const { events, replays } = rowsFromMessages(bodies);
   await Promise.all([writeRows('events', events), writeRows('replays', replays)]);
+  logStoredBytes(bodies);
   try {
     await recordIdentities(events);
   } catch (err) {
@@ -22,3 +25,4 @@ export async function eventsHandler(event: SQSEvent): Promise<{ written: number 
   }
   return { written: events.length + replays.length };
 }
+

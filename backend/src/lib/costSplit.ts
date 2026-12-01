@@ -1,5 +1,6 @@
 import { CloudWatchClient, GetMetricDataCommand, ListMetricsCommand, type MetricDataQuery } from '@aws-sdk/client-cloudwatch';
 import type { CostCategory } from '../contract';
+import { BYTES_METRICS, BYTES_NAMESPACE } from './storedBytes';
 
 /**
  * Splits the install's cost into storage, ingestion, querying and other. Cost Explorer only knows services and
@@ -13,21 +14,26 @@ import type { CostCategory } from '../contract';
  * - DSQL compute is split by its own CloudWatch metrics: WriteDPU is ingestion, ReadDPU and ComputeDPU querying.
  * Anything without a split (no metrics yet) goes to other.
  *
- * Ingestion is split once more, by what was taken in (ingestPaths): browser events or OpenTelemetry.
- * - Lambda: by each ingestion function's GB-seconds. IngestFunction and EventsWriterFunction take in events,
- *   OtlpFunction OpenTelemetry; IntakeFunction serves both, so its share is divided like the front door below.
- * - SQS: by messages sent to each queue (IngestQueue and EventsQueue: events; OtlpQueue: OpenTelemetry).
+ * Ingestion is split once more, by what was taken in (ingestPaths): browser events, session recordings or
+ * OpenTelemetry.
+ * - Lambda: by each ingestion function's GB-seconds. IngestFunction and EventsWriterFunction take in what the
+ *   browser SDK sends, OtlpFunction OpenTelemetry, ReplayFunction hands out recording slots; IntakeFunction serves
+ *   both, so its share is divided like the front door below.
+ * - SQS: by messages sent to each queue (IngestQueue and EventsQueue: browser; OtlpQueue: OpenTelemetry).
  * - The rest (CloudFront, the intake API, S3 writes, DSQL writes) is the front door: divided by requests, which
  *   are the messages sent to IngestQueue and OtlpQueue (the intake writes one per request).
- * Recordings, surveys and source maps (ReplayFunction, SurveyFunction, SourcemapFunction) are in neither.
+ * The browser SDK sends events and recording chunks in the same batches, through the same queues and functions, so
+ * the browser part is divided once more by the bytes the events writer stored of each (its EventBytes and
+ * RecordingBytes metrics, lib/storedBytes.ts). Recording chunks are far bigger than events, so most of it is theirs.
+ * Surveys and source maps (SurveyFunction, SourcemapFunction) are in none of them.
  */
 
 export const CATEGORIES: CostCategory[] = ['storage', 'ingestion', 'querying', 'other'];
 export type Split = Partial<Record<CostCategory, number>>;
 /** Per day (YYYY-MM-DD) and for the whole window ('all'): how a shared service's cost divides, as weights. */
 export type Shares = Map<string, Split>;
-/** What the ingestion cost was for: browser events, OpenTelemetry (spans, logs, metric points) or something else. */
-export type IngestPath = 'events' | 'otel' | 'other';
+/** What the ingestion cost was for: browser events, session recordings, OpenTelemetry (spans, logs, metric points) or something else. */
+export type IngestPath = 'events' | 'recordings' | 'otel' | 'other';
 export type PathSplit = Partial<Record<IngestPath, number>>;
 /** What an ingestion function or queue serves; 'both': events and OpenTelemetry (the intake). */
 type Feeds = IngestPath | 'both';
@@ -35,6 +41,7 @@ export interface PathShares {
   lambda: Map<string, Partial<Record<Feeds, number>>>; // GB-seconds of the ingestion functions
   queues: Map<string, PathSplit>; // messages sent per queue
   requests: Map<string, PathSplit>; // requests through the intake: messages sent to IngestQueue and OtlpQueue
+  browser?: Map<string, PathSplit>; // bytes the events writer stored: events and recordings
 }
 export interface SplitShares { lambda: Shares; dsql: Shares; paths?: PathShares }
 
@@ -47,7 +54,7 @@ export const FUNCTIONS: Record<string, { category: CostCategory; memoryMb: numbe
   IntakeFunction: { category: 'ingestion', memoryMb: 256, feeds: 'both' },
   OtlpFunction: { category: 'ingestion', memoryMb: 1024, feeds: 'otel' },
   EventsWriterFunction: { category: 'ingestion', memoryMb: 1024, feeds: 'events' },
-  ReplayFunction: { category: 'ingestion', memoryMb: 512, feeds: 'other' },
+  ReplayFunction: { category: 'ingestion', memoryMb: 512, feeds: 'recordings' },
   SurveyFunction: { category: 'ingestion', memoryMb: 512, feeds: 'other' },
   SourcemapFunction: { category: 'ingestion', memoryMb: 512, feeds: 'other' },
   ApiFunction: { category: 'querying', memoryMb: 2048 },
@@ -70,7 +77,10 @@ export const FUNCTIONS: Record<string, { category: CostCategory; memoryMb: numbe
   GithubFunction: { category: 'other', memoryMb: 256 },
 };
 
-/** The queues the intake writes to and the events writer reads, and what they carry (dead-letter queues aren't counted). */
+/**
+ * The queues the intake writes to and the events writer reads, and what they carry (dead-letter queues aren't
+ * counted). 'events': everything the browser SDK sends, recordings included (divided by bytes in ingestPaths).
+ */
 export const QUEUES: Record<string, 'events' | 'otel'> = { IngestQueue: 'events', EventsQueue: 'events', OtlpQueue: 'otel' };
 
 /**
@@ -121,7 +131,7 @@ const pick = <K extends string>(m: Map<string, Partial<Record<K, number>>> | und
 
 /**
  * How the ingestion part of one Cost Explorer line (service, usage type) on `day` divides between browser events,
- * OpenTelemetry and other. Weights; without CloudWatch numbers, all of it is other.
+ * recordings, OpenTelemetry and other. Weights; without CloudWatch numbers, all of it is other.
  */
 export function ingestPaths(service: string, day: string, shares: SplitShares): PathSplit {
   const req = pick(shares.paths?.requests, day);
@@ -132,13 +142,25 @@ export function ingestPaths(service: string, day: string, shares: SplitShares): 
     const { both = 0, ...out } = fns;
     const fw = sum(front);
     for (const [k, w] of Object.entries(front) as Array<[IngestPath, number]>) out[k] = (out[k] ?? 0) + (both * w) / fw;
-    return out;
+    return splitBrowser(out, day, shares);
   }
   if (/Queue Service|SQS/i.test(service)) {
     const q = pick(shares.paths?.queues, day);
-    return q && sum(q) > 0 ? q : { other: 1 };
+    return q && sum(q) > 0 ? splitBrowser(q, day, shares) : { other: 1 };
   }
-  return front;
+  return splitBrowser(front, day, shares);
+}
+
+/**
+ * The browser SDK's part (`events` in `p`: events and recording chunks together) divided between events and
+ * recordings by the bytes the events writer stored of each. Without those numbers it stays with events.
+ */
+function splitBrowser(p: PathSplit, day: string, shares: SplitShares): PathSplit {
+  const bytes = pick(shares.paths?.browser, day);
+  const browser = p.events ?? 0;
+  const total = bytes ? sum(bytes) : 0;
+  if (!(browser > 0) || !(total > 0)) return p;
+  return { ...p, events: (browser * (bytes!.events ?? 0)) / total, recordings: (p.recordings ?? 0) + (browser * (bytes!.recordings ?? 0)) / total };
 }
 
 const DAY = 86_400_000;
@@ -246,6 +268,37 @@ export async function queueShares(stack: string, start: number, end: number): Pr
   return { queues, requests };
 }
 
+/**
+ * The bytes of events and of recording chunks the stack's events writer stored per day (its EMF metrics, see
+ * lib/storedBytes.ts). Empty before the writer logged any.
+ */
+export async function browserShares(stack: string, start: number, end: number): Promise<Map<string, PathSplit>> {
+  cw ??= new CloudWatchClient({});
+  const names = new Set<string>();
+  let token: string | undefined;
+  do {
+    const res = await cw.send(new ListMetricsCommand({ Namespace: BYTES_NAMESPACE, MetricName: BYTES_METRICS.events, NextToken: token }));
+    for (const m of res.Metrics ?? []) {
+      if (m.Dimensions?.length !== 1 || m.Dimensions[0].Name !== 'FunctionName') continue;
+      if (functionFor(m.Dimensions[0].Value!, stack) === 'EventsWriterFunction') names.add(m.Dimensions[0].Value!);
+    }
+    token = res.NextToken;
+  } while (token);
+  const fns = [...names];
+  const kinds = Object.entries(BYTES_METRICS) as Array<['events' | 'recordings', string]>;
+  const out = new Map<string, PathSplit>();
+  if (!fns.length) return out;
+  const results = await metricData(fns.flatMap((name, i) => kinds.map(([kind, metric]) => ({
+    Id: `${kind}${i}`,
+    MetricStat: { Metric: { Namespace: BYTES_NAMESPACE, MetricName: metric, Dimensions: [{ Name: 'FunctionName', Value: name }] }, Period: 86400, Stat: 'Sum' },
+  }))), start, end);
+  for (const r of results) {
+    const kind = r.id.startsWith('recordings') ? 'recordings' : 'events';
+    r.values.forEach((n, k) => add(out, r.days[k], kind, n));
+  }
+  return out;
+}
+
 /** The cluster's DPUs per day: writes are ingestion, reads and compute querying. Empty when CloudWatch has nothing. */
 export async function dsqlShares(clusterId: string, start: number, end: number): Promise<Shares> {
   cw ??= new CloudWatchClient({});
@@ -273,10 +326,11 @@ export async function readShares(start: number, end: number): Promise<SplitShare
   const day0 = Math.floor(start / DAY) * DAY;
   const noLambda = () => ({ shares: new Map() as Shares, paths: new Map() as PathShares['lambda'] });
   const noQueues = () => ({ queues: new Map() as PathShares['queues'], requests: new Map() as PathShares['requests'] });
-  const [lambda, dsql, queues] = await Promise.all([
+  const [lambda, dsql, queues, browser] = await Promise.all([
     stack ? lambdaShares(stack, day0, end).catch((err) => { console.warn('lambda split failed', err); return noLambda(); }) : noLambda(),
     clusterId ? dsqlShares(clusterId, day0, end).catch((err) => { console.warn('dsql split failed', err); return new Map() as Shares; }) : new Map() as Shares,
     stack ? queueShares(stack, day0, end).catch((err) => { console.warn('queue split failed', err); return noQueues(); }) : noQueues(),
+    stack ? browserShares(stack, day0, end).catch((err) => { console.warn('browser split failed', err); return new Map() as Map<string, PathSplit>; }) : new Map() as Map<string, PathSplit>,
   ]);
-  return { lambda: lambda.shares, dsql, paths: { lambda: lambda.paths, ...queues } };
+  return { lambda: lambda.shares, dsql, paths: { lambda: lambda.paths, ...queues, browser } };
 }
