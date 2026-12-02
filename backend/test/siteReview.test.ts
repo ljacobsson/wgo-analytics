@@ -200,4 +200,11 @@ describe('schedule slots', () => {
     expect(new Date(nextSlot({ ...weekly, schedule: 'monthly', monthday: 3, tz: 'Asia/Kathmandu' }, now)!).toISOString()).toBe('2026-12-03T00:15:00.000Z');
     expect(nextSlot({ ...weekly, schedule: 'off' }, now)).toBeNull();
   });
+  it('runs daily schedules every day at the hour', () => {
+    const now = Date.parse('2026-11-30T12:00:00Z'); // 13:00 in Stockholm
+    const daily = { ...weekly, schedule: 'daily' as const, hour: 3 };
+    expect(new Date(nextSlot(daily, now)!).toISOString()).toBe('2026-12-01T02:00:00.000Z');
+    expect(new Date(lastSlot(daily, now)!).toISOString()).toBe('2026-11-30T02:00:00.000Z');
+    expect(new Date(nextSlot({ ...daily, hour: 14 }, now)!).toISOString()).toBe('2026-11-30T13:00:00.000Z');
+  });
 });

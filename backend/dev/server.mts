@@ -36,6 +36,8 @@ const kiosk = (await import('../src/handlers/kiosk')).handler;
 const replay = (await import('../src/handlers/replay')).handler;
 const surveys = (await import('../src/handlers/surveys')).handler;
 const sourcemaps = (await import('../src/handlers/sourcemaps')).handler;
+const privacy = (await import('../src/handlers/privacy')).handler;
+const google = (await import('../src/handlers/google')).handler;
 const { location } = await import('../src/lib/store/files');
 const { mcpFetch } = await import('../src/lib/mcp/http');
 
@@ -66,7 +68,7 @@ function toEvent(req: IncomingMessage, url: URL, raw: Buffer): APIGatewayProxyEv
     queryStringParameters: Object.fromEntries(url.searchParams),
     body: raw.length ? raw.toString('base64') : undefined,
     isBase64Encoded: true,
-    requestContext: { http: { method: req.method ?? 'GET' }, authorizer: { jwt: { claims: { email: DEV_EMAIL } } } },
+    requestContext: { http: { method: req.method ?? 'GET' }, domainName: url.host, authorizer: { jwt: { claims: { email: DEV_EMAIL } } } },
   } as unknown as APIGatewayProxyEventV2;
 }
 
@@ -99,6 +101,8 @@ createServer(async (req, res) => {
     // surveys: the SDK's config and response requests (write-key auth, as deployed)
     if (url.pathname.startsWith('/surveys/')) return send(res, (await surveys(toEvent(req, url, raw))) as APIGatewayProxyStructuredResultV2);
     // source maps: presigned-URL request (upload-key auth, as deployed) and, in place of S3, the PUT it points at
+    // privacy API (server-key auth, as deployed)
+    if (url.pathname.startsWith('/privacy/')) return send(res, (await privacy(toEvent(req, url, raw))) as APIGatewayProxyStructuredResultV2);
     if (url.pathname === '/sourcemaps/upload-url') return send(res, (await sourcemaps(toEvent(req, url, raw))) as APIGatewayProxyStructuredResultV2);
     if (url.pathname.startsWith('/sourcemaps/put/sourcemaps/') && req.method === 'PUT') {
       const key = decodeURIComponent(url.pathname.slice('/sourcemaps/put/'.length));
@@ -107,6 +111,8 @@ createServer(async (req, res) => {
       return send(res, { statusCode: 200, body: '' });
     }
     if (url.pathname.startsWith('/v1/') && req.method === 'POST') return send(res, (await otlp(toEvent(req, url, raw))) as APIGatewayProxyStructuredResultV2);
+    // "Sign in with Google" for Search Console (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET, redirect URI http://localhost:8787/google/callback)
+    if (url.pathname === '/google/callback') return send(res, (await google(toEvent(req, url, raw))) as APIGatewayProxyStructuredResultV2);
     if (url.pathname.startsWith('/api/')) return send(res, (await api(toEvent(req, url, raw) as never)) as APIGatewayProxyStructuredResultV2);
     // Android widget API: device-token auth, so it works locally exactly as deployed
     if (url.pathname.startsWith('/widget/')) return send(res, (await widget(toEvent(req, url, raw))) as APIGatewayProxyStructuredResultV2);

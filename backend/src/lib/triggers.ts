@@ -1,7 +1,7 @@
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { isIP } from 'node:net';
 import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
-import type { AnalyticsEvent, Filter, FilterScope, LogRecord, SlackTemplate, Span, Trigger, TriggerCondition, TriggerDestination, TriggerInput, TriggerKind, TriggerMetric, TriggerStatus, TriggerTestResult, TriggerWebhookPayload } from '../contract';
+import type { AnalyticsEvent, Filter, FilterScope, LogRecord, SiteReviewNotice, SlackTemplate, Span, Trigger, TriggerCondition, TriggerDestination, TriggerInput, TriggerKind, TriggerMetric, TriggerStatus, TriggerTestResult, TriggerWebhookPayload } from '../contract';
 import { TRIGGER_WINDOWS } from '../contract';
 import { query } from './db';
 import { matchesAll, type MatchRow } from './filterMatch';
@@ -10,7 +10,7 @@ import { canPick, labelsFor, savedTarget, type Target } from './destinations';
 import { HttpError } from './http';
 import { isUuid } from './projects';
 import { channelTarget, postToSlack, type SlackChannelConfig } from './slack';
-import { sampleAggregate, sampleEvent, sampleRows, slackMessage, slackTemplateProblem } from './slackTemplate';
+import { sampleAggregate, sampleEvent, sampleRows, sampleSiteReview, slackMessage, slackTemplateProblem } from './slackTemplate';
 
 export { describeAggregate, slackMessage } from './slackTemplate';
 
@@ -65,6 +65,10 @@ function validateScope(v: unknown): FilterScope {
 
 function validateFilters(filters: unknown, scope: FilterScope, kind: TriggerKind = 'match'): Filter[] {
   const list = parseFilters(JSON.stringify(filters ?? []));
+  if (kind === 'site_review') {
+    if (list.length) throw new HttpError(400, 'A site_review trigger has no filters: it fires when a site review of the project finishes');
+    return [];
+  }
   // a threshold/anomaly trigger may watch every row of its scope ("no pageviews in 30 minutes")
   if (!list.length && kind === 'match') throw new HttpError(400, 'A trigger needs at least one filter');
   filterSql(list, scope, []); // rejects unknown fields with a 400
@@ -112,18 +116,27 @@ export function dashboardOrigin(origin: string | undefined): string | null {
   }
 }
 
-const KINDS: TriggerKind[] = ['match', 'threshold', 'anomaly'];
+const KINDS: TriggerKind[] = ['match', 'threshold', 'anomaly', 'site_review'];
 const AGGS = ['count', 'sessions', 'session_rate', 'avg', 'p75', 'p95'] as const;
 
 function validateKind(v: unknown): TriggerKind {
   if (v === undefined || v === null) return 'match';
-  if (!KINDS.includes(v as TriggerKind)) throw new HttpError(400, 'kind must be match, threshold or anomaly');
+  if (!KINDS.includes(v as TriggerKind)) throw new HttpError(400, 'kind must be match, threshold, anomaly or site_review');
   return v as TriggerKind;
 }
 
-/** Metric, condition and window of a threshold/anomaly trigger (all null for match triggers). */
+/**
+ * Metric, condition and window of a threshold/anomaly trigger (all null for match triggers; a site_review trigger has
+ * only its condition, { reviews: 'done' } unless it says 'all').
+ */
 export function validateAggregate(kind: TriggerKind, scope: FilterScope, body: Partial<TriggerInput>): { metric: TriggerMetric | null; condition: TriggerCondition | null; windowMinutes: number | null } {
   if (kind === 'match') return { metric: null, condition: null, windowMinutes: null };
+  if (kind === 'site_review') {
+    if (scope !== 'events') throw new HttpError(400, 'A site_review trigger has no scope: leave it out');
+    const reviews = (body.condition as { reviews?: unknown } | undefined)?.reviews ?? 'done';
+    if (reviews !== 'done' && reviews !== 'all') throw new HttpError(400, 'condition must be { reviews: "done" } (finished reviews) or { reviews: "all" } (failed ones too)');
+    return { metric: null, condition: { reviews }, windowMinutes: null };
+  }
   const m = body.metric as Partial<TriggerMetric> | undefined;
   if (!m || !AGGS.includes(m.agg as never)) throw new HttpError(400, `metric.agg must be one of ${AGGS.join(', ')}`);
   if ((m.agg === 'sessions' || m.agg === 'session_rate') && scope !== 'events') throw new HttpError(400, 'Sessions can only be counted for product events');
@@ -184,7 +197,7 @@ export type { TriggerRow };
 const scopeOf = (r: { scope: FilterScope | null }): FilterScope => r.scope ?? 'events'; // NULL: created before scopes existed
 export const kindOf = (r: { kind?: TriggerKind | null }): TriggerKind => r.kind ?? 'match'; // NULL: created before kinds existed
 
-const statusOf = (r: TriggerRow): TriggerStatus | null => kindOf(r) === 'match' ? null : {
+const statusOf = (r: TriggerRow): TriggerStatus | null => kindOf(r) === 'match' || kindOf(r) === 'site_review' ? null : {
   state: r.state, since: r.state_since?.toISOString() ?? null, lastValue: r.last_value, lastEvaluatedAt: r.last_evaluated_at?.toISOString() ?? null,
   baseline: r.baseline ? { median: r.baseline.median, low: r.baseline.low, high: r.baseline.high, days: r.baseline.days } : null,
 };
@@ -243,7 +256,7 @@ export async function updateTrigger(pid: string, email: string, id: string, body
     metric: body.metric ?? cur.metric ?? undefined, condition: body.condition ?? cur.condition ?? undefined, windowMinutes: body.windowMinutes ?? cur.window_minutes ?? undefined,
   });
   // a changed definition starts over: state, last value and the anomaly baseline no longer apply
-  const changed = kind !== 'match' && (body.metric !== undefined || body.condition !== undefined || body.windowMinutes !== undefined || body.filters !== undefined);
+  const changed = (kind === 'threshold' || kind === 'anomaly') && (body.metric !== undefined || body.condition !== undefined || body.windowMinutes !== undefined || body.filters !== undefined);
   await query(
     `UPDATE triggers SET name = $3, filters = $4::jsonb, destination = $5::jsonb, cooldown_seconds = $6, enabled = $7,
             dashboard_url = COALESCE($8, dashboard_url), metric = $9::jsonb, condition = $10::jsonb, window_minutes = $11,
@@ -496,6 +509,38 @@ export async function notifyAggregate(t: TriggerRow, state: 'firing' | 'resolved
   return 'sent';
 }
 
+/** Dashboard link to a project's site reviews. */
+const reviewLink = (dashboard: string | null, pid: string) => (dashboard ? `${dashboard}/#/p/${pid}/site-review` : '');
+
+/**
+ * A site review finished (lib/siteReview/run.ts): notify the project's enabled site_review triggers, those that want
+ * failed reviews too when it failed. Honours each trigger's cooldown (a review that ends inside it isn't reported).
+ */
+export async function notifySiteReview(pid: string, review: SiteReviewNotice): Promise<number> {
+  const rows = await query<TriggerRow>(`SELECT * FROM triggers WHERE project_id = $1 AND enabled AND kind = 'site_review'`, [pid]);
+  let sent = 0;
+  for (const t of rows) {
+    if (review.status === 'failed' && (t.condition as { reviews?: string } | null)?.reviews !== 'all') continue;
+    try {
+      const claimed = await query(
+        `UPDATE triggers SET last_fired_at = now(), fire_count = fire_count + 1, suppressed = 0
+          WHERE project_id = $1 AND id = $2 AND (last_fired_at IS NULL OR last_fired_at <= now() - make_interval(secs => cooldown_seconds)) RETURNING id`,
+        [pid, t.id]);
+      if (!claimed.length) {
+        await query('UPDATE triggers SET suppressed = suppressed + 1 WHERE project_id = $1 AND id = $2', [pid, t.id]);
+        continue;
+      }
+      const base = await payloadFor(t, { events: [] }, 1);
+      const status = await send(t, { ...base, kind: 'site_review', siteReview: review, url: reviewLink(t.dashboard_url, pid) });
+      await query('UPDATE triggers SET last_status = $3 WHERE project_id = $1 AND id = $2', [pid, t.id, status]);
+      sent++;
+    } catch (err) {
+      console.warn(JSON.stringify({ msg: 'site review notification failed', project: pid, trigger: t.id, error: String(err) }));
+    }
+  }
+  return sent;
+}
+
 /** The payload of a destination's "Send test": one example click, marked as a test. */
 export function samplePayload(pid: string, projectName: string | null): TriggerWebhookPayload {
   return {
@@ -513,7 +558,10 @@ export async function testTrigger(pid: string, id: string, body?: { slackTemplat
   const draft = body?.slackTemplate !== undefined ? validateSlackTemplate(body.slackTemplate) : t.slack_template;
   const scope = scopeOf(t);
   let payload = await payloadFor(t, sampleRows(scope), 1, true);
-  if (kindOf(t) !== 'match') payload = { ...payload, ...sampleAggregate({ kind: kindOf(t), scope, metric: t.metric, condition: t.condition, windowMinutes: t.window_minutes }) };
+  if (kindOf(t) === 'site_review') {
+    const [site] = await query<{ origin: string | null }>('SELECT origin FROM project_sites WHERE project_id = $1', [pid]);
+    payload = { ...payload, ...sampleSiteReview(site?.origin ?? null), url: reviewLink(t.dashboard_url, pid) };
+  } else if (kindOf(t) !== 'match') payload = { ...payload, ...sampleAggregate({ kind: kindOf(t), scope, metric: t.metric, condition: t.condition, windowMinutes: t.window_minutes }) };
   const status = await send({ ...t, slack_template: draft }, payload);
   await query('UPDATE triggers SET last_status = $3 WHERE project_id = $1 AND id = $2', [pid, id, `test: ${status}`]);
   return { ok: /^2\d\d$/.test(status), status };

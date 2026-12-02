@@ -222,7 +222,7 @@ const saveFeatures = (p: Partial<MockInstall>) => localStorage.setItem(FEATURES_
 /** ?mock_agent turns the GitHub Agent on for a fresh browser. */
 export function features(): InstallFeatures {
   const i = install();
-  return { fixAgent: i.fixAgent || new URLSearchParams(location.search).has('mock_agent'), mcp: i.mcp, slackApp: !!i.slackClientId, siteReview: i.siteReview };
+  return { fixAgent: i.fixAgent || new URLSearchParams(location.search).has('mock_agent'), mcp: i.mcp, slackApp: !!i.slackClientId, siteReview: i.siteReview, googleAds: true };
 }
 
 export function installApi(method: string, sub: string | undefined, body: unknown, admin: boolean): InstallSettings {

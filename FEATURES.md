@@ -35,6 +35,15 @@ from your real users, without any extra code. Events show up within seconds.
 - 📣 See which campaigns bring visitors: each visit gets the utm_source, utm_medium and utm_campaign of the page it
   landed on, and Google or Microsoft ad clicks count as paid search even without them. Break traffic down by
   campaign, filter any page to one campaign's visits, and compare how each campaign converts on a goal.
+- 🔎 Connect Google Search Console and see search next to what happens on your site: clicks, impressions and position
+  beside the visits Google sent, per day, landing page and query, with how many bounced, converted on a goal or hit
+  an error. WGO points out pages close to page one, pages that rank but don't get clicked, and pages where search
+  visitors run into errors or leave.
+- 💶 Connect Google Ads and see which campaigns pay off: spend, clicks and Google's conversions next to the goals the
+  visitors of each campaign reached on your site, with a plain verdict per campaign (working, limited by budget,
+  weak, not converting, too little data). Set a monthly budget and an agent proposes how to spread it over the
+  campaigns for the most conversions. You review each change and apply it to Google Ads with one click, or undo it;
+  nothing it proposes can take the month over budget.
 - 🗺️ A live map shows where visitors are, to the nearest city. Locations come from CloudFront, and IP addresses
   are never stored.
 - 🎬 Watch what a visitor did: their pointer, clicks, scrolling and page changes, replayed over snapshots of the
@@ -123,7 +132,7 @@ draft pull request for you to review.
 
 ## Site review: an agent that reviews your website (opt-in)
 
-Click **Run review now**, or let it run weekly, and an agent reads your site the way visitors see it, next to what
+Click **Run review now**, or let it run nightly or weekly, and an agent reads your site the way visitors see it, next to what
 they actually do there, then tells you what to improve: typos, titles and descriptions for search and AI answers,
 outdated content, calls to action nobody scrolls to, missing alt text, slow pages, broken links.
 
@@ -134,6 +143,7 @@ outdated content, calls to action nobody scrolls to, missing alt text, slow page
 - 🛠️ Hand findings to your AI coding assistant with one copied prompt (it reads them over MCP and marks them done), or
   to the GitHub Agent, which opens a draft pull request.
 - 🔁 Each review checks earlier findings again: fixed ones close themselves, dismissed ones never come back.
+- 🎚️ Cap each review at a few new findings, the most important first, and get a Slack message when it's done.
 
 ---
 
@@ -237,6 +247,19 @@ response body is empty.
 </table>
 
 ---
+
+## Delete or de-identify one person's data
+
+Answer GDPR requests from **Settings → Personal data**, from your AI assistant, or straight from your own backend with
+a server key. Name the user id (or the anonymous id of a visitor who never logged in) and choose:
+
+- **Delete**: their events, visitor days and identity are removed.
+- **De-identify**: their events stay under a pseudonym, without location or identify() traits, so your totals don't
+  change. That's pseudonymised data, not anonymous data.
+
+Their session recordings and survey answers are deleted either way. Only their own rows are touched, never someone else's
+events in a session or on a browser they shared. Requests are carried out within about 15 minutes. Once a request is done,
+only a keyed hash of the id is left as the record that it was.
 
 ## Your data stays in your AWS account
 

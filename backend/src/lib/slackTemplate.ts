@@ -1,4 +1,4 @@
-import type { AnalyticsEvent, FilterScope, LogRecord, SlackTemplate, Span, TriggerKind, TriggerMetric, TriggerWebhookPayload } from '../contract';
+import type { AnalyticsEvent, FilterScope, LogRecord, SiteReviewNotice, SlackTemplate, Span, TriggerKind, TriggerMetric, TriggerWebhookPayload } from '../contract';
 
 /**
  * Slack messages of triggers: the default one, and a trigger's own design (SlackTemplate: Block Kit blocks with
@@ -67,7 +67,16 @@ export function describeAggregate(p: Pick<TriggerWebhookPayload, 'kind' | 'state
 interface Value { plain: string; mrkdwn?: string }
 type Vars = Record<string, Value>;
 
-const isAggregate = (p: Pick<TriggerWebhookPayload, 'kind'>) => !!p.kind && p.kind !== 'match';
+const isAggregate = (p: Pick<TriggerWebhookPayload, 'kind'>) => p.kind === 'threshold' || p.kind === 'anomaly';
+
+const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
+const SEVERITY_DOT: Record<SiteReviewNotice['findings'][number]['severity'], string> = { high: '🔴', medium: '🟠', low: '⚪' };
+
+/** "Site review of https://example.com: 6 new findings, 7 still open, 1 resolved (24 pages)." / "… failed: why". */
+export function describeReview(r: SiteReviewNotice): string {
+  if (r.status === 'failed') return `The site review of ${r.origin} failed${r.error ? `: ${r.error.replace(/[.\s]+$/, '')}` : ''}.`;
+  return `Site review of ${r.origin}: ${plural(r.found, 'new finding')}, ${r.stillOpen.toLocaleString('en-US')} still open, ${r.resolved.toLocaleString('en-US')} resolved (${plural(r.pages, 'page')} reviewed).`;
+}
 
 /** When it fired: in mrkdwn a Slack date, shown in each reader's own time zone ("Today 14:05"); elsewhere UTC. */
 function firedTime(iso: string): Value {
@@ -88,6 +97,35 @@ export function templateVars(p: TriggerWebhookPayload): Vars {
     time: firedTime(p.firedAt),
     scope: { plain: p.scope ?? 'events' },
   };
+  const r = p.siteReview;
+  if (p.kind === 'site_review' && r) {
+    const line = describeReview(r);
+    const list = r.findings.map((f) => ({ plain: `${SEVERITY_DOT[f.severity]} ${f.title} (${f.path})`, md: `${SEVERITY_DOT[f.severity]} ${esc(f.title)} (\`${esc(f.path)}\`)` }));
+    const more = r.found > r.findings.length ? `…and ${r.found - r.findings.length} more` : '';
+    const overview = r.overview ?? '';
+    return {
+      ...common,
+      headline: { plain: `${test}${r.status === 'failed' ? '⚠️' : '🔎'} ${p.trigger.name}` },
+      summary: { plain: `${line} Project ${p.project.name}.`, mrkdwn: `${esc(line)} Project *${esc(p.project.name)}*.` },
+      findings_list: {
+        plain: [...list.map((l) => `• ${l.plain.slice(0, 180)}`), more].filter(Boolean).join('\n'),
+        mrkdwn: [...list.map((l) => `• ${l.md.slice(0, 200)}`), more].filter(Boolean).join('\n').slice(0, 2900),
+      },
+      'review.status': { plain: r.status },
+      'review.origin': { plain: r.origin },
+      'review.pages': { plain: String(r.pages) },
+      'review.found': { plain: String(r.found) },
+      'review.stillOpen': { plain: String(r.stillOpen) },
+      'review.resolved': { plain: String(r.resolved) },
+      'review.overview': { plain: overview, mrkdwn: esc(overview).slice(0, 2900) },
+      'review.error': { plain: r.error ?? '' },
+      matches_list: { plain: '' },
+      matches: { plain: '' },
+      state: { plain: '' },
+      value: { plain: '' },
+      explanation: { plain: '' },
+    };
+  }
   if (isAggregate(p)) {
     const line = describeAggregate(p);
     const explanation = p.explanation && p.state !== 'resolved' ? p.explanation : '';
@@ -211,6 +249,7 @@ function tidy(b: Json): Obj | null {
 
 /** The text Slack shows in notifications and where blocks can't be shown. */
 export function fallbackText(p: TriggerWebhookPayload): string {
+  if (p.kind === 'site_review' && p.siteReview) return `${p.test ? '[test] ' : ''}${p.siteReview.status === 'failed' ? '⚠️' : '🔎'} ${p.trigger.name}: ${describeReview(p.siteReview)}`;
   if (isAggregate(p)) return `${p.test ? '[test] ' : ''}${p.state === 'resolved' ? '✅ Resolved' : '🔔'} ${p.trigger.name}: ${describeAggregate(p)}`;
   return `🔔 ${p.test ? '[test] ' : ''}${p.trigger.name}: ${p.matches} matching ${NOUN[p.scope ?? 'events']}${p.matches === 1 ? '' : 's'}`;
 }
@@ -233,15 +272,16 @@ export function defaultSlackTemplate(kind: TriggerKind = 'match'): SlackTemplate
     blocks: [
       { type: 'header', text: { type: 'plain_text', text: '{{headline}}', emoji: true } },
       md('{{summary}}'),
-      md(kind === 'match' ? '{{matches_list}}' : '{{explanation}}'),
-      { type: 'actions', elements: [{ type: 'button', text: { type: 'plain_text', text: 'Open in WGO' }, url: '{{url}}' }] },
+      md(kind === 'match' ? '{{matches_list}}' : kind === 'site_review' ? '{{findings_list}}' : '{{explanation}}'),
+      { type: 'actions', elements: [{ type: 'button', text: { type: 'plain_text', text: kind === 'site_review' ? 'Open the review' : 'Open in WGO' }, url: '{{url}}' }] },
     ],
   };
 }
 
 /** Slack Block Kit message for a notification: its trigger's design, or the default one. */
 export function slackMessage(p: TriggerWebhookPayload, template?: SlackTemplate | null): { text: string; blocks: Obj[] } {
-  return (template && renderSlackTemplate(template, p)) ?? renderSlackTemplate(defaultSlackTemplate(isAggregate(p) ? 'threshold' : 'match'), p)!;
+  const kind: TriggerKind = p.kind === 'site_review' && p.siteReview ? 'site_review' : isAggregate(p) ? 'threshold' : 'match';
+  return (template && renderSlackTemplate(template, p)) ?? renderSlackTemplate(defaultSlackTemplate(kind), p)!;
 }
 
 // ---------------------------------------------------------------- validation
@@ -288,5 +328,24 @@ export function sampleAggregate(t: { kind: TriggerKind; scope: FilterScope; metr
     events: [], logs: undefined, spans: undefined, kind: t.kind, state, value, metric: t.metric ?? undefined, condition: c ?? undefined,
     windowMinutes: t.windowMinutes ?? 60, baseline: c && 'op' in c ? null : { median: 12, low: 8, high: 17, days: 7 },
     ...(t.scope === 'events' ? { explanation: 'Example: 80% of the increase is on /checkout, which was 10% of the total before. It started around 14:05 UTC, 2 minutes after release 1.4.2 was first seen.' } : {}),
+  };
+}
+
+/** What a site_review trigger's test notification reports: an example review of `origin`. */
+export function sampleSiteReview(origin: string | null, status: 'done' | 'failed' = 'done'): Pick<TriggerWebhookPayload, 'kind' | 'siteReview' | 'events'> {
+  const o = origin ?? 'https://www.example.com';
+  return {
+    kind: 'site_review', events: [],
+    siteReview: {
+      id: '00000000-0000-0000-0000-000000000000', status, trigger: 'scheduled', origin: o, pages: status === 'failed' ? 0 : 24,
+      found: status === 'failed' ? 0 : 6, stillOpen: status === 'failed' ? 0 : 7, resolved: status === 'failed' ? 0 : 1,
+      overview: status === 'failed' ? null : 'Example: the pricing page loses most visitors before the plans table, and four pages have typos.',
+      error: status === 'failed' ? 'Example: no page of the site could be read (the home page answered 503)' : null,
+      findings: status === 'failed' ? [] : [
+        { id: '00000000-0000-0000-0000-000000000001', title: 'Most visitors never reach the plans table', severity: 'high', category: 'conversion', path: '/pricing' },
+        { id: '00000000-0000-0000-0000-000000000002', title: 'The hero image is a 2.4 MB PNG', severity: 'medium', category: 'performance', path: '/' },
+        { id: '00000000-0000-0000-0000-000000000003', title: 'Typo in the introduction: “Recieve”', severity: 'low', category: 'language', path: '/docs/getting-started' },
+      ],
+    },
   };
 }

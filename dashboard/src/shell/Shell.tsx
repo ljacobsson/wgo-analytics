@@ -132,7 +132,7 @@ export function Shell({ page, children }: { page: string; children: ReactNode })
   ];
   const sections = NAV_GROUPS.map((g) => ({
     group: g,
-    items: [...PAGES.filter((p) => p.group === g && (p.id !== 'site-review' || me.data?.features?.siteReview || me.data?.admin)).map((p) => [p.id, p.label] as [string, string]), ...(g === 'Connect' ? connectExtras : [])],
+    items: [...PAGES.filter((p) => p.group === g && (p.id !== 'site-review' || me.data?.features?.siteReview || me.data?.admin) && (p.id !== 'google-ads' || me.data?.features?.googleAds || me.data?.admin)).map((p) => [p.id, p.label] as [string, string]), ...(g === 'Connect' ? connectExtras : [])],
   }));
   // The most visited menu items, repeated at the top of the menu (they stay in their own section too). Overview is
   // left out: it's where a project opens, so it would always be on top, and it's already first in the menu.
@@ -243,7 +243,9 @@ function RetentionNote({ page, range }: { page: string; range: TimeRange }) {
       <p>Raw data is kept for {days} day{days === 1 ? '' : 's'}, so this range reaches past it.{' '}
         {page === 'overview'
           ? `KPIs, the events chart, top pages and breakdowns come from hourly aggregates (when no filters are set); the other panels show only the last ${days} day${days === 1 ? '' : 's'}.`
-          : `This page shows only the last ${days} day${days === 1 ? '' : 's'}.`}{' '}
+          : page === 'search'
+            ? `Search Console’s numbers cover the whole range; visits, bounces and conversions only the last ${days} day${days === 1 ? '' : 's'}.`
+            : `This page shows only the last ${days} day${days === 1 ? '' : 's'}.`}{' '}
         <a href={href} className="text-accent hover:underline">Retention settings</a></p>
     </div>
   );

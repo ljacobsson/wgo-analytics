@@ -26,6 +26,10 @@ const BULK_TABLES: Array<[table: string, key: string]> = [
   ['releases', 'kind, service, version'],
   ['fix_runs', 'id'],
   ['survey_responses', 'survey_id, id'],
+  ['erasure_requests', 'id'],
+  ['search_queries', 'day, query, path'],
+  ['search_pages', 'day, path'],
+  ['search_days', 'day'],
 ];
 
 export async function purgeDeletedProjects(deadline: number, now = Date.now()): Promise<{ done: boolean; purged: string[]; files: number }> {

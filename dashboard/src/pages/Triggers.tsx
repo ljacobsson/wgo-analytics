@@ -4,7 +4,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { BellRing, Check, Copy, Hash, MessageSquareText, Pencil, Plus, Send, Slack, Trash2, Webhook } from 'lucide-react';
 import { SLACK_BOT_SCOPES } from '../api/contract';
 import type { Destination, DestinationLevel, Filter, FilterScope, SlackTemplate, Trigger, TriggerAgg, TriggerCondition, TriggerDestination, TriggerInput, TriggerKind, TriggerMetric } from '../api/contract';
-import { useDeleteDestination, useDeleteTrigger, useDestinations, useDisconnectSlackWorkspace, useSaveDestination, useSaveTrigger, useSlackSetup, useTestDestination, useTestTrigger, useTriggerPreview, useTriggers } from '../api/hooks';
+import { useDeleteDestination, useDeleteTrigger, useDestinations, useDisconnectSlackWorkspace, useFeatures, useSaveDestination, useSaveTrigger, useSlackSetup, useTestDestination, useTestTrigger, useTriggerPreview, useTriggers } from '../api/hooks';
 import { SlackChannelDialog } from './SlackConnect';
 import { SlackMessageEditor } from './SlackMessageEditor';
 import { cn, relTime } from '../lib/format';
@@ -49,7 +49,7 @@ function isSlackUrl(url: string): boolean {
 }
 const optionLabel = (d: Pick<Destination, 'type' | 'name' | 'detail'>) => `${d.type === 'slack' ? 'Slack ' : ''}${d.name}${d.detail ? ` · ${d.detail}` : ''}`;
 
-interface Prefill { scope: FilterScope; filters: Filter[]; name?: string }
+interface Prefill { scope: FilterScope; filters: Filter[]; name?: string; kind?: TriggerKind }
 const NO_PREFILL: Prefill = { scope: 'events', filters: [] };
 const SCOPES: FilterScope[] = ['events', 'logs', 'spans'];
 const SCOPE_HINT: Record<FilterScope, string> = {
@@ -86,12 +86,20 @@ export function describeAggregate(t: Pick<Trigger, 'metric' | 'condition' | 'win
   const what = m.agg === 'count' ? `matching ${SCOPE_ROWS[t.scope]}s` : m.agg === 'sessions' ? 'sessions with a match' : m.agg === 'session_rate' ? 'share of sessions with a match' : `${m.agg} of ${m.field}`;
   const c = t.condition;
   const v = (n: number) => (m.agg === 'session_rate' ? `${+(n * 100).toFixed(2)}%` : String(n));
+  if ('reviews' in c) return '';
   const cond = 'op' in c ? `${c.op} ${v(c.value)}` : `unusually ${c.direction === 'up' ? 'high' : c.direction === 'down' ? 'low' : 'high or low'}`;
   return `Fires when the ${what} over ${windowLabel(t.windowMinutes)} is ${cond}`;
 }
 
+const REVIEW_NAME = 'Site review finished';
+/** What a site_review trigger reports on. */
+const reviewsOf = (t: Pick<Trigger, 'condition'>): 'done' | 'all' => (t.condition && 'reviews' in t.condition ? t.condition.reviews : 'done');
+const describeReviewTrigger = (t: Pick<Trigger, 'condition'>) =>
+  reviewsOf(t) === 'all' ? 'Fires when a site review finishes or fails' : 'Fires when a site review finishes';
+
 function TriggerDialog({ open, initial, prefill, onClose }: { open: boolean; initial: Trigger | null; prefill: Prefill; onClose: () => void }) {
   const { project } = useProject();
+  const siteReviews = useFeatures().siteReview;
   const destinations = useDestinations(project.id);
   const save = useSaveTrigger(project.id);
   const toast = useToast();
@@ -111,6 +119,7 @@ function TriggerDialog({ open, initial, prefill, onClose }: { open: boolean; ini
   const [value, setValue] = useState('10');
   const [direction, setDirection] = useState<'up' | 'down' | 'either'>('up');
   const [sensitivity, setSensitivity] = useState<'low' | 'medium' | 'high'>('medium');
+  const [reviews, setReviews] = useState<'done' | 'all'>('done');
   const [slackTemplate, setSlackTemplate] = useState<SlackTemplate | null>(null);
   const [designing, setDesigning] = useState(false);
   const hasVisitCond = scope === 'events' && filters.some((f) => isVisitField(f.field));
@@ -129,18 +138,24 @@ function TriggerDialog({ open, initial, prefill, onClose }: { open: boolean; ini
     setCooldown(initial?.cooldownSeconds ?? 300);
     setSlackTemplate(initial?.slackTemplate ?? null);
     // a match trigger checks each event alone, so conditions on a whole visit start as a threshold
-    setKind(initial?.kind ?? (prefill.filters.some((f) => isVisitField(f.field)) ? 'threshold' : 'match'));
+    setKind(initial?.kind ?? prefill.kind ?? (prefill.filters.some((f) => isVisitField(f.field)) ? 'threshold' : 'match'));
     setAgg(initial?.metric?.agg ?? 'count');
     setField(initial?.metric?.field ?? '');
     setWindow(initial?.windowMinutes ?? 15);
     const c = initial?.condition;
     if (c && 'op' in c) { setOp(c.op); setValue(String(initial?.metric?.agg === 'session_rate' ? +(c.value * 100).toFixed(4) : c.value)); } else { setOp('above'); setValue('10'); }
     if (c && 'direction' in c) { setDirection(c.direction); setSensitivity(c.sensitivity); } else { setDirection('up'); setSensitivity('medium'); }
+    setReviews(c && 'reviews' in c ? c.reviews : 'done');
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
   // a new trigger defaults to the first saved destination once they've loaded
   useEffect(() => { if (open && !initial && destKey === 'url' && !url && destinations.data?.[0]) setDestKey(keyOf(destinations.data[0].ref)); }, [destinations.data]); // eslint-disable-line react-hooks/exhaustive-deps
   // the name follows the conditions until you type one yourself
-  useEffect(() => { if (open && !nameTouched) setName(filters.length ? suggestName(scope, filters) : ''); }, [filters, scope]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (open && !nameTouched) setName(kind === 'site_review' ? REVIEW_NAME : filters.length ? suggestName(scope, filters) : ''); }, [filters, scope, kind]); // eslint-disable-line react-hooks/exhaustive-deps
+  const changeKind = (k: TriggerKind) => {
+    setKind(k);
+    // a site review trigger watches no rows
+    if (k === 'site_review') { setScope('events'); setFilters([]); }
+  };
   const changeScope = (s: FilterScope) => {
     if (s === scope) return;
     setScope(s); setFilters([]);
@@ -150,18 +165,20 @@ function TriggerDialog({ open, initial, prefill, onClose }: { open: boolean; ini
   const applyPreset = (p: (typeof PRESETS)[number]) => {
     setScope(p.scope); setFilters(p.filters); setKind(p.kind); setAgg(p.metric.agg); setField(p.metric.field ?? ''); setWindow(p.windowMinutes);
     const c = p.condition;
-    if ('op' in c) { setOp(c.op); setValue(String(p.metric.agg === 'session_rate' ? c.value * 100 : c.value)); } else { setDirection(c.direction); setSensitivity(c.sensitivity); }
+    if ('op' in c) { setOp(c.op); setValue(String(p.metric.agg === 'session_rate' ? c.value * 100 : c.value)); } else if ('direction' in c) { setDirection(c.direction); setSensitivity(c.sensitivity); }
     setName(p.name); setNameTouched(true);
   };
   const needsField = agg === 'avg' || agg === 'p75' || agg === 'p95';
   const numValue = Number(value);
-  const aggregate: Pick<TriggerInput, 'metric' | 'condition' | 'windowMinutes'> | null = kind === 'match' ? null : {
+  const isAggregate = kind === 'threshold' || kind === 'anomaly';
+  const aggregate: Pick<TriggerInput, 'metric' | 'condition' | 'windowMinutes'> | null = !isAggregate ? null : {
     metric: { agg, ...(needsField && field ? { field } : {}) },
     windowMinutes,
     condition: kind === 'threshold' ? { op, value: agg === 'session_rate' ? numValue / 100 : numValue } : { direction, sensitivity },
   };
-  const aggregateValid = kind === 'match' || ((!needsField || !!field) && (kind === 'anomaly' || (value.trim() !== '' && Number.isFinite(numValue))));
-  const preview = useTriggerPreview(project.id, open && kind !== 'match' && aggregateValid ? { kind, scope, filters, ...aggregate! } : null);
+  const aggregateValid = !isAggregate || ((!needsField || !!field) && (kind === 'anomaly' || (value.trim() !== '' && Number.isFinite(numValue))));
+  const preview = useTriggerPreview(project.id, open && isAggregate && aggregateValid ? { kind, scope, filters, ...aggregate! } : null);
+  const definition: Pick<TriggerInput, 'metric' | 'condition' | 'windowMinutes'> = kind === 'site_review' ? { condition: { reviews } } : aggregate ?? {};
 
   const destination = destinationOf(destKey, url);
   const projectDests = destinations.data?.filter((d) => d.level === 'project') ?? [];
@@ -170,6 +187,8 @@ function TriggerDialog({ open, initial, prefill, onClose }: { open: boolean; ini
   const keptKey = initial?.destination.type === 'saved' && !destinations.data?.some((d) => keyOf(d.ref) === keyOf(initial.destination)) ? keyOf(initial.destination) : null;
   const kept = keptKey ? initial?.destinationLabel ?? null : null;
   const valid = name.trim() && (filters.length || kind !== 'match') && destination && aggregateValid;
+  const kinds: Array<readonly [TriggerKind, string]> = [['match', 'On each match'], ['threshold', 'When a number crosses a value'], ['anomaly', 'When a number is unusual']];
+  if (siteReviews || kind === 'site_review') kinds.push(['site_review', 'When a site review finishes']);
   const slackBound = (key: string) =>
     key === 'url' ? isSlackUrl(url)
       : key.startsWith('slack:') ? true
@@ -180,7 +199,7 @@ function TriggerDialog({ open, initial, prefill, onClose }: { open: boolean; ini
   const submit = async () => {
     if (!valid) return;
     setError('');
-    const input: TriggerInput = { name: name.trim(), ...(initial ? {} : { scope, kind }), filters, destination: destination!, cooldownSeconds: cooldown, enabled: initial?.enabled ?? true, ...(aggregate ?? {}), slackTemplate };
+    const input: TriggerInput = { name: name.trim(), ...(initial ? {} : { scope, kind }), filters, destination: destination!, cooldownSeconds: cooldown, enabled: initial?.enabled ?? true, ...definition, slackTemplate };
     try {
       await save.mutateAsync({ id: initial?.id, input });
       toast({ title: initial ? 'Trigger updated' : 'Trigger created', body: name.trim(), tone: 'good' });
@@ -195,7 +214,7 @@ function TriggerDialog({ open, initial, prefill, onClose }: { open: boolean; ini
       footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button variant="primary" disabled={!valid || save.isPending} onClick={submit}>{initial ? 'Save' : 'Create trigger'}</Button></>}>
       <div className="space-y-4">
         <Field label="Name"><input autoFocus className="field" value={name} onChange={(e) => { setName(e.target.value); setNameTouched(true); }} placeholder="Checkout API failing" /></Field>
-        <div>
+        {kind !== 'site_review' && <div>
           <div className="mb-1.5 text-[12px] font-medium text-muted">Watch</div>
           <div className="inline-flex rounded-lg border border-line bg-[var(--hl)] p-0.5" title={initial ? 'A trigger’s scope can’t be changed' : undefined}>
             {SCOPES.map((s) => (
@@ -204,29 +223,40 @@ function TriggerDialog({ open, initial, prefill, onClose }: { open: boolean; ini
                 {SCOPE_LABEL[s]}
               </button>))}
           </div>
-        </div>
+        </div>}
         <div>
           <div className="mb-1.5 text-[12px] font-medium text-muted">Fire</div>
           <div className="inline-flex rounded-lg border border-line bg-[var(--hl)] p-0.5" title={initial ? 'A trigger’s kind can’t be changed' : undefined}>
-            {([['match', 'On each match'], ['threshold', 'When a number crosses a value'], ['anomaly', 'When a number is unusual']] as const).map(([k, label]) => (
-              <button key={k} disabled={(!!initial && k !== kind) || (k === 'match' && hasVisitCond && kind !== 'match')} onClick={() => setKind(k)}
+            {kinds.map(([k, label]) => (
+              <button key={k} disabled={(!!initial && k !== kind) || (k === 'match' && hasVisitCond && kind !== 'match')} onClick={() => changeKind(k)}
                 title={k === 'match' && hasVisitCond ? 'Visit conditions look at a whole visit; an “on each match” trigger checks each event alone' : undefined}
                 className={cn('rounded-md px-3 py-1 text-[12.5px] font-medium', kind === k ? 'bg-[var(--raised)] text-fg shadow-sm' : 'text-muted enabled:hover:text-fg enabled:cursor-pointer disabled:opacity-40')}>{label}</button>))}
           </div>
-          {!initial && kind !== 'match' && (
+          {!initial && isAggregate && (
             <p className="mt-2 text-[12px] text-muted">Start from: {PRESETS.map((p, i) => (
               <span key={p.label}>{i > 0 && ', '}<button className="cursor-pointer text-accent hover:underline" onClick={() => applyPreset(p)}>{p.label.toLowerCase()}</button></span>))}</p>
           )}
         </div>
-        <div>
+        {kind === 'site_review' ? (
+          <div className="space-y-2 rounded-lg border border-line p-3">
+            <p className="text-[12.5px] text-muted">Sent when a site review of this project ends, scheduled or started by hand, with its counts and the most important new findings.</p>
+            <div className="flex flex-wrap gap-x-5 gap-y-1.5 text-[12.5px]">
+              {([['done', 'Finished reviews'], ['all', 'Finished and failed reviews']] as const).map(([v, label]) => (
+                <label key={v} className="flex cursor-pointer items-center gap-2">
+                  <input type="radio" name="trigger-reviews" className="accent-[var(--accent)]" checked={reviews === v} onChange={() => setReviews(v)} />{label}
+                </label>))}
+            </div>
+            {!siteReviews && <p className="text-[11.5px] text-faint">Site reviews are off for this WGO, so it won’t fire until an admin turns them on.</p>}
+          </div>
+        ) : <div>
           <div className="mb-1.5 text-[12px] font-medium text-muted">{kind === 'match' ? `When a new ${SCOPE_ROWS[scope]} matches all of` : `Look at ${SCOPE_ROWS[scope]}s matching (leave empty for all)`}</div>
           <div className="rounded-lg border border-line p-2.5">
             <FilterChips key={scope} scope={scope} value={filters} onChange={setFilters} />
             {!filters.length && kind === 'match' && <p className="mt-1.5 text-[11.5px] text-faint">Add at least one condition, {SCOPE_HINT[scope]}</p>}
             {hasVisitCond && kind === 'match' && <p className="mt-1.5 text-[11.5px] text-faint">Visit conditions look at a whole visit, so they need a trigger that fires when a number crosses a value or is unusual.</p>}
           </div>
-        </div>
-        {kind !== 'match' && (
+        </div>}
+        {isAggregate && (
           <div className="space-y-3 rounded-lg border border-line p-3">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <Field label="Measure">
@@ -295,14 +325,15 @@ function TriggerDialog({ open, initial, prefill, onClose }: { open: boolean; ini
               <div className="min-w-0 flex-1">
                 <div className="text-[12.5px] font-medium">{slackTemplate ? 'Your own Slack message' : 'Default Slack message'}</div>
                 <div className="text-[11.5px] text-faint">
-                  {slackTemplate ? `${slackTemplate.blocks.length} block${slackTemplate.blocks.length === 1 ? '' : 's'}, with the trigger’s details filled in` : 'Trigger name, a summary, the latest matches and a link to WGO'}
+                  {slackTemplate ? `${slackTemplate.blocks.length} block${slackTemplate.blocks.length === 1 ? '' : 's'}, with the trigger’s details filled in`
+                    : kind === 'site_review' ? 'Trigger name, the review’s counts, the most important new findings and a link to the review' : 'Trigger name, a summary, the latest matches and a link to WGO'}
                 </div>
               </div>
               <Button size="sm" onClick={() => setDesigning(true)}><Pencil size={12} />{slackTemplate ? 'Edit message' : 'Design message'}</Button>
             </div>
           )}
         </div>
-        <Field label="At most once per" hint={kind === 'match' ? 'Matches in between are counted and reported with the next notification' : 'If it keeps flapping, it notifies about firing at most this often'}>
+        <Field label="At most once per" hint={kind === 'match' ? 'Matches in between are counted and reported with the next notification' : kind === 'site_review' ? 'A review that ends sooner after the last notification isn’t reported' : 'If it keeps flapping, it notifies about firing at most this often'}>
           <select className="field" value={cooldown} onChange={(e) => setCooldown(Number(e.target.value))}>
             {COOLDOWNS.map((c) => <option key={c.s} value={c.s}>{c.label}</option>)}
           </select>
@@ -310,7 +341,7 @@ function TriggerDialog({ open, initial, prefill, onClose }: { open: boolean; ini
         {error && <p className="rounded-lg bg-bad/10 px-3 py-2 text-[12.5px] text-bad">{error}</p>}
       </div>
       <SlackMessageEditor open={designing} value={slackTemplate} onClose={() => setDesigning(false)} onSave={setSlackTemplate}
-        ctx={{ name, kind, scope, metric: aggregate?.metric ?? null, condition: aggregate?.condition ?? null, windowMinutes: aggregate?.windowMinutes ?? null, testTriggerId: savedToSlack ? initial!.id : undefined }} />
+        ctx={{ name, kind, scope, metric: aggregate?.metric ?? null, condition: definition.condition ?? null, windowMinutes: aggregate?.windowMinutes ?? null, testTriggerId: savedToSlack ? initial!.id : undefined }} />
     </Dialog>
   );
 }
@@ -359,7 +390,8 @@ function TriggerRow({ t, onEdit }: { t: Trigger; onEdit: () => void }) {
           <span className="text-[12px] text-muted"><DestinationLabel t={t} />{t.slackTemplate && <span className="text-faint">, own message</span>}</span>
           <span className="text-[11.5px] text-faint">at most every {cooldownLabel(t.cooldownSeconds).toLowerCase().replace('every match', 'match')}</span>
         </div>
-        {t.kind !== 'match' && <div className="text-[12.5px] text-muted">{describeAggregate(t)}</div>}
+        {t.kind === 'site_review' ? <div className="text-[12.5px] text-muted">{describeReviewTrigger(t)}</div>
+          : t.kind !== 'match' && <div className="text-[12.5px] text-muted">{describeAggregate(t)}</div>}
         {t.filters.length > 0 && <div className="text-[12px] text-muted">{t.kind !== 'match' && 'Counting rows where '}{t.filters.map(describeFilter).join(' and ')}</div>}
         {t.status && t.enabled && (
           <div className="flex items-center gap-2 text-[12px]">
@@ -532,14 +564,16 @@ export function TriggersPage() {
   const toast = useToast();
   const qc = useQueryClient();
   const triggers = useTriggers(project.id);
+  const siteReviews = useFeatures().siteReview;
   const [dialog, setDialog] = useState<{ open: boolean; t: Trigger | null; prefill: Prefill }>({ open: false, t: null, prefill: NO_PREFILL });
 
   // "Create trigger" from a filter bar, a table row or a goal lands here with ?new=1&scope=…&pf=<filters JSON>[&name=…]
-  // (older links: the events filters in ?f=)
+  // (older links: the events filters in ?f=); site review setup with ?new=1&kind=site_review
   const wantsNew = route.params.get('new') === '1';
   const prefill = useMemo((): Prefill => {
     const raw = route.params.get('scope');
     const scope: FilterScope = raw === 'logs' || raw === 'spans' ? raw : 'events';
+    if (route.params.get('kind') === 'site_review') return { scope: 'events', filters: [], kind: 'site_review' };
     return { scope, filters: decodeFilters(route.params.get('pf') ?? route.params.get(FILTER_PARAM.events)), name: route.params.get('name') || undefined };
   }, [route.params]);
   useEffect(() => {
@@ -567,7 +601,7 @@ export function TriggersPage() {
   return (
     <div className="space-y-4">
       <div className="flex flex-col items-start gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
-        <p className="text-[13px] text-muted">Get a Slack message or webhook call when new events, logs or spans match your filters, when a number crosses a value (no pageviews in 30 minutes, p95 over a second) or when a number is unusual for the time of day.</p>
+        <p className="text-[13px] text-muted">Get a Slack message or webhook call when new events, logs or spans match your filters, when a number crosses a value (no pageviews in 30 minutes, p95 over a second) or when a number is unusual for the time of day{siteReviews ? ', and when a site review finishes' : ''}.</p>
         <Button variant="primary" className="shrink-0" onClick={() => setDialog({ open: true, t: null, prefill: NO_PREFILL })}><Plus size={15} />New trigger</Button>
       </div>
       <Card className="overflow-hidden">

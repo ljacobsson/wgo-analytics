@@ -147,6 +147,47 @@ d('triggers (PostgreSQL)', async () => {
     await T.deleteTrigger(pid, t.id);
   });
 
+  it('notifies site_review triggers when a review ends, failed reviews only when asked', async () => {
+    const dest = { type: 'webhook' as const, url: 'https://example.com/reviews' };
+    await expect(T.createTrigger(pid, 'me@x.test', { name: 'x', kind: 'site_review', filters: [{ field: 'type', op: 'eq', value: 'error' }], destination: dest })).rejects.toThrow(/no filters/);
+    await expect(T.createTrigger(pid, 'me@x.test', { name: 'x', kind: 'site_review', scope: 'logs', filters: [], destination: dest })).rejects.toThrow(/no scope/);
+    await expect(T.createTrigger(pid, 'me@x.test', { name: 'x', kind: 'site_review', filters: [], condition: { reviews: 'some' } as never, destination: dest })).rejects.toThrow(/reviews/);
+    const done = await T.createTrigger(pid, 'me@x.test', { name: 'Review finished', kind: 'site_review', filters: [], destination: dest, cooldownSeconds: 0 }, 'https://wgo.example.com');
+    expect(done).toMatchObject({ kind: 'site_review', condition: { reviews: 'done' }, metric: null, windowMinutes: null, status: null });
+    const all = await T.createTrigger(pid, 'me@x.test', { name: 'Any review', kind: 'site_review', filters: [], condition: { reviews: 'all' }, cooldownSeconds: 3600,
+      destination: { type: 'slack', integrationId: '00000000-0000-4000-8000-00000000510c' } }, 'https://wgo.example.com');
+    await expect(T.updateTrigger(pid, 'me@x.test', done.id, { kind: 'match' })).rejects.toThrow(/kind can/);
+
+    const notice = {
+      id: randomUUID(), status: 'done' as const, trigger: 'scheduled' as const, origin: 'https://shop.test', pages: 24, found: 6, stillOpen: 7, resolved: 1,
+      overview: 'Typos on /pricing.', error: null, findings: [{ id: randomUUID(), title: 'Typo <here>', severity: 'high' as const, category: 'language' as const, path: '/pricing' }],
+    };
+    sent.length = 0;
+    // ingest never fires them
+    expect(await T.evaluateTriggers(pid, batch([{ t: 'pageview' }]).map(toApiEvent))).toBe(0);
+    expect(await T.notifySiteReview(pid, notice)).toBe(2);
+    expect(sent).toHaveLength(2);
+    const hook = JSON.parse(sent.find((s) => s.url === dest.url)!.body) as TriggerWebhookPayload;
+    expect(hook).toMatchObject({ kind: 'site_review', siteReview: notice, url: `https://wgo.example.com/#/p/${pid}/site-review`, events: [] });
+    const slack = JSON.parse(sent.find((s) => s.url.startsWith('https://hooks.slack.com'))!.body) as { text: string; blocks: Array<{ text?: { text: string } }> };
+    expect(slack.text).toContain('Site review of https://shop.test: 6 new findings, 7 still open, 1 resolved (24 pages reviewed).');
+    expect(slack.blocks.map((b) => b.text?.text ?? '').join('\n')).toContain('🔴 Typo &lt;here&gt; (`/pricing`)');
+
+    // a failed review: only the trigger that wants failed ones, and that one is inside its cooldown now
+    sent.length = 0;
+    expect(await T.notifySiteReview(pid, { ...notice, status: 'failed', error: 'The site was down' })).toBe(0);
+    await query('UPDATE triggers SET last_fired_at = NULL WHERE project_id = $1 AND id = $2', [pid, all.id]);
+    expect(await T.notifySiteReview(pid, { ...notice, status: 'failed', error: 'The site was down' })).toBe(1);
+    expect(JSON.parse(sent[0].body).text).toContain('failed: The site was down');
+
+    // test notifications carry an example review
+    sent.length = 0;
+    expect((await T.testTrigger(pid, done.id)).ok).toBe(true);
+    expect(JSON.parse(sent[0].body)).toMatchObject({ test: true, kind: 'site_review', siteReview: { status: 'done', found: 6 } });
+    await T.deleteTrigger(pid, done.id);
+    await T.deleteTrigger(pid, all.id);
+  });
+
   it('records delivery failures instead of throwing', async () => {
     fetchMock.mockImplementationOnce(async () => new Response('channel_not_found', { status: 404 }));
     const t = await T.createTrigger(pid, 'me@x.test', { name: 'Broken', filters: [{ field: 'type', op: 'eq', value: 'pageview' }], destination: { type: 'webhook', url: 'https://example.com/gone' } });

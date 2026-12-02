@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import type { Member, Project, Role, UploadKey } from '../contract';
+import type { Member, Project, Role, ServerKey, UploadKey } from '../contract';
 import { allowlistMessage, emailAllowed } from './allowlist';
 import { devTrafficOf, forgetDevHosts, parseDevTraffic } from './devTraffic';
 import { HttpError } from './http';
@@ -52,6 +52,45 @@ export async function projectIdForUploadKey(key: string | undefined): Promise<st
   const projectId = rows[0]?.id ?? null;
   uploadKeyCache.set(key, { projectId, exp: Date.now() + (projectId ? 30_000 : 5_000) });
   if (uploadKeyCache.size > 500) uploadKeyCache.delete(uploadKeyCache.keys().next().value!);
+  return projectId;
+}
+
+// ---- server key: the secret for a project's own backend (handlers/privacy.ts), owners only, like the upload key ----
+
+export function generateServerKey(): string {
+  const bytes = randomBytes(32);
+  let out = 'sk_';
+  for (const b of bytes) out += KEY_ALPHABET[b % KEY_ALPHABET.length];
+  return out;
+}
+
+export async function getServerKey(email: string, projectId: string): Promise<ServerKey> {
+  await requireOwner(email, projectId);
+  const rows = await query<{ server_key: string | null }>('SELECT server_key FROM projects WHERE id = $1', [projectId]);
+  if (rows[0]?.server_key) return { serverKey: rows[0].server_key };
+  await query('UPDATE projects SET server_key = $2 WHERE id = $1 AND server_key IS NULL', [projectId, generateServerKey()]);
+  const again = await query<{ server_key: string }>('SELECT server_key FROM projects WHERE id = $1', [projectId]);
+  return { serverKey: again[0].server_key };
+}
+
+export async function rotateServerKey(email: string, projectId: string): Promise<ServerKey> {
+  await requireOwner(email, projectId);
+  const key = generateServerKey();
+  await query('UPDATE projects SET server_key = $2 WHERE id = $1', [projectId, key]);
+  serverKeyCache.clear();
+  return { serverKey: key };
+}
+
+const serverKeyCache = new Map<string, { projectId: string | null; exp: number }>();
+
+export async function projectIdForServerKey(key: string | undefined): Promise<string | null> {
+  if (!key || !/^sk_[A-Za-z0-9]{20,80}$/.test(key)) return null;
+  const hit = serverKeyCache.get(key);
+  if (hit && hit.exp > Date.now()) return hit.projectId;
+  const rows = await query<{ id: string }>('SELECT id FROM projects WHERE server_key = $1 LIMIT 1', [key]);
+  const projectId = rows[0]?.id ?? null;
+  serverKeyCache.set(key, { projectId, exp: Date.now() + (projectId ? 30_000 : 5_000) });
+  if (serverKeyCache.size > 500) serverKeyCache.delete(serverKeyCache.keys().next().value!);
   return projectId;
 }
 
@@ -169,6 +208,7 @@ export async function rotateKey(email: string, projectId: string): Promise<Proje
 export const PROJECT_CONFIG_TABLES = [
   'project_members', 'kiosks', 'triggers', 'integrations', 'saved_views', 'goals', 'click_aliases', 'recording_settings',
   'error_suppressions', 'budgets', 'destinations', 'slack_workspaces', 'dashboards', 'fix_settings', 'fix_repos', 'surveys',
+  'search_console',
 ] as const;
 
 /**

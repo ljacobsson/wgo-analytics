@@ -3,6 +3,7 @@ import type { InstallFeatures, InstallSettings } from '../contract';
 import { requireAdmin } from './admins';
 import { HttpError } from './http';
 import { fixAgentOn, getSecret, getSetting, mcpOn, putSecret, setSetting, siteReviewOn, slackApp, type McpSetting, type SlackAppSetting } from './installSettings';
+import { adsAvailable } from './googleAds/connection';
 import { createAppUrl, redirectUrl } from './slack';
 
 /**
@@ -11,8 +12,8 @@ import { createAppUrl, redirectUrl } from './slack';
  */
 
 export async function features(): Promise<InstallFeatures> {
-  const [fixAgent, mcp, slack, siteReview] = await Promise.all([fixAgentOn(), mcpOn(), slackApp(), siteReviewOn()]);
-  return { fixAgent, mcp, slackApp: !!slack, siteReview };
+  const [fixAgent, mcp, slack, siteReview, googleAds] = await Promise.all([fixAgentOn(), mcpOn(), slackApp(), siteReviewOn(), adsAvailable()]);
+  return { fixAgent, mcp, slackApp: !!slack, siteReview, googleAds };
 }
 
 export async function getInstall(email: string, apiDomain: string, dashboard: string | null): Promise<InstallSettings> {

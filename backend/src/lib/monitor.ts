@@ -97,7 +97,7 @@ async function baselineValues(pid: string, d: Definition, w: { from: Date; to: D
 export function fires(value: number | null, c: TriggerCondition, metric: TriggerMetric, b: Omit<Baseline, 'hour' | 'at'> | null): boolean {
   if (value === null) return false;
   if ('op' in c) return c.op === 'above' ? value > c.value : value < c.value;
-  if (!b) return false;
+  if (!b || !('direction' in c)) return false;
   const high = value > b.high, low = value < b.low;
   const hit = c.direction === 'up' ? high : c.direction === 'down' ? low : high || low;
   return hit && (!isCount(metric) || Math.abs(value - b.median) >= MIN_COUNT_CHANGE);
@@ -117,7 +117,7 @@ export async function evaluate(t: TriggerRow, now = Date.now()): Promise<'ok' | 
   const value = await metricValue(t.project_id, d, w);
   let baseline = t.baseline as Baseline | null;
   const c = t.condition!;
-  if (!('op' in c)) {
+  if ('direction' in c) {
     const hour = Math.floor(w.to.getTime() / HOUR);
     if (!baseline || baseline.hour !== hour) {
       const range = usualRange(await baselineValues(t.project_id, d, w), isCount(d.metric), c.sensitivity);
@@ -168,7 +168,7 @@ export async function runMonitor(now = Date.now(), deadline = Date.now() + 50_00
 /** POST /triggers/preview: the number right now for an unsaved definition, and whether it would fire. */
 export async function previewTrigger(pid: string, body: Partial<TriggerInput>, now = Date.now()): Promise<TriggerPreview> {
   const kind = kindOf({ kind: body.kind ?? null });
-  if (kind === 'match') throw new HttpError(400, 'Only threshold and anomaly triggers have a preview');
+  if (kind !== 'threshold' && kind !== 'anomaly') throw new HttpError(400, 'Only threshold and anomaly triggers have a preview');
   const scope = body.scope ?? 'events';
   const agg = validateAggregate(kind, scope, body);
   const filters = Array.isArray(body.filters) ? body.filters : [];
@@ -177,7 +177,7 @@ export async function previewTrigger(pid: string, body: Partial<TriggerInput>, n
   const w = windowOf(agg.windowMinutes!, now);
   const c = agg.condition!;
   const [value, past] = await Promise.all([metricValue(pid, d, w), 'op' in c ? Promise.resolve(null) : baselineValues(pid, d, w)]);
-  const range = past && !('op' in c) ? usualRange(past, isCount(d.metric), c.sensitivity) : null;
+  const range = past && 'direction' in c ? usualRange(past, isCount(d.metric), c.sensitivity) : null;
   return {
     value, fires: fires(value, c, d.metric, range), baseline: range ? { median: range.median, low: range.low, high: range.high, days: range.days } : null,
     window: { from: w.from.toISOString(), to: w.to.toISOString() },

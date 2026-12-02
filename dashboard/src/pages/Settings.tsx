@@ -5,6 +5,7 @@ import type { Project } from '../api/contract';
 import { useProject } from '../lib/project';
 import { Badge, Button, Card, CardHeader, CopyButton, Dialog, Skeleton, useToast } from '../ui/kit';
 import { Install } from './Install';
+import { PersonalDataCard } from './PersonalData';
 import { relTime } from '../lib/format';
 
 export function SettingsPage() {
@@ -67,6 +68,8 @@ export function SettingsPage() {
         <CardHeader title="Install" sub="Ready-to-paste snippets with your write key filled in." />
         <div className="px-4 pb-4"><Install project={project} /></div>
       </Card>
+
+      {owner && <PersonalDataCard pid={project.id} />}
 
       {owner && <DeleteProjectCard project={project} />}
 

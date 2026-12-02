@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { AnalyticsEvent, Span, TriggerWebhookPayload } from '../src/contract';
-import { defaultSlackTemplate, renderSlackTemplate, sampleAggregate, sampleRows, slackMessage, slackTemplateProblem } from '../src/lib/slackTemplate';
+import { defaultSlackTemplate, renderSlackTemplate, sampleAggregate, sampleRows, sampleSiteReview, slackMessage, slackTemplateProblem } from '../src/lib/slackTemplate';
 
 const ev = (over: Partial<AnalyticsEvent> = {}): AnalyticsEvent => ({
   id: 'e1', type: 'error', ts: '2026-11-16T12:00:00.000Z', sessionId: 's', anonId: 'a', userId: 'u1', url: null, path: '/cart',
@@ -79,6 +79,22 @@ describe('Slack message templates', () => {
     expect(render([md('{{state}} {{value}} | {{summary}} | {{matches_list}}|')], p)).toEqual([md('firing 30 | Count in the last 15 minutes is 30, above 20. Project *Shop &amp; co*. | |')]);
     const resolved = { ...base, ...sampleAggregate({ kind: 'threshold', scope: 'events', metric: { agg: 'count' }, condition: { op: 'above', value: 20 }, windowMinutes: 15 }, 'resolved') } as TriggerWebhookPayload;
     expect(render([{ type: 'header', text: { type: 'plain_text', text: '{{headline}}' } }, md('{{explanation}}')], resolved)).toEqual([{ type: 'header', text: { type: 'plain_text', text: '✅ Resolved Checkout errors' } }]);
+  });
+
+  it('has site review variables and a default message for them', () => {
+    const p: TriggerWebhookPayload = { ...base, trigger: { id: 't', name: 'Nightly review' }, ...sampleSiteReview('https://shop.test') };
+    const r = p.siteReview!;
+    expect(render([md('{{review.found}} new, {{review.stillOpen}} open, {{review.resolved}} fixed on {{review.origin}} ({{review.status}})')], p))
+      .toEqual([md(`${r.found} new, ${r.stillOpen} open, ${r.resolved} fixed on https://shop.test (done)`)]);
+    const msg = slackMessage(p);
+    expect(msg.text).toBe('🔎 Nightly review: Site review of https://shop.test: 6 new findings, 7 still open, 1 resolved (24 pages reviewed).');
+    expect(msg.blocks[0]).toEqual({ type: 'header', text: { type: 'plain_text', text: '🔎 Nightly review', emoji: true } });
+    expect(JSON.stringify(msg.blocks[2])).toContain('🔴 Most visitors never reach the plans table (`/pricing`)');
+    expect(JSON.stringify(msg.blocks[2])).toContain('…and 3 more');
+    expect(JSON.stringify(msg.blocks[3])).toContain('Open the review');
+    const failed = slackMessage({ ...p, ...sampleSiteReview('https://shop.test', 'failed') });
+    expect(failed.text).toMatch(/^⚠️ Nightly review: The site review of https:\/\/shop.test failed: Example: no page/);
+    expect(failed.blocks).toHaveLength(3); // no findings: that block is left out
   });
 
   it('keeps the default message when a design renders to nothing', () => {

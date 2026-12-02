@@ -172,7 +172,9 @@ trigger** in the filter bar), from any event (**Create trigger from this event**
   before.
 - **Threshold and anomaly triggers:** besides each matching event, a trigger can fire when a number crosses a value
   ("no pageviews in 30 minutes", "p95 above 1 s") or is unusual for the time of day, checked every minute. It
-  notifies when it starts firing and when it resolves, with the explanation included.
+  notifies when it starts firing and when it resolves, with the explanation included. With
+  [Site reviews](#site-review-an-agent-that-reviews-your-website-opt-in) on, a trigger can also fire when a site
+  review finishes.
 - **Uptime checks:** WGO fetches a URL every 1, 5 or 15 minutes from the region it runs in, and checks the status
   code, the timeout and, optionally, text in the body. A check goes down after two failures in a row. Each change
   is a `wgo.uptime` event, so a trigger can send it to Slack or a webhook.
@@ -266,9 +268,15 @@ what visitors actually do. It reports findings you can act on:
 | **Performance** | Pages with poor real-user Web Vitals (from WGO's own data), very heavy pages, large fonts or bundles every page loads |
 | **Broken** | Pages visitors still reach that answer 404, broken links and images, failing requests |
 
-- **Start one by hand or on a schedule** (weekly or monthly, at an hour in your time zone). Each finding has a
-  severity and the page's pageviews, so the list starts with what matters. A later review checks earlier findings
-  again: fixed ones are marked resolved, dismissed ones are never reported again.
+- **Start one by hand or on a schedule** (daily, weekly or monthly, at an hour in your time zone). Each finding has a
+  severity and the page's pageviews, so the list starts with what matters. The Report tab lists each review's new
+  findings on their own. A later review checks earlier findings again: fixed ones are marked resolved, dismissed ones
+  are never reported again.
+- **A few at a time:** owners can cap the new findings per review (say 5 for a nightly review). The fixed checks get at
+  most half, most severe and most viewed first; the agent is asked for the most important ones and can't report more;
+  room it leaves goes to the next fixed checks. What's left out turns up in a later review.
+- **Hear when it's done:** a trigger of the kind **When a site review finishes** posts to Slack or a webhook with the
+  review's counts and its most important new findings (failed reviews too, if you want them).
 - **Choose what it looks at:** setup crawls the site (the most visited pages, the sitemap, then links) and keeps the
   result for 3 hours, so you can try path patterns to leave out (`/blog/**`, `/tag/*`, `*?page=*`) and see right away
   which pages they hit. Owners also set how many pages a review reads (25 by default, up to 100), the categories,

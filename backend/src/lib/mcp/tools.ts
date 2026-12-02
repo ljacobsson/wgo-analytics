@@ -15,6 +15,7 @@ import { OPS } from '../filters';
 import { BREAKDOWN_DIMS } from '../rollups';
 import * as M from '../monitor';
 import * as DST from '../destinations';
+import * as ER from '../erasures';
 import * as S from '../slack';
 import * as T from '../triggers';
 import { HttpError } from '../http';
@@ -25,6 +26,9 @@ import * as QRY from '../query';
 import * as D from '../dashboards';
 import * as FX from '../fixes';
 import * as SR from '../siteReviews';
+import * as GSC from '../searchConsole';
+import * as ADP from '../googleAds/plans';
+import * as ADR from '../googleAds/report';
 import { randomUUID } from 'node:crypto';
 import { normalizeMapFile, normalizeRelease, UPLOAD_URL_TTL_SECONDS, uploadUrl } from '../sourcemaps';
 
@@ -70,7 +74,7 @@ script, with no code change; 'paused' and 'draft' hide it. survey_results has th
 rate and the latest responses. Answers are kept until the survey is deleted.
 Triggers (alerts) notify a webhook or a connected Slack channel: on every new matching event, log or span
 (kind "match"), when a number over a window crosses a value ("threshold"), or when it's unusual for the time of
-day ("anomaly"). list_triggers shows them and the Slack channels you can send to; preview_trigger shows what a
+day ("anomaly"), or when a site review finishes ("site_review"). list_triggers shows them and the Slack channels you can send to; preview_trigger shows what a
 threshold/anomaly trigger would see right now; create_trigger saves one; test_trigger sends a sample notification.
 A trigger can design its own Slack message (slackTemplate: Block Kit blocks with {{variables}}).
 Any number across all of it (web events, Web Vitals, goals, spans, logs, OpenTelemetry metrics, uptime checks), as a
@@ -84,7 +88,18 @@ reports findings by category (language, seo_geo, content, conversion, accessibil
 the page, evidence, a suggestion and, for text fixes, the exact current and corrected text. get_site_review gives the
 latest review's open findings. To implement findings in the site's code (e.g. in Claude Code in its repository), make
 the changes, then mark them done with update_site_findings; or hand them to the GitHub Agent with start_fix_run
-findingIds. start_site_review starts a new review (it costs model tokens; only when asked).`;
+findingIds. start_site_review starts a new review (it costs model tokens; only when asked).
+Google Search Console (when a project owner connected it in the dashboard): search_console puts Google's clicks,
+impressions, CTR and average position next to what the visitors Google Search sent did on the site (visits, bounces,
+goal conversions, JavaScript errors), per day, per landing page and per query.
+Google Ads (when a project owner connected it in the dashboard): google_ads_campaigns gives each campaign's spend,
+clicks and conversions (Google Ads' and the WGO goals its visitors reached) with a verdict (working, limited by budget,
+weak, not converting, too little data), and this month's spend against the owner's monthly budget. start_google_ads_plan
+has an agent propose budget changes within that budget (it costs model tokens; only when asked); get_google_ads_plan
+shows them. Only project owners apply changes to Google Ads, in the dashboard: never claim a change was made.
+GDPR requests (project owners only): erase_user deletes one person's data (mode "delete") or de-identifies it (mode
+"deidentify": events kept under a pseudonym, without location; pseudonymised, not anonymous). Always ask which mode the
+user wants; never pick one. The maintenance job carries it out within about 15 minutes; list_erasure_requests shows status.`;
 
 const RANGE_RE = /^(\d+)\s*(m|h|d)$/i;
 const UNIT_MS = { m: 60_000, h: 3_600_000, d: 86_400_000 } as const;
@@ -162,7 +177,7 @@ const slackTemplate = z.object({
 
 const triggerShape = {
   name: z.string().min(1).max(120).describe('Trigger name, 1-120 characters'),
-  filters: z.array(anyFilter).max(20).describe('Rows to watch, all filters must match. At least one for match triggers; threshold/anomaly may pass [] to watch every row of the scope'),
+  filters: z.array(anyFilter).max(20).describe('Rows to watch, all filters must match. At least one for match triggers; threshold/anomaly may pass [] to watch every row of the scope; site_review takes []'),
   destination: z.union([
     z.object({ type: z.literal('webhook'), url: z.string().url().describe('Public https URL. hooks.slack.com URLs get a Slack-formatted message; others get JSON signed with X-WGO-Signature (HMAC-SHA256 with signingSecret)') }),
     z.object({ type: z.literal('slack'), integrationId: z.string().describe('A Slack channel id from list_triggers.slackChannels') }),
@@ -177,12 +192,13 @@ const triggerShape = {
   condition: z.union([
     z.object({ op: z.enum(['above', 'below']), value: z.number() }),
     z.object({ direction: z.enum(['up', 'down', 'either']), sensitivity: z.enum(['low', 'medium', 'high']) }),
-  ]).optional().describe('threshold: {op, value}, e.g. {op: "below", value: 1} = nothing arrived. anomaly: {direction, sensitivity}'),
+    z.object({ reviews: z.enum(['done', 'all']) }),
+  ]).optional().describe('threshold: {op, value}, e.g. {op: "below", value: 1} = nothing arrived. anomaly: {direction, sensitivity}. site_review: {reviews: "done"} (default) for finished reviews, {reviews: "all"} for failed ones too'),
   windowMinutes: z.number().int().optional().describe(`threshold/anomaly only: one of ${TRIGGER_WINDOWS.join(', ')}`),
   slackTemplate: slackTemplate.nullable().optional().describe('Its own Slack message, used when it notifies Slack; omit (or null) for the default message'),
 };
 const triggerScope = z.enum(['events', 'logs', 'spans']).optional().describe('What it watches (default events): product events, OpenTelemetry logs or spans');
-const triggerKind = z.enum(['match', 'threshold', 'anomaly']).optional().describe('Default match');
+const triggerKind = z.enum(['match', 'threshold', 'anomaly', 'site_review']).optional().describe('Default match');
 
 /** Only one-off webhook triggers sign with their own secret (saved webhooks use the destination's), so only they show it. */
 const publicTrigger = ({ signingSecret, ...t }: Trigger) => (t.destination.type === 'webhook' ? { ...t, signingSecret } : t);
@@ -794,7 +810,7 @@ export function buildMcpServer(email: string, origin?: string, ingestOrigin?: st
   projectTool(
     'create_trigger',
     'Create a trigger (alert)',
-    `Saves a trigger shared with all project members. Kinds: "match" notifies on every new row matching all \`filters\` (checked as data arrives), e.g. errors on /checkout: scope events, filters [{field: "type", op: "eq", value: "error"}, {field: "path", op: "starts_with", value: "/checkout"}]. "threshold" notifies when \`metric\` over the last \`windowMinutes\` crosses \`condition\` and again when it resolves (checked every minute), e.g. no pageviews in 30 minutes: filters [{field: "type", op: "eq", value: "pageview"}], metric {agg: "count"}, condition {op: "below", value: 1}, windowMinutes 30. "anomaly" notifies when the metric is unusual for the time of day compared with the previous 7 days (needs 3 days of data). Scope and kind can't be changed later. Notifications go to a saved destination from list_triggers.destinations (pass its \`ref\`), or a one-off public https webhook URL. Check list_triggers first: calling this twice creates two triggers. A one-off webhook trigger's result has signingSecret for verifying X-WGO-Signature; saved webhooks sign with the destination's secret. test_trigger sends a sample notification.`,
+    `Saves a trigger shared with all project members. Kinds: "match" notifies on every new row matching all \`filters\` (checked as data arrives), e.g. errors on /checkout: scope events, filters [{field: "type", op: "eq", value: "error"}, {field: "path", op: "starts_with", value: "/checkout"}]. "threshold" notifies when \`metric\` over the last \`windowMinutes\` crosses \`condition\` and again when it resolves (checked every minute), e.g. no pageviews in 30 minutes: filters [{field: "type", op: "eq", value: "pageview"}], metric {agg: "count"}, condition {op: "below", value: 1}, windowMinutes 30. "anomaly" notifies when the metric is unusual for the time of day compared with the previous 7 days (needs 3 days of data). "site_review" notifies when a site review of the project finishes, with its counts and the most important new findings: filters [], no scope, metric or window. Scope and kind can't be changed later. Notifications go to a saved destination from list_triggers.destinations (pass its \`ref\`), or a one-off public https webhook URL. Check list_triggers first: calling this twice creates two triggers. A one-off webhook trigger's result has signingSecret for verifying X-WGO-Signature; saved webhooks sign with the destination's secret. test_trigger sends a sample notification.`,
     { scope: triggerScope, kind: triggerKind, ...triggerShape },
     async (pid, a) => publicTrigger(await T.createTrigger(pid, email, a as never, origin)),
     TRIGGER_CREATE,
@@ -880,6 +896,60 @@ export function buildMcpServer(email: string, origin?: string, ingestOrigin?: st
       const c = await G.conversions(pid, { ...windowParams(a), series: '0' });
       return { ...c, goals: c.goals.map(({ series: _s, ...g }) => ({ ...g, rate: c.sessions ? g.sessions / c.sessions : null })) };
     },
+  );
+
+  projectTool(
+    'search_console',
+    'Google Search: Search Console next to visits',
+    'Google Search Console numbers (clicks, impressions, CTR, average position) next to what the visitors Google Search sent did on the site. `series`: per day (Pacific Time, as Search Console counts), Search Console\'s numbers and `visits` (sessions that landed from Google Search; null before the raw events still stored). `pages`: per landing page over the days both have (`compareFrom`-`compareTo`), clicks vs visits, `bounces` (viewed one page and clicked nothing), `conversions` on a goal (`goalId`, default the first goal) and `errorSessions` (hit a JavaScript error). `queries`: top search queries with their main landing page and `estConversions` (clicks per page × that page\'s conversion rate from Google, an estimate: Google doesn\'t pass the query). With `path`, only the queries landing on that page. Search Console is a day or two behind (`searchThrough`). Default window: the last 28 days. Fails when the project hasn\'t connected Search Console (the dashboard\'s Google Search page).',
+    {
+      ...windowShape,
+      goalId: z.string().optional().describe('Goal id (list_goals) to count conversions for; default the first goal, "none" for none'),
+      path: z.string().optional().describe('Only the queries that land on this page path, e.g. "/pricing"'),
+    },
+    async (pid, a) => {
+      const setup = await GSC.setup(await P.getProject(email, pid), email);
+      if (!setup.connection?.siteUrl) throw new HttpError(409, 'Search Console isn’t connected for this project: a project owner connects it on the Google Search page of the dashboard');
+      // Search Console is days behind, so without a window: the last 28 days, as in Search Console itself
+      const q = { ...windowParams(a.range || a.from || a.to ? a : { range: '28d' }), goal: a.goalId };
+      if (a.path) return { siteUrl: setup.connection.siteUrl, queries: await GSC.pageQueries(pid, { ...q, path: a.path }) };
+      const { series, pages, queries, ...rest } = await GSC.report(pid, q);
+      return { siteUrl: setup.connection.siteUrl, ...rest, series, pages: pages.slice(0, 100), queries: queries.slice(0, 100) };
+    },
+  );
+
+  projectTool(
+    'google_ads_campaigns',
+    'Google Ads campaigns and what they bring',
+    'The project\'s Google Ads campaigns over a window (default the last 30 days; days in the Ads account\'s time zone): spend, impressions, clicks, Google Ads conversions and value, and the WGO goal conversions of the visits each campaign sent (matched by utm_campaign; `judgedBy` says which conversions the verdicts use), cost per conversion, ROAS, search impression share lost to budget and rank, daily budget, and a `verdict` with its `reason`. `month`: this month\'s spend, the monthly budget and where the month ends up at the current daily budgets. `attribution`: how many Google Ads visits WGO could match to a campaign. Fails when the project hasn\'t connected Google Ads (the dashboard\'s Google Ads page).',
+    { ...windowShape },
+    async (pid, a) => {
+      const { series, ...rest } = await ADR.report(pid, windowParams(a));
+      return { ...rest, series: series.map(({ day, cost, clicks, conversions, goalConversions }) => ({ day, cost, clicks, conversions, goalConversions })) };
+    },
+  );
+
+  projectTool(
+    'get_google_ads_plan',
+    'Google Ads budget plan',
+    'A Google Ads budget plan (the latest when planId is left out): its status, the agent\'s overview, the month\'s numbers it planned with, and each proposed change (a campaign budget\'s daily amount before and after, or pausing / enabling a campaign) with its reason, expected effect and status (proposed, applied, dismissed, undone, failed). Owners apply changes in the dashboard.',
+    { planId: z.string().optional().describe('Plan id; default the latest') },
+    async (pid, a) => {
+      if (a.planId) return ADP.getPlan(pid, a.planId);
+      const [latest] = await ADP.listPlans(pid);
+      if (!latest) throw new HttpError(404, 'This project has no Google Ads plans yet');
+      const { steps: _steps, ...plan } = latest;
+      return plan;
+    },
+  );
+
+  projectTool(
+    'start_google_ads_plan',
+    'Start a Google Ads budget plan',
+    'Has an agent look at the last 30 days of the project\'s Google Ads campaigns and propose budget changes within the monthly budget the owner set, taking a minute or two; get_google_ads_plan shows it when done. It changes nothing in Google Ads: owners apply the changes in the dashboard. Needs a connected account and a monthly budget. Each plan costs model tokens, so only start one when asked to.',
+    {},
+    async (pid) => ADP.startPlan(pid, email, 'mcp'),
+    CREATE,
   );
 
   projectTool(
@@ -1219,6 +1289,33 @@ export function buildMcpServer(email: string, origin?: string, ingestOrigin?: st
       return { deleted: a.dashboardId };
     },
     DELETE,
+  );
+
+  projectTool(
+    'erase_user',
+    'Delete or de-identify a person\'s data',
+    'Files a GDPR request for one person (project owners only), carried out within about 15 minutes. mode "delete" removes their events, visitor days, recordings, survey responses and identity pairs. mode "deidentify" keeps their events with every id replaced by a pseudonym and no location or identify() traits, so totals don\'t change; that is pseudonymised data, not anonymous data. Recordings and survey responses are deleted in both modes. Ask the user which mode they want. Give userId (what identify() was given; covers the user\'s anonymous ids too) or anonId for a visitor who never identified. Filing again returns the open request; a delete after a completed deidentify is refused.',
+    {
+      userId: z.string().max(256).optional().describe('The identified user id'),
+      anonId: z.string().max(256).optional().describe('Anonymous id of a visitor who never identified'),
+      mode: z.enum(['delete', 'deidentify']).describe('delete: remove the data; deidentify: keep events under a pseudonym'),
+    },
+    async (pid, a) => {
+      await P.requireOwner(email, pid);
+      return ER.createErasure(pid, a, email);
+    },
+    { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
+  );
+
+  projectTool(
+    'list_erasure_requests',
+    'List GDPR requests',
+    'The project\'s delete and de-identify requests, newest first (project owners only): mode, status (pending, done, failed), who filed it, and counts of what was changed. The subject is only shown until the request is done; after that only its keyed hash remains.',
+    {},
+    async (pid) => {
+      await P.requireOwner(email, pid);
+      return ER.listErasures(pid);
+    },
   );
 
   return server;

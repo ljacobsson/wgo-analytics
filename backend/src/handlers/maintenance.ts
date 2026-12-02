@@ -1,8 +1,10 @@
 import type { Context } from 'aws-lambda';
 import { checkBudgets } from '../lib/budgets';
+import { runErasures } from '../lib/erasures';
 import { reportCluster } from '../lib/cluster';
 import { purgeDeletedProjects } from '../lib/purge';
 import { runRetention } from '../lib/retention';
+import { runSearchSync } from '../lib/searchConsole';
 import { detectSites } from '../lib/sites';
 import { runRerolls, runRollups, runSignalCounts } from '../lib/rollups';
 import { moveLegacyRows, runCompaction } from '../lib/store/maintain';
@@ -21,6 +23,11 @@ export async function handler(_event: unknown, context: Context): Promise<object
   const purge = await purgeDeletedProjects(Math.min(deadline, Date.now() + 3 * 60_000));
   // merging gets a share of the run, so rollups and retention always get time too
   const compaction = await runCompaction(Math.min(deadline, Date.now() + 4 * 60_000));
+  // GDPR requests (lib/erasures.ts): after compaction, so the two never rewrite the same files; a share of the run
+  const erasures = await runErasures(Math.min(deadline, Date.now() + 3 * 60_000)).catch((err) => {
+    console.error('erasures failed', err);
+    return null;
+  });
   const rollups = await runRollups(deadline);
   // spans, logs and metric points per hour (the Costs page); a first run backfills a day per pass, with a share of the run
   const signals = await runSignalCounts(Math.min(deadline, Date.now() + 3 * 60_000));
@@ -42,9 +49,14 @@ export async function handler(_event: unknown, context: Context): Promise<object
     console.warn('detecting sites failed', err);
     return null;
   });
+  // Google Search Console numbers of connected projects (lib/searchConsole.ts), every few hours; gets a share of the run
+  const search = await runSearchSync(Math.min(deadline, Date.now() + 2 * 60_000)).catch((err) => {
+    console.warn('search console sync failed', err);
+    return null;
+  });
   // raw events are only deleted after they are rolled up (and turned into visitor_days); retention waits until rollups have caught up
   const retention = rollups.caughtUp ? await runRetention(deadline, rollups.until, Date.now(), visitors?.until, signals.until) : { done: false, deleted: {} };
-  const result = { legacy, purge, compaction, rollups, signals, rerolls, budgets, visitors, sites, cluster, retention };
+  const result = { legacy, purge, compaction, erasures, rollups, signals, rerolls, budgets, visitors, sites, search, cluster, retention };
   console.log(JSON.stringify(result));
   return result;
 }

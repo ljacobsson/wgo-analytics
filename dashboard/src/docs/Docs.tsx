@@ -15,7 +15,7 @@ const HOST = 'https://wgo.example.com';
 const GROUPS: Array<{ title: string; items: Array<[id: string, label: string]> }> = [
   { title: 'Getting started', items: [['install', 'Installation'], ['first-steps', 'First steps'], ['configuration', 'Configuration'], ['updating', 'Updating and removing']] },
   { title: 'Sending data', items: [['web', 'Web apps'], ['sourcemaps', 'Source maps'], ['otel', 'Backends (OpenTelemetry)'], ['trace-linking', 'Browser requests and traces']] },
-  { title: 'Features', items: [['campaigns', 'Campaigns'], ['flows', 'User flows'], ['retention', 'Retention and cohorts'], ['mcp', 'AI assistants (MCP)'], ['triggers', 'Filters and triggers'], ['suppress', 'Suppressing errors'], ['releases', 'Releases and deploys'], ['why', 'Why did this change?'], ['uptime', 'Uptime checks'], ['costs', 'What the install costs'], ['kiosks', 'Kiosk screens'], ['android', 'Android widget'], ['teams', 'Teams and access']] },
+  { title: 'Features', items: [['campaigns', 'Campaigns'], ['search-console', 'Google Search Console'], ['flows', 'User flows'], ['retention', 'Retention and cohorts'], ['mcp', 'AI assistants (MCP)'], ['triggers', 'Filters and triggers'], ['suppress', 'Suppressing errors'], ['releases', 'Releases and deploys'], ['why', 'Why did this change?'], ['uptime', 'Uptime checks'], ['costs', 'What the install costs'], ['kiosks', 'Kiosk screens'], ['android', 'Android widget'], ['teams', 'Teams and access']] },
   { title: 'Operating WGO', items: [['privacy', 'Cookies and privacy'], ['cost', 'Cost awareness'], ['architecture', 'How it works'], ['local-dev', 'Local development'], ['limits', 'Known limits']] },
 ];
 const IDS = GROUPS.flatMap((g) => g.items.map(([id]) => id));
@@ -266,6 +266,17 @@ sam delete --stack-name wgo-certificate --region us-east-1   # only if a certifi
             ]} />
           </Section>
 
+          <Section id="search-console" title="Google Search Console">
+            <P>The <B>Google Search</B> page puts Search Console's clicks, impressions, click-through rate and average position next to what the visitors Google Search sent did on the site: per day, per landing page and per query, with bounces, goal conversions and JavaScript errors.</P>
+            <List items={[
+              <>A project owner connects it on that page, in one of two ways. <B>Sign in with Google</B> needs a Google OAuth client for the install: an admin creates one in Google Cloud (type Web application, with the redirect URI the page shows, which is also the <C>GoogleRedirectUrl</C> stack output) and pastes its client ID and secret. Publish its consent screen: sign-ins of an app left in testing expire after 7 days. Or use a <B>service account</B>: create one with a JSON key, add its email as a user of the property in Search Console (Restricted is enough) and paste the key. Either way, turn on the Google Search Console API in the Google Cloud project, and WGO only gets read access.</>,
+              <>Then pick the property. WGO fetches the last 5 days at once, then every 3 hours (Search Console revises recent days for 2 to 3 days), and history back 186 days in the background. Stored days are kept for 400 days. Disconnecting, or picking another property, deletes what was stored.</>,
+              <>Visits from Google are sessions whose first page view has a google.* referrer, leaving out ad clicks (a <C>gclid</C> or a paid <C>utm_medium</C>). They come from raw events, so they cover the project's raw retention. Search Console counts days in Pacific Time, so WGO counts the same days, and pages are matched by path.</>,
+              <>Landing pages compare the days that have both Search Console numbers and raw events. A query's estimated conversions are its clicks on each page times that page's conversion rate from Google: Google never passes the query to the site.</>,
+              <>Search Console is a day or two behind, so ranges under 7 days show the last 28 days. The API is <C>GET /api/projects/&#123;id&#125;/search/report</C> and the MCP tool is <C>search_console</C>.</>,
+            ]} />
+          </Section>
+
           <Section id="flows" title="User flows">
             <P>The User flows page follows sessions page by page: each column is the next page they viewed, the bands show where they went, and the red part of each page is the sessions that left there. Pages where sessions hit a JavaScript error or a failed request are outlined in red; turn on <b>Highlight errors</b> to fade out the rest.</P>
             <List items={[
@@ -426,6 +437,28 @@ sam delete --stack-name wgo-certificate --region us-east-1   # only if a certifi
               If you need consent first, load the SDK from your consent callback. <C>data-respect-do-not-track</C> turns the SDK off for browsers that send Do Not Track.
               See the <Ext href={`${REPO_URL}#cookies-and-privacy`}>README</Ext> for withdrawing consent and identifying users.
             </Callout>
+            <H3>Deleting one person's data</H3>
+            <P>To answer a GDPR request, a project owner files a request under <B>Settings → Personal data</B>, with the MCP tool <C>erase_user</C>, or from your own backend with the project's server key. Every request names a user id (what you passed to <C>WGO.identify()</C>) or the anonymous id of a visitor who never identified, and one of two modes. Nothing is chosen for you.</P>
+            <Table head={['Mode', 'What happens']} rows={[
+              [<B>Delete</B>, 'The person\'s events, visitor days and identity are removed. Totals for the days they visited drop a little.'],
+              [<B>De-identify</B>, <>Their events stay, with their user id, anonymous ids and session ids replaced by a pseudonym, and their city, region, coordinates and <C>identify()</C> traits removed. Totals stay the same. This is <B>pseudonymised data, not anonymous data</B>: URLs, page titles, click labels and custom event properties stay as captured, so it can still count as personal data. Once a person is de-identified they can no longer be deleted, because their events no longer carry the id.</>],
+            ]} />
+            <List items={[
+              <><B>Always deleted:</B> the person's session recordings (including a session they shared with someone else, because it shows their screen) and survey answers.</>,
+              <><B>Only their own rows.</B> A user's request covers the browsers they identified on, but not a browser someone else identified on first, and not other people's events in a session they shared.</>,
+              <><B>Timing.</B> The maintenance job carries a request out within about 15 minutes, rewriting the Parquet files that hold the person's rows. Files written after the request are checked again before it's marked done. Data that arrives after that is new data: call <C>WGO.reset()</C> or stop identifying the user in your app.</>,
+              <><B>Not covered:</B> OpenTelemetry logs, traces and metrics (their attributes are free-form), data already sent to webhooks or Slack by triggers, and aggregate counts (hourly rollups hold no ids).</>,
+              <><B>The record.</B> When a request is done, the user id is removed from it as well. What remains is a keyed hash of the id, the mode, who filed it, when, and how many rows were changed.</>,
+              <><B>Backups.</B> The data bucket isn't versioned, so rewritten and deleted files are gone at once. If you turn versioning on, old versions expire after 7 days. The stack configures no database backups; if you add AWS Backup, its retention counts towards your deadline for erasure.</>,
+            ]} />
+            <Code lang="sh" title="From your backend" code={`curl -X POST ${HOST}/privacy/erasures \\
+  -H 'x-wgo-server-key: sk_…' -H 'content-type: application/json' \\
+  -d '{"userId": "user-123", "mode": "delete"}'
+# → 202 {"id": "…", "status": "pending", …}
+
+curl ${HOST}/privacy/erasures/<id> -H 'x-wgo-server-key: sk_…'
+# → {"status": "done", "completedAt": "…", "counts": {…}}`} />
+            <P>The server key is under <B>Settings → Personal data</B> (owners only). It's a secret: keep it on your server, never in client code.</P>
           </Section>
 
           <Section id="cost" title="Cost awareness">
@@ -473,7 +506,7 @@ npm run dev:mock               # …or against an in-browser mock (no backend ne
             <List items={[
               'Only the Overview\'s KPIs, events chart, top pages and breakdowns have rollups. Filtered views and other pages aggregate raw rows, so they reach back only as far as the project\'s retention.',
               <>Charts and lists trail live traffic by up to <C>WRITE_BUFFER_SECONDS</C> plus a few seconds. The Live page and triggers aren't delayed.</>,
-              'Raw data is append-only: there is no way to edit or delete single events short of rewriting that day\'s files. Deleting whole days, through retention, is cheap.',
+              <>Raw data is append-only. Deleting whole days, through retention, is cheap; the only edit to single events is a GDPR request (<Doc to="privacy">Cookies and privacy</Doc>), which rewrites the files that hold one person's rows.</>,
               'Events that arrive more than about an hour late (offline SDK batches) are missing from the rollups; raw-backed views still show them.',
               <>Cumulative OTLP sums are stored as reported. Chart them with <C>max</C> or <C>avg</C> rather than <C>sum</C>.</>,
               'The Lambdas connect to DSQL as admin. For least privilege, create a custom database role for the function roles.',

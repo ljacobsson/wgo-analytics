@@ -4,6 +4,7 @@ import { handleError, HttpError, json, jsonBody } from '../lib/http';
 import * as CA from '../lib/clickAliases';
 import { isAdmin, requireAdmin } from '../lib/admins';
 import * as DST from '../lib/destinations';
+import * as ER from '../lib/erasures';
 import * as B from '../lib/budgets';
 import * as C from '../lib/costs';
 import * as U from '../lib/uptime';
@@ -28,6 +29,11 @@ import * as M from '../lib/monitor';
 import * as V from '../lib/views';
 import * as SQL from '../lib/sql';
 import * as SV from '../lib/surveys';
+import * as GG from '../lib/google';
+import * as GSC from '../lib/searchConsole';
+import * as ADS from '../lib/googleAds/connection';
+import * as ADP from '../lib/googleAds/plans';
+import * as ADR from '../lib/googleAds/report';
 
 type Q = Record<string, string | undefined>;
 
@@ -73,6 +79,21 @@ async function route(method: string, parts: string[], q: Q, email: string, event
     if (pid === 'mcp' && method === 'PATCH') return INS.setMcp(email, jsonBody<{ enabled?: unknown }>(event).enabled, domain, dashboard);
     if (pid === 'slack' && method === 'PUT') return INS.setSlackApp(email, jsonBody(event), domain, dashboard);
     if (pid === 'slack' && method === 'DELETE') return INS.deleteSlackApp(email, domain, dashboard);
+    // the install's Google OAuth client, for "Sign in with Google" on the Search page
+    // the install's Google Ads developer token (lib/googleAds/connection.ts checks that the caller is an admin)
+    if (pid === 'google-ads') {
+      if (method === 'GET') return ADS.appSettings(email);
+      if (method === 'PUT') return ADS.saveDeveloperToken(email, jsonBody(event));
+      if (method === 'DELETE') return ADS.deleteDeveloperToken(email);
+      throw new HttpError(405, 'Method not allowed');
+    }
+    if (pid === 'google') {
+      await requireAdmin(email);
+      if (method === 'PATCH') await GG.saveGoogleApp(jsonBody(event), email);
+      else if (method === 'DELETE') await GG.deleteGoogleApp(email);
+      else if (method !== 'GET') throw new HttpError(405, 'Method not allowed');
+      return { ...(await GG.googleAppSettings()), redirectUrl: GG.redirectUrl(domain) };
+    }
     throw new HttpError(405, 'Method not allowed');
   }
   // the GitHub Agent's model for every project (admins only, checked in lib/fixConfig.ts)
@@ -137,6 +158,16 @@ async function route(method: string, parts: string[], q: Q, email: string, event
   // source map upload key (CI secret): owners only
   if (sub === 'upload-key' && method === 'GET') return P.getUploadKey(email, pid);
   if (sub === 'rotate-upload-key' && method === 'POST') return P.rotateUploadKey(email, pid);
+  // server key for the privacy API, and GDPR requests: owners only
+  if (sub === 'server-key' && method === 'GET') return P.getServerKey(email, pid);
+  if (sub === 'rotate-server-key' && method === 'POST') return P.rotateServerKey(email, pid);
+  if (sub === 'erasures') {
+    await P.requireOwner(email, pid);
+    if (!rest[0] && method === 'GET') return ER.listErasures(pid);
+    if (!rest[0] && method === 'POST') return ER.createErasure(pid, jsonBody(event), email);
+    if (rest[0] && method === 'GET') return ER.getErasure(pid, rest[0]);
+    throw new HttpError(405, 'Method not allowed');
+  }
 
   if (sub === 'members') {
     if (method === 'GET') return P.listMembers(email, pid);
@@ -295,6 +326,49 @@ async function route(method: string, parts: string[], q: Q, email: string, event
   }
 
   // GitHub Agent: owners connect the repository and decide when it runs; any member can start a run once it's on
+  // Google Search Console (lib/searchConsole.ts): owners connect it and pick the property; any member reads the report
+  // Google Ads (lib/googleAds/*): owners connect it, set the budget and apply changes; any member reads and makes plans
+  if (sub === 'google-ads') {
+    const project = await P.getProject(email, pid); // authorization: caller must be a member
+    const [what, id, action] = rest;
+    if (!what && method === 'GET') return ADS.setup(project, email);
+    if (what === 'report' && method === 'GET') return ADR.report(pid, q);
+    if (what === 'plans' && !id && method === 'GET') return ADP.listPlans(pid);
+    if (what === 'plans' && !id && method === 'POST') return ADP.startPlan(pid, email, 'manual');
+    if (what === 'plans' && id && !action && method === 'GET') return ADP.getPlan(pid, id);
+    if (what === 'plans' && id && action === 'cancel' && method === 'POST') return ADP.cancelPlan(pid, id);
+    if (project.role !== 'owner') throw new HttpError(403, 'Only project owners can do that');
+    if (!what && method === 'PATCH') return ADS.pickAccount(project, email, jsonBody(event));
+    if (!what && method === 'DELETE') { await ADS.disconnect(pid); return { ok: true }; }
+    if (what === 'install-url' && method === 'GET') return { url: await ADS.installUrl(pid, email, event.requestContext.domainName, T.dashboardOrigin(event.headers?.origin)) };
+    if (what === 'accounts' && method === 'GET') return ADS.accounts(pid);
+    if (what === 'settings' && method === 'PATCH') return ADS.saveSettings(project, email, jsonBody(event));
+    if (what === 'tagging' && method === 'POST') return ADS.addTagging(project, email);
+    if (what === 'changes' && id && method === 'POST') {
+      if (action === 'apply') return ADP.applyChange(pid, email, id);
+      if (action === 'undo') return ADP.undoChange(pid, email, id);
+      if (action === 'dismiss') return ADP.dismissChange(pid, id);
+    }
+    throw new HttpError(405, 'Method not allowed');
+  }
+
+  if (sub === 'search') {
+    const project = await P.getProject(email, pid); // authorization: caller must be a member
+    const [what] = rest;
+    const owner = () => { if (project.role !== 'owner') throw new HttpError(403, 'Only project owners can do that'); };
+    if (!what && method === 'GET') return GSC.setup(project, email);
+    if (what === 'report' && method === 'GET') return GSC.report(pid, q);
+    if (what === 'queries' && method === 'GET') return GSC.pageQueries(pid, q);
+    if (what === 'sync' && method === 'POST') return GSC.syncNow(project, email);
+    owner();
+    if (!what && method === 'PATCH') return GSC.pickSite(project, email, jsonBody(event));
+    if (!what && method === 'DELETE') { await GSC.disconnect(pid); return { ok: true }; }
+    if (what === 'sites' && method === 'GET') return GSC.sites(pid);
+    if (what === 'service-account' && method === 'POST') return GSC.connectServiceAccount(project, email, jsonBody<{ key?: unknown }>(event).key);
+    if (what === 'install-url' && method === 'GET') return { url: await GSC.installUrl(pid, email, event.requestContext.domainName, T.dashboardOrigin(event.headers?.origin)) };
+    throw new HttpError(405, 'Method not allowed');
+  }
+
   if (sub === 'fix-settings') {
     const [what] = rest;
     if (!what && method === 'GET') { await P.getProject(email, pid); return FX.getSettings(pid); }
@@ -370,7 +444,7 @@ export async function handler(event: APIGatewayProxyEventV2WithJWTAuthorizer): P
     const parts = event.rawPath.split('/').filter(Boolean);
     const result = await route(event.requestContext.http.method, parts, event.queryStringParameters ?? {}, email, event);
     // reads may be reused by the browser for 5 s; site reviews show crawls and reviews as they go, so never cached
-    const live = parts[1] === 'projects' && parts[3] === 'site-review';
+    const live = parts[1] === 'projects' && (parts[3] === 'site-review' || parts[3] === 'google-ads');
     return json(200, result, { 'cache-control': live ? 'no-store' : 'private, max-age=5' });
   } catch (err) {
     return handleError(err);

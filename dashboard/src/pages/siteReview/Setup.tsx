@@ -123,8 +123,11 @@ function CrawlBar({ crawl, pending, error, onStart }: { crawl: SiteCrawl | null 
 
 // ---------------------------------------------------------------- the form
 
-interface Draft { schedule: SiteSchedule; weekday: number; monthday: number; hour: number; exclude: string; maxPages: string; categories: SiteFindingCategory[]; instructions: string }
-const draftOf = (s: SiteReviewSettings): Draft => ({ schedule: s.schedule, weekday: s.weekday, monthday: s.monthday, hour: s.hour, exclude: s.exclude.join('\n'), maxPages: String(s.maxPages), categories: s.categories, instructions: s.instructions ?? '' });
+interface Draft { schedule: SiteSchedule; weekday: number; monthday: number; hour: number; exclude: string; maxPages: string; maxFindings: string; categories: SiteFindingCategory[]; instructions: string }
+const draftOf = (s: SiteReviewSettings): Draft => ({
+  schedule: s.schedule, weekday: s.weekday, monthday: s.monthday, hour: s.hour, exclude: s.exclude.join('\n'), maxPages: String(s.maxPages),
+  maxFindings: s.maxFindings === null ? '' : String(s.maxFindings), categories: s.categories, instructions: s.instructions ?? '',
+});
 const lines = (t: string) => t.split('\n').map((l) => l.trim()).filter(Boolean);
 
 function SetupForm({ settings }: { settings: SiteReviewSettings }) {
@@ -147,14 +150,16 @@ function SetupForm({ settings }: { settings: SiteReviewSettings }) {
 
   const maxPages = Number(x.maxPages);
   const maxOk = Number.isInteger(maxPages) && maxPages >= 5 && maxPages <= 100;
-  const problem = patternError ?? (!maxOk ? 'Max pages is a whole number from 5 to 100' : !x.categories.length ? 'Pick at least one category' : x.instructions.length > 4000 ? 'Instructions are at most 4000 characters' : null);
+  const maxFindings = x.maxFindings.trim() === '' ? null : Number(x.maxFindings);
+  const findingsOk = maxFindings === null || (Number.isInteger(maxFindings) && maxFindings >= 1 && maxFindings <= 100);
+  const problem = patternError ?? (!maxOk ? 'Max pages is a whole number from 5 to 100' : !findingsOk ? 'New findings per review is a whole number from 1 to 100, or empty for no limit' : !x.categories.length ? 'Pick at least one category' : x.instructions.length > 4000 ? 'Instructions are at most 4000 characters' : null);
   const base = draftOf(settings);
   const dirty = JSON.stringify({ ...x, exclude: patterns }) !== JSON.stringify({ ...base, exclude: lines(base.exclude) }) || (x.schedule !== 'off' && settings.tz !== tz);
 
   const addPattern = (p: string) => setX((d) => ({ ...d, exclude: lines(d.exclude).includes(p) ? d.exclude : [...lines(d.exclude), p].join('\n') }));
   const submit = () => {
     const body: Partial<SiteReviewSettingsInput> = {
-      schedule: x.schedule, weekday: x.weekday, monthday: x.monthday, hour: x.hour, tz, exclude: validGlobs(patterns), maxPages, categories: x.categories, instructions: x.instructions.trim() || null,
+      schedule: x.schedule, weekday: x.weekday, monthday: x.monthday, hour: x.hour, tz, exclude: validGlobs(patterns), maxPages, maxFindings, categories: x.categories, instructions: x.instructions.trim() || null,
     };
     save.mutate(body, {
       onSuccess: () => toast({ title: 'Site review settings saved', tone: 'good' }),
@@ -210,7 +215,7 @@ function SetupForm({ settings }: { settings: SiteReviewSettings }) {
       <Card>
         <CardHeader title="Schedule" sub={`Times are in your time zone (${tz}).`} />
         <div className="flex flex-wrap items-end gap-3 px-4 pb-4">
-          <Segmented<SiteSchedule> value={x.schedule} onChange={(v) => !ro && set({ schedule: v })} options={[{ value: 'off', label: 'Off' }, { value: 'weekly', label: 'Weekly' }, { value: 'monthly', label: 'Monthly' }]} />
+          <Segmented<SiteSchedule> value={x.schedule} onChange={(v) => !ro && set({ schedule: v })} options={[{ value: 'off', label: 'Off' }, { value: 'daily', label: 'Daily' }, { value: 'weekly', label: 'Weekly' }, { value: 'monthly', label: 'Monthly' }]} />
           {x.schedule === 'weekly' && (
             <Field label="Day"><select className="field !w-auto" disabled={ro} value={x.weekday} onChange={(e) => set({ weekday: Number(e.target.value) })}>{WEEKDAYS.map((d, i) => <option key={d} value={i}>{d}</option>)}</select></Field>
           )}
@@ -221,14 +226,20 @@ function SetupForm({ settings }: { settings: SiteReviewSettings }) {
             <Field label="Time"><select className="field !w-auto" disabled={ro} value={x.hour} onChange={(e) => set({ hour: Number(e.target.value) })}>{Array.from({ length: 24 }, (_, h) => <option key={h} value={h}>{hhmm(h)}</option>)}</select></Field>
           )}
         </div>
+        <p className="border-t border-line/60 px-4 py-2.5 text-[12px] text-muted">
+          To hear when a review is done, in Slack or at a webhook, <a className="text-accent hover:underline" href={`#/p/${project.id}/triggers?new=1&kind=site_review`}>create a trigger</a> that fires when a site review finishes.
+        </p>
       </Card>
 
       <Card>
         <CardHeader title="What a review covers" />
         <div className="space-y-4 px-4 pb-4">
-          <div className="max-w-[16rem]">
+          <div className="grid max-w-[36rem] gap-4 sm:grid-cols-2">
             <Field label="Pages per review" hint="5 to 100, most visited first. More pages cost more.">
               <input className="field tnum" type="number" min={5} max={100} value={x.maxPages} readOnly={ro} onChange={(e) => set({ maxPages: e.target.value })} />
+            </Field>
+            <Field label="New findings per review" hint="1 to 100, the most important first; empty for no limit. Earlier findings seen again don’t count.">
+              <input className="field tnum" type="number" min={1} max={100} placeholder="No limit" value={x.maxFindings} readOnly={ro} onChange={(e) => set({ maxFindings: e.target.value })} />
             </Field>
           </div>
           <fieldset className="space-y-1.5">

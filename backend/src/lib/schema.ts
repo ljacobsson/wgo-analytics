@@ -624,6 +624,8 @@ export const SCHEMA_STATEMENTS: string[] = [
      updated_by text,
      updated_at timestamptz NOT NULL DEFAULT now()
    )`,
+  // new findings a review reports, at most (SiteReviewSettingsInput.maxFindings); NULL = no limit
+  `ALTER TABLE site_review_settings ADD COLUMN IF NOT EXISTS max_findings int`,
   // a crawl of the project's site without the model; data_key is its snapshot (gzipped JSON) in the data bucket.
   // Cached for 3 hours: setup shows its pages, a review started meanwhile reuses it.
   `CREATE TABLE IF NOT EXISTS site_crawls (
@@ -692,4 +694,157 @@ export const SCHEMA_STATEMENTS: string[] = [
    )`,
   `CREATE INDEX ASYNC IF NOT EXISTS site_findings_status_idx ON site_findings (project_id, status)`,
   `CREATE INDEX ASYNC IF NOT EXISTS site_findings_key_idx ON site_findings (project_id, key)`,
+
+  // GDPR requests to delete or de-identify one person's data (lib/erasures.ts), carried out by the maintenance job.
+  // The subject (user_id / anon_id), the pseudonym key (secret) and the resolved ids are cleared once it's done;
+  // subject_hash (an HMAC) stays as the record that it was.
+  `CREATE TABLE IF NOT EXISTS erasure_requests (
+     project_id uuid NOT NULL,
+     id uuid NOT NULL,
+     mode text NOT NULL,
+     user_id text,
+     anon_id text,
+     subject_hash text NOT NULL,
+     requested_by text NOT NULL,
+     status text NOT NULL,
+     secret text,
+     anon_ids jsonb,
+     session_ids jsonb,
+     shared_session_ids jsonb,
+     progress jsonb,
+     stalled_runs int NOT NULL DEFAULT 0,
+     counts jsonb,
+     error text,
+     created_at timestamptz NOT NULL DEFAULT now(),
+     started_at timestamptz,
+     completed_at timestamptz,
+     PRIMARY KEY (project_id, id)
+   )`,
+  `CREATE INDEX ASYNC IF NOT EXISTS erasure_requests_subject_idx ON erasure_requests (project_id, subject_hash)`,
+  `CREATE INDEX ASYNC IF NOT EXISTS erasure_requests_status_idx ON erasure_requests (status, created_at)`,
+  // secret key for the server-to-server privacy API (handlers/privacy.ts), like upload_key
+  `ALTER TABLE projects ADD COLUMN IF NOT EXISTS server_key text`,
+
+  // Google Search Console (lib/searchConsole.ts): one connection per project. `credential` is the OAuth refresh token
+  // or the service account's JSON key; it never leaves the backend. synced_through: newest day the recent refresh
+  // has fetched; stored_from: oldest day of history fetched so far (newest first).
+  `CREATE TABLE IF NOT EXISTS search_console (
+     project_id uuid PRIMARY KEY,
+     auth text NOT NULL,
+     account text NOT NULL,
+     credential text NOT NULL,
+     site_url text,
+     connected_by text NOT NULL,
+     connected_at timestamptz NOT NULL DEFAULT now(),
+     synced_through date,
+     stored_from date,
+     last_sync_at timestamptz,
+     error text
+   )`,
+  // what Search Console counted per day (Pacific Time): for the whole property, per page (path), per query and page.
+  // position is the average position of the row; sums weight it by impressions. synced_at finds rows a re-fetch dropped.
+  `CREATE TABLE IF NOT EXISTS search_days (
+     project_id uuid NOT NULL,
+     day date NOT NULL,
+     clicks int NOT NULL,
+     impressions int NOT NULL,
+     position double precision,
+     synced_at timestamptz NOT NULL,
+     PRIMARY KEY (project_id, day)
+   )`,
+  `CREATE TABLE IF NOT EXISTS search_pages (
+     project_id uuid NOT NULL,
+     day date NOT NULL,
+     path text NOT NULL,
+     clicks int NOT NULL,
+     impressions int NOT NULL,
+     position double precision,
+     synced_at timestamptz NOT NULL,
+     PRIMARY KEY (project_id, day, path)
+   )`,
+  `CREATE TABLE IF NOT EXISTS search_queries (
+     project_id uuid NOT NULL,
+     day date NOT NULL,
+     query text NOT NULL,
+     path text NOT NULL,
+     clicks int NOT NULL,
+     impressions int NOT NULL,
+     position double precision,
+     synced_at timestamptz NOT NULL,
+     PRIMARY KEY (project_id, day, query, path)
+   )`,
+  // Google Ads (lib/googleAds/*): one connection per project, through the install's Google OAuth client. `credential`
+  // is the refresh token (it can change budgets: it never leaves the backend). customer_id is null until an account
+  // is picked; login_customer_id is the manager account it is reached through.
+  `CREATE TABLE IF NOT EXISTS google_ads_connections (
+     project_id uuid PRIMARY KEY,
+     account text NOT NULL,
+     credential text NOT NULL,
+     customer_id text,
+     login_customer_id text,
+     account_name text,
+     currency text,
+     time_zone text,
+     test_account boolean NOT NULL DEFAULT false,
+     connected_by text NOT NULL,
+     connected_at timestamptz NOT NULL DEFAULT now(),
+     error text
+   )`,
+  // what plans aim for: the monthly budget (micros of the account's currency), the goals and the owner's instructions.
+  // Kept when the account is disconnected or changed.
+  `CREATE TABLE IF NOT EXISTS google_ads_settings (
+     project_id uuid PRIMARY KEY,
+     monthly_budget_micros bigint,
+     goal_ids jsonb NOT NULL DEFAULT '[]'::jsonb,
+     instructions text NOT NULL DEFAULT '',
+     updated_by text,
+     updated_at timestamptz
+   )`,
+  // budget plans: one agent run each. `snapshot` is the campaign data the agent saw, `month` the month's numbers then.
+  `CREATE TABLE IF NOT EXISTS google_ads_plans (
+     project_id uuid NOT NULL,
+     id uuid NOT NULL,
+     status text NOT NULL,
+     trigger text NOT NULL,
+     requested_by text NOT NULL,
+     customer_id text,
+     model_id text NOT NULL,
+     currency text,
+     monthly_budget_micros bigint,
+     month jsonb,
+     snapshot jsonb,
+     summary text,
+     error text,
+     steps jsonb NOT NULL DEFAULT '[]'::jsonb,
+     input_tokens bigint NOT NULL DEFAULT 0,
+     output_tokens bigint NOT NULL DEFAULT 0,
+     cost_usd double precision,
+     created_at timestamptz NOT NULL DEFAULT now(),
+     started_at timestamptz,
+     finished_at timestamptz,
+     PRIMARY KEY (project_id, id)
+   )`,
+  `CREATE INDEX ASYNC IF NOT EXISTS google_ads_plans_created_idx ON google_ads_plans (project_id, created_at)`,
+  // the changes a plan proposes, and what happened to each: `before`/`after` are daily budgets in micros (kind budget).
+  // target: the budget id (kind budget) or campaign id (pause/enable); a plan proposes one change per target.
+  `CREATE TABLE IF NOT EXISTS google_ads_changes (
+     project_id uuid NOT NULL,
+     id uuid NOT NULL,
+     plan_id uuid NOT NULL,
+     seq int NOT NULL,
+     kind text NOT NULL,
+     target text NOT NULL,
+     campaigns jsonb NOT NULL,
+     before_micros bigint,
+     after_micros bigint,
+     reason text NOT NULL,
+     expected text,
+     status text NOT NULL,
+     error text,
+     applied_by text,
+     applied_at timestamptz,
+     undone_at timestamptz,
+     PRIMARY KEY (project_id, id)
+   )`,
+  `CREATE INDEX ASYNC IF NOT EXISTS google_ads_changes_plan_idx ON google_ads_changes (project_id, plan_id)`,
 ];

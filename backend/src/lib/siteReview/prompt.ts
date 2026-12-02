@@ -35,6 +35,7 @@ export const CATEGORY_LABELS: Record<SiteFindingCategory, string> = {
 export function firstMessage(o: {
   origin: string; categories: SiteFindingCategory[]; instructions: string | null; pages: number; excluded: string[];
   checks: Array<{ category: string; path: string; title: string }>;
+  budget?: number | null; // new findings the agent may still report; null or absent: no limit
   previous: Array<{ id: string; category: string; path: string; title: string; status: string }>;
 }): string {
   return [
@@ -50,6 +51,9 @@ export function firstMessage(o: {
       ? `Earlier findings by you (id, status). Report one again with previous_id when you see it still there; never report a dismissed one:\n${o.previous.map((p) => `- ${p.id} (${p.status}) [${p.category}] ${p.path}: ${p.title}`).join('\n')}`
       : 'There are no earlier findings: this is the first review.',
     '',
+    o.budget != null
+      ? `Limit: report at most ${o.budget} new finding${o.budget === 1 ? '' : 's'} in this review, the ${o.budget === 1 ? 'single most important one' : `${o.budget} most important ones`} (severity first, then how many visitors they affect). Look at the whole site before you report, so the limit goes to the best findings. Earlier findings you see again (previous_id) and resolve_finding don't count towards it.`
+      : '',
     'Review the site and report findings, then call finish.',
   ].filter((l, i, all) => l !== '' || all[i - 1] !== '').join('\n');
 }

@@ -18,7 +18,8 @@ export interface ReviewToolDeps {
   image: (key: string) => Promise<Uint8Array | null>;
   detail: (path: string) => Promise<unknown>;
   goals: (() => Promise<unknown | null>) | null; // null: the project has no goals
-  report: (d: FindingDraft, previousId: string | null) => Promise<string | null>;
+  /** The finding's id; null: dismissed earlier, dropped; false: it would be new but the review's limit is reached. */
+  report: (d: FindingDraft, previousId: string | null) => Promise<string | null | false>;
   resolve: (id: string, reason: string) => Promise<boolean>;
   finish: (summary: string) => void;
 }
@@ -156,6 +157,7 @@ export function reviewTools(deps: ReviewToolDeps) {
           key: '', category: f.category, severity: f.severity, path, title: f.title.trim(), evidence: f.evidence.trim(), suggestion: f.suggestion.trim(),
           before: f.before ?? null, after: f.after ?? null, source: 'agent',
         }, f.previous_id ?? null);
+        if (id === false) return 'Not recorded: this review has reached its limit of new findings. You can still report earlier findings you see again (with previous_id) and resolve fixed ones; otherwise call finish.';
         return id ? `Recorded (${id}).` : 'That finding was dismissed by the site’s owners earlier, so it was dropped. Don’t report it again.';
       },
     }),

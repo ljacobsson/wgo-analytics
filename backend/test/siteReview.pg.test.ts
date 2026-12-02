@@ -5,6 +5,7 @@
 import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from 'aws-lambda';
 import { Model, type Message, type ModelStreamEvent } from '@strands-agents/sdk';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { TriggerWebhookPayload } from '../src/contract';
 import type { Extracted, FetchText, RenderedPage, SiteBrowser } from '../src/lib/siteReview/browser';
 
 vi.mock('../src/lib/live', () => ({ fanOut: vi.fn(async () => {}) }));
@@ -290,6 +291,68 @@ d('Site reviews (PostgreSQL)', async () => {
     for (let i = 0; i < 6; i++) await execute(`INSERT INTO site_crawls (project_id, id, status, origin, created_at) VALUES ($1, $2, 'done', 'https://shop.test', now() - interval '1 day' * $3)`, [pid, crypto.randomUUID(), i + 1]);
     await SR.pruneCrawls(pid);
     expect((await query(`SELECT 1 FROM site_crawls WHERE project_id = $1`, [pid])).length).toBe(4);
+  });
+
+  it('limits the new findings of a review: fixed checks get half, the agent the rest, unused room goes to the checks', async () => {
+    await execute(`UPDATE site_reviews SET status = 'done' WHERE project_id = $1 AND status IN ('queued', 'running')`, [pid]);
+    for (const bad of [0, 101, 2.5, 'x']) expect((await call('PATCH', sr('settings'), { maxFindings: bad })).status).toBe(400);
+    expect((await call('PATCH', sr('settings'), { schedule: 'fortnightly' })).status).toBe(400);
+    const saved = await call('PATCH', sr('settings'), { maxFindings: 2, schedule: 'daily', hour: 3, tz: 'UTC' });
+    expect(saved.body).toMatchObject({ maxFindings: 2, schedule: 'daily', hour: 3 });
+    expect(Date.parse(saved.body.nextRunAt) - Date.now()).toBeLessThanOrEqual(24 * 3600_000);
+
+    // three new pages without a meta description: three new fixed-check findings, more than the limit allows
+    for (const p of ['/contact', '/faq', '/terms']) site[p] = page({ title: `Page ${p}`, description: null });
+    site['/'] = page({ links: ['/pricing', '/about', '/contact', '/faq', '/terms'].map((p) => ({ href: `https://shop.test${p}`, text: p })) });
+    // a site_review trigger hears about it
+    const hooks: TriggerWebhookPayload[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (_u: string, init?: RequestInit) => { hooks.push(JSON.parse(String(init?.body))); return new Response('ok'); }));
+    const trigger = await call('POST', `/api/projects/${pid}/triggers`, { name: 'Review done', kind: 'site_review', filters: [], destination: { type: 'webhook', url: 'https://example.com/hook' }, cooldownSeconds: 0 });
+    expect(trigger.status).toBe(200);
+    expect(trigger.body).toMatchObject({ kind: 'site_review', condition: { reviews: 'done' }, scope: 'events', filters: [] });
+
+    try {
+      const first = await call('POST', sr('reviews'));
+      const typo = (title: string) => ({ category: 'language', severity: 'high', path: '/pricing', title, evidence: 'e'.repeat(10), suggestion: 's'.repeat(10) });
+      let brief = '';
+      let refused = '';
+      const model = new ScriptedModel([
+        (m) => { brief = JSON.stringify(m[0].content); return { tools: [{ name: 'report_finding', input: typo('First new problem on pricing') }, { name: 'report_finding', input: typo('Second new problem on pricing') }] }; },
+        (m) => { refused = lastResults(m)[1].text; return { tools: [{ name: 'finish', input: { summary: 'Two things.' } }] }; },
+      ]);
+      await runReview(pid, first.body.id, { model: () => model, browser, fetchText });
+      expect(brief).toContain('report at most 1 new finding');
+      expect(refused).toMatch(/limit of new findings/);
+      const r1 = (await call('GET', sr(`reviews/${first.body.id}`))).body;
+      expect(r1).toMatchObject({ status: 'done', found: 2 });
+      const new1 = (await call('GET', sr('findings'), undefined, { reviewId: first.body.id })).body.filter((f: { reviewId: string }) => f.reviewId === first.body.id);
+      expect(new1.map((f: { source: string }) => f.source).sort()).toEqual(['agent', 'check']);
+      expect(new1.some((f: { title: string }) => f.title === 'Second new problem on pricing')).toBe(false);
+      await vi.waitFor(() => expect(hooks).toHaveLength(1));
+      expect(hooks[0]).toMatchObject({ kind: 'site_review', trigger: { name: 'Review done' }, url: `https://wgo.example.com/#/p/${pid}/site-review` });
+      expect(hooks[0].siteReview).toMatchObject({ id: first.body.id, status: 'done', found: 2, origin: 'https://shop.test', overview: 'Two things.' });
+      expect(hooks[0].siteReview!.findings.map((f) => f.title)).toContain('First new problem on pricing');
+
+      // the agent reports nothing: the checks held back fill the limit
+      const second = await call('POST', sr('reviews'));
+      await runReview(pid, second.body.id, { model: () => new ScriptedModel([{ tools: [{ name: 'finish', input: { summary: 'Nothing new.' } }] }]), browser, fetchText });
+      const r2 = (await call('GET', sr(`reviews/${second.body.id}`))).body;
+      expect(r2.found).toBe(2);
+      expect(r2.steps.map((s: { summary: string }) => s.summary)).toContain('1 more from the fixed checks, up to the limit of 2');
+      await vi.waitFor(() => expect(hooks).toHaveLength(2));
+
+      // failed reviews only reach triggers that ask for them
+      site = {};
+      const third = await call('POST', sr('reviews'));
+      await runReview(pid, third.body.id, { model: () => new ScriptedModel([]), browser, fetchText });
+      expect((await call('GET', sr(`reviews/${third.body.id}`))).body.status).toBe('failed');
+      expect(hooks).toHaveLength(2);
+    } finally {
+      vi.unstubAllGlobals();
+      resetSite();
+      await call('DELETE', `/api/projects/${pid}/triggers/${trigger.body.id}`);
+      await call('PATCH', sr('settings'), { maxFindings: null, schedule: 'weekly' });
+    }
   });
 
   it('summarizes conversion goals for the agent', async () => {

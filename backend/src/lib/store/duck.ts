@@ -212,6 +212,12 @@ async function insertIdentities(pid: string, rows: Array<[string, string]>): Pro
   });
 }
 
+async function resetIdentities(pid: string): Promise<void> {
+  await withConnection((c) => run(c, 'DELETE FROM identities WHERE project_id = $1', [pid]));
+}
+
+const sync = (pid: string) => syncIdentities(pid, (rows) => insertIdentities(pid, rows), () => resetIdentities(pid));
+
 /** SQL that reads user_id, by name or through `*`. Other queries skip the join. */
 const READS_USER = /\buser_id\b|\bSELECT\s+(?:DISTINCT\s+)?\*|\w\.\*/i;
 
@@ -225,7 +231,7 @@ const resolvedEvents = (pid: string, rel: string) =>
 
 /** The project's anon_id → user_id pairs, brought up to date first (see syncIdentities). */
 export async function identityPairs(pid: string): Promise<Array<{ anon_id: string; user_id: string }>> {
-  if (!(await syncIdentities(pid, (rows) => insertIdentities(pid, rows)))) return [];
+  if (!(await sync(pid))) return [];
   return duckQuery('SELECT anon_id, user_id FROM identities WHERE project_id = $1', [pid]);
 }
 
@@ -240,7 +246,7 @@ export const isMissingFile =(err: unknown) => /404|No files found|No such file|n
  */
 export async function rawQuery<T = DuckRow>(pid: string, w: Window, sql: string, params: unknown[] = []): Promise<T[]> {
   const tables = [...new Set([...sql.matchAll(TABLE_REF)].map((m) => m[1].toLowerCase() as RawTable))];
-  const resolve = tables.includes('events') && READS_USER.test(sql) && (await syncIdentities(pid, (rows) => insertIdentities(pid, rows)));
+  const resolve = tables.includes('events') && READS_USER.test(sql) && (await sync(pid));
   for (let attempt = 0; ; attempt++) {
     const lists = await Promise.all(tables.map((t) => filesFor(t, pid, w)));
     try {

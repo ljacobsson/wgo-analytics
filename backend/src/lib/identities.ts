@@ -37,22 +37,35 @@ const REFRESH_MS = 30_000;
 /** Re-read pairs this much older than the newest one seen: commits don't land in created_at order. */
 const OVERLAP_MS = 120_000;
 
-interface SyncState { next: number; since: number | null; any: boolean; pending?: Promise<boolean> }
+interface SyncState { next: number; since: number | null; any: boolean; erasedAt: number | null; pending?: Promise<boolean> }
 const synced = new Map<string, SyncState>();
 
 /**
  * Bring a container's copy of a project's pairs up to date, at most every REFRESH_MS: everything the first time,
- * then only pairs created since. `insert` adds rows to the copy, ignoring ones it already has. Returns whether
- * the project has any pairs. A failed read is logged and leaves events unresolved rather than failing the query.
+ * then only pairs created since. `insert` adds rows to the copy, ignoring ones it already has. Pairs are only ever
+ * removed by GDPR requests (lib/erasures.ts): when one completed since the last full load, `reset` empties the copy
+ * and everything is loaded again. Returns whether the project has any pairs. A failed read is logged and leaves
+ * events unresolved rather than failing the query.
  */
-export function syncIdentities(pid: string, insert: (rows: Array<[string, string]>) => Promise<void>, now = Date.now()): Promise<boolean> {
+export function syncIdentities(
+  pid: string, insert: (rows: Array<[string, string]>) => Promise<void>, reset: () => Promise<void>, now = Date.now(),
+): Promise<boolean> {
   let s = synced.get(pid);
-  if (!s) synced.set(pid, (s = { next: 0, since: null, any: false }));
+  if (!s) synced.set(pid, (s = { next: 0, since: null, any: false, erasedAt: null }));
   if (s.pending) return s.pending;
   if (now < s.next) return Promise.resolve(s.any);
   const st = s;
   st.pending = (async () => {
     try {
+      const [{ at }] = await query<{ at: Date | null }>(
+        "SELECT max(completed_at) AS at FROM erasure_requests WHERE project_id = $1 AND status = 'done'", [pid]);
+      const erasedAt = at ? new Date(at).getTime() : 0;
+      if (st.since !== null && erasedAt > (st.erasedAt ?? 0)) {
+        await reset();
+        st.since = null;
+        st.any = false;
+      }
+      st.erasedAt = erasedAt;
       const rows = st.since === null
         ? await query<{ anon_id: string; user_id: string; created_at: Date }>(
             'SELECT anon_id, user_id, created_at FROM identities WHERE project_id = $1', [pid])

@@ -67,6 +67,8 @@ export const FUNCTIONS: Record<string, { category: CostCategory; memoryMb: numbe
   MonitorFunction: { category: 'other', memoryMb: 1024 },
   TriggerFunction: { category: 'other', memoryMb: 256 },
   SlackFunction: { category: 'other', memoryMb: 256 },
+  GoogleFunction: { category: 'other', memoryMb: 256 },
+  PrivacyFunction: { category: 'other', memoryMb: 512 },
   PreSignUpFunction: { category: 'other', memoryMb: 256 },
   UptimeFunction: { category: 'other', memoryMb: 256 },
   ScreenshotFunction: { category: 'other', memoryMb: 2048 },
@@ -74,6 +76,7 @@ export const FUNCTIONS: Record<string, { category: CostCategory; memoryMb: numbe
   // named `${stack}-FixAgentFunction-run` (see template.yaml), so it matches like the generated names
   FixAgentFunction: { category: 'other', memoryMb: 2048 },
   SiteReviewFunction: { category: 'other', memoryMb: 3008 },
+  GoogleAdsFunction: { category: 'other', memoryMb: 1024 },
   GithubFunction: { category: 'other', memoryMb: 256 },
 };
 

@@ -17,6 +17,8 @@ export const PAGES: PageDef[] = [
   { id: 'recordings', label: 'Recordings', group: 'Behavior', key: 'p', icon: 'recordings' },
   { id: 'flows', label: 'User flows', group: 'Behavior', key: 'f', icon: 'flows' },
   { id: 'goals', label: 'Goals', group: 'Conversion', key: 'r', icon: 'goals' },
+  { id: 'search', label: 'Google Search', group: 'Conversion', key: 'k', icon: 'search' },
+  { id: 'google-ads', label: 'Google Ads', group: 'Conversion', key: 'i', icon: 'google-ads' },
   { id: 'retention', label: 'Retention', group: 'Conversion', key: 'b', icon: 'retention' },
   { id: 'surveys', label: 'Surveys', group: 'Conversion', key: 'y', icon: 'surveys' },
   { id: 'site-review', label: 'Site review', group: 'Conversion', key: 'w', icon: 'site-review' },

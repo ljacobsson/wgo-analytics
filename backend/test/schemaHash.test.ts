@@ -10,6 +10,10 @@ import { SCHEMA_STATEMENTS } from '../src/lib/schema';
  */
 const RECORDED: Record<string, string> = {
   '2026-11-30-1': '06d994268f5c8d5d',
+  '2026-12-02-1': '45a55a458370e47a',
+  '2026-12-02-2': '2b3dfa2c584a70e6',
+  '2026-12-02-3': '39b1e5da9cab595f',
+  '2026-12-02-4': '4c561f41a73dc290',
 };
 
 describe('schema migration', () => {

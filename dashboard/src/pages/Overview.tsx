@@ -3,9 +3,10 @@ import { useQuery } from '@tanstack/react-query';
 import { api } from '../api/client';
 import { MapCallout } from '../charts/MapCallout';
 import { cellKey, type CalloutGroup, type CalloutMode } from '../charts/geoTypes';
-import { MousePointerClick, Bug, Globe, Eye, EyeOff, Users, Layers, Download, MapPin, Target } from 'lucide-react';
-import { useBreakdown, useClicks, useConversions, useGeo, useHours, usePages, usePreviousConversions, usePreviousTotals, useReleaseMarkers, useStats, useVitals } from '../api/hooks';
+import { MousePointerClick, Bug, Globe, Eye, EyeOff, Users, Layers, Download, MapPin, Target, AlertTriangle } from 'lucide-react';
+import { useBreakdown, useClicks, useConversions, useGeo, useHours, usePages, usePreviousConversions, usePreviousTotals, useReleaseMarkers, useSearchReport, useSearchSetup, useStats, useVitals } from '../api/hooks';
 import { markerLabel } from './Releases';
+import { fmtDay, fmtPos, insights, isShortRange, searchRange, searchTotals, SHORT_RANGE_DAYS } from './Search';
 import { conversionRate, fmtRate, goalEventsHref, previousRate } from './Goals';
 import { countryName, flag } from '../lib/geo';
 import { clickLabel, eventTitle, userLabel } from '../lib/events';
@@ -192,6 +193,69 @@ function Campaigns() {
       {b.isPending ? <div className="space-y-2 p-4">{Array.from({ length: 6 }, (_, i) => <Skeleton key={i} className="h-7" />)}</div>
         : tagged.length ? <BarList color="var(--s5)" rows={tagged.slice(0, 8).map((r) => ({ key: r.key, label: r.key, value: r.count, actions: <RowActions scope="events" conditions={[{ filter: { field, op: 'eq', value: r.key }, checked: true }]} /> }))} />
         : <EmptyState title="No campaign visits in this range">Visits count here when their landing page has utm_source, utm_campaign and the like in its URL, or comes from a Google or Microsoft ad click.</EmptyState>}
+    </Card>
+  );
+}
+
+const SEARCH_QUERIES = 5;
+
+function SearchStat({ label, value, delta }: { label: string; value: string; delta?: React.ReactNode }) {
+  return (
+    <div className="min-w-0">
+      <div className="truncate text-[11.5px] font-medium text-muted">{label}</div>
+      <div className="mt-1 flex items-baseline gap-2"><span className="tnum text-[18px] font-semibold tracking-tight">{value}</span>{delta}</div>
+    </div>
+  );
+}
+
+/**
+ * Google Search Console beside the site's own numbers: clicks, impressions, CTR and position, the top queries and the
+ * first thing worth a look. Only shown once the project has connected Search Console and picked a property. Asks for
+ * the same report as the Google Search page (same days, default goal), so opening that page reuses it.
+ */
+function SearchCard() {
+  const { project } = useProject(); const { range } = useTime(); const route = useRoute();
+  const setup = useSearchSetup(project.id);
+  const conn = setup.data?.connection;
+  const on = !!conn?.siteUrl;
+  const r = useMemo(() => searchRange(range), [range]);
+  const report = useSearchReport(project.id, r, undefined, on && !!conn?.searchThrough);
+  if (!on) return null;
+  const open = () => navigate(pageHref(project.id, 'search', route.params));
+  const d = report.data;
+  const t = d && searchTotals(d);
+  const p = d?.previous;
+  const tip = d && insights(d)[0];
+  const days = isShortRange(range) ? `Last ${SHORT_RANGE_DAYS} days` : range.label;
+  return (
+    <Card>
+      <CardHeader title="Google Search"
+        sub={conn.searchThrough ? `${days} · Search Console through ${fmtDay(conn.searchThrough)}` : 'Fetching the first days from Search Console…'}
+        right={<button className="text-[12px] text-accent hover:underline cursor-pointer" onClick={open}>View all</button>} />
+      {conn.error && (
+        <p className="mx-4 mb-3 flex items-start gap-2 text-[12px] text-muted"><AlertTriangle size={13} className="mt-0.5 shrink-0 text-bad" />The last sync failed, so these numbers may be out of date. Open Google Search for details.</p>
+      )}
+      {!conn.searchThrough ? null : report.isError ? <ErrorState error={report.error} retry={() => report.refetch()} />
+        : !d || !t ? <div className="space-y-2 p-4"><Skeleton className="h-12" />{Array.from({ length: SEARCH_QUERIES }, (_, i) => <Skeleton key={i} className="h-7" />)}</div>
+        : (<>
+          <div className="grid grid-cols-2 gap-x-4 gap-y-3 px-4 pb-3 sm:grid-cols-4">
+            <SearchStat label="Clicks" value={fmtNum(t.clicks)} delta={p && <Delta cur={t.clicks} prev={p.clicks} />} />
+            <SearchStat label="Impressions" value={fmtNum(t.impressions)} delta={p && <Delta cur={t.impressions} prev={p.impressions} />} />
+            <SearchStat label="CTR" value={fmtRate(t.ctr)} delta={p?.ctr != null && t.ctr != null && <Delta cur={t.ctr} prev={p.ctr} />} />
+            <SearchStat label="Avg position" value={fmtPos(t.position)} delta={p?.position != null && t.position != null && <Delta cur={t.position} prev={p.position} invert />} />
+          </div>
+          <div className="px-4 pb-3"><Sparkline data={d.series.filter((x) => x.hasSearch).map((x) => x.clicks)} color="var(--s1)" height={36} /></div>
+          <div className="px-4 pb-1 text-[11.5px] font-medium text-muted">Top queries <span className="font-normal text-faint">· clicks, average position</span></div>
+          {d.queries.length
+            ? <BarList color="var(--s1)" rows={d.queries.slice(0, SEARCH_QUERIES).map((q) => ({ key: q.query, label: q.query, value: q.clicks, sub: `pos ${fmtPos(q.position)}`, onClick: open }))} />
+            : <p className="px-4 pb-3 text-[12px] text-faint">Search Console has no queries for these days.</p>}
+          {(d.compareFrom || tip) && (
+            <div className="space-y-2 border-t border-line/60 px-4 py-3 text-[12px] text-muted">
+              {d.compareFrom && <p>WGO recorded {fmtNum(d.totals.visits)} visits from Google{d.goal && d.totals.conversions != null ? <>, and {fmtNum(d.totals.conversions)} of them reached “{d.goal.name}”</> : null}.</p>}
+              {tip && <p className="flex cursor-pointer items-start gap-2 hover:text-fg" onClick={open}><span className="mt-0.5 shrink-0 text-faint">{tip.icon}</span><span className="min-w-0">{tip.text}</span></p>}
+            </div>
+          )}
+        </>)}
     </Card>
   );
 }
@@ -430,6 +494,7 @@ export function Overview() {
         </Card>
         <Breakdowns />
         <Campaigns />
+        <SearchCard />
         <HoursCard />
       </div>
     </div>

@@ -84,6 +84,59 @@ export interface UploadKey {
   uploadKey: string; // uk_…
 }
 
+// GET /api/projects/{pid}/server-key and POST /api/projects/{pid}/rotate-server-key (owners only; 403 otherwise)
+//   Secret for your own backend: the privacy API (POST /privacy/erasures, header x-wgo-server-key). Created on first read.
+export interface ServerKey {
+  serverKey: string; // sk_…
+}
+
+// GET  /api/projects/{pid}/erasures -> ErasureRequest[]   (owners only), newest first
+// POST /api/projects/{pid}/erasures  ErasureInput -> ErasureRequest   (owners only)
+// POST /privacy/erasures  ErasureInput -> 202 ErasureRequest   (header x-wgo-server-key)
+// GET  /privacy/erasures/{id} -> ErasureRequest                (header x-wgo-server-key)
+// GDPR requests: the maintenance job finds one person's data and deletes or de-identifies it, within about 15 minutes.
+//   delete      removes the person's events, visitor days, recordings, survey responses and identity pairs.
+//   deidentify  keeps their events with every id replaced by a pseudonym (one per person, never stored) and no
+//               location or identify() traits, so totals don't change. That is pseudonymised data, not anonymous data.
+// Recordings and survey responses are deleted in both modes. Filing the same request again returns the pending one;
+// a delete replaces a pending deidentify; a delete after a completed deidentify is refused (409).
+export type ErasureMode = 'delete' | 'deidentify';
+export type ErasureStatus = 'pending' | 'done' | 'failed';
+
+export interface ErasureInput {
+  /** the identified user (what identify() was given); covers the anonymous ids the user's browsers had too */
+  userId?: string;
+  /** an anonymous visitor that never identified */
+  anonId?: string;
+  mode: ErasureMode;
+}
+
+export interface ErasureCounts {
+  events: number;
+  visitorDays: number;
+  replayChunks: number;
+  recordings: number;
+  surveyResponses: number;
+  identities: number;
+  files: number;
+}
+
+export interface ErasureRequest {
+  id: string;
+  mode: ErasureMode;
+  status: ErasureStatus;
+  /** the subject while the request is pending or failed; null once done */
+  userId: string | null;
+  anonId: string | null;
+  /** keyed hash of the subject, kept after it's done as the record that it was */
+  subjectHash: string;
+  requestedBy: string; // a member's email, or 'server key'
+  createdAt: string;
+  completedAt: string | null;
+  error: string | null;
+  counts: ErasureCounts | null;
+}
+
 // GET /api/projects/{pid}/site                    -> ProjectSite   (any member)
 // GET /api/projects/{pid}/site/image?day=YYYY-MM-DD -> { image: string }  a data:image/jpeg URL; 404 once replaced
 // The public website behind a project: the origin with the most pageviews in the last 3 days (re-checked daily,
@@ -123,6 +176,7 @@ export interface InstallFeatures {
   mcp: boolean; // the MCP server for AI assistants, with Cognito client registration
   slackApp: boolean; // the install has a Slack app: "Add to Slack" works in every project
   siteReview: boolean; // Site reviews (on the GitHub Agent's model)
+  googleAds: boolean; // Google Ads: the install has a Google OAuth client and an Ads developer token
 }
 // GET /api/install (admins): the install-wide settings behind InstallFeatures
 export interface InstallSettings extends InstallFeatures {
@@ -295,13 +349,15 @@ export interface DestinationInput {
 }
 
 // Kinds of trigger:
-//   match:     every new row matching `filters` (checked as data arrives)
+//   match:       every new row matching `filters` (checked as data arrives)
+//   site_review: a site review finished (scope 'events', no filters, no metric or window); `condition`
+//                { reviews: 'done' } notifies about finished reviews, { reviews: 'all' } about failed ones too
 //   threshold: a number over the last `windowMinutes` crosses a value (checked every minute)
 //   anomaly:   a number over the last `windowMinutes` is unusual for that time of day, compared with the same window
 //              on each of the previous 7 days (checked every minute)
 // threshold and anomaly notify when they start firing and when they resolve; the cooldown is the least time between
 // two "firing" notifications.
-export type TriggerKind = 'match' | 'threshold' | 'anomaly';
+export type TriggerKind = 'match' | 'threshold' | 'anomaly' | 'site_review';
 export type TriggerAgg = 'count' | 'sessions' | 'session_rate' | 'avg' | 'p75' | 'p95';
 export interface TriggerMetric {
   agg: TriggerAgg; // count of matching rows; sessions with a match; share of all sessions with a match (events, 0..1);
@@ -310,7 +366,8 @@ export interface TriggerMetric {
 }
 export type TriggerCondition =
   | { op: 'above' | 'below'; value: number } // threshold ("below 1" over 30 minutes: nothing arrived)
-  | { direction: 'up' | 'down' | 'either'; sensitivity: 'low' | 'medium' | 'high' }; // anomaly
+  | { direction: 'up' | 'down' | 'either'; sensitivity: 'low' | 'medium' | 'high' } // anomaly
+  | { reviews: 'done' | 'all' }; // site_review: finished reviews, or failed ones too
 export const TRIGGER_WINDOWS = [5, 15, 30, 60, 360, 1440] as const;
 
 // A trigger's own Slack message: Slack Block Kit blocks (https://api.slack.com/block-kit, max 50; header, section,
@@ -337,6 +394,15 @@ export const SLACK_TEMPLATE_VARIABLES: ReadonlyArray<{ name: string; description
   { name: 'event.<field>', description: 'A field of the most recent matching event, e.g. event.path, event.errorMessage, event.props.plan', kinds: ['match'] },
   { name: 'log.<field>', description: 'A field of the most recent matching log record, e.g. log.body, log.service, log.attributes.user_id', kinds: ['match'] },
   { name: 'span.<field>', description: 'A field of the most recent matching span, e.g. span.name, span.durationMs, span.attributes.http.route', kinds: ['match'] },
+  { name: 'review.status', description: 'done or failed', kinds: ['site_review'] },
+  { name: 'review.origin', description: 'The site reviewed, e.g. https://www.example.com', kinds: ['site_review'] },
+  { name: 'review.pages', description: 'Pages reviewed', kinds: ['site_review'] },
+  { name: 'review.found', description: 'New findings', kinds: ['site_review'] },
+  { name: 'review.stillOpen', description: 'Earlier open findings seen again', kinds: ['site_review'] },
+  { name: 'review.resolved', description: 'Earlier findings found fixed', kinds: ['site_review'] },
+  { name: 'review.overview', description: 'The agent’s overview of the review (Markdown, may be long)', kinds: ['site_review'] },
+  { name: 'review.error', description: 'Why a failed review failed', kinds: ['site_review'] },
+  { name: 'findings_list', description: 'The new findings (up to 5, most important first), one bullet each', kinds: ['site_review'] },
 ];
 
 export interface TriggerInput {
@@ -412,6 +478,21 @@ export interface TriggerWebhookPayload {
   windowMinutes?: number;
   baseline?: TriggerStatus['baseline'];
   explanation?: string; // events count metrics: what the change comes from (see GET /explain)
+  siteReview?: SiteReviewNotice; // site_review triggers (events is then empty; url links to the review)
+}
+/** A finished site review, as a site_review trigger reports it. */
+export interface SiteReviewNotice {
+  id: string;
+  status: 'done' | 'failed';
+  trigger: 'manual' | 'scheduled' | 'mcp';
+  origin: string;
+  pages: number;
+  found: number; // new findings
+  stillOpen: number;
+  resolved: number;
+  overview: string | null; // the agent's overview, Markdown
+  error: string | null; // failed reviews
+  findings: Array<{ id: string; title: string; severity: SiteFindingSeverity; category: SiteFindingCategory; path: string }>; // new ones, up to 5, most important first
 }
 
 // Slack. A connected workspace (WGO's bot is in it) lets you pick channels from a list, as often as you like, without
@@ -1984,18 +2065,22 @@ export type SiteFindingSeverity = 'high' | 'medium' | 'low';
 // open: to do; dismissed: a person said no (never reported again); done: a person (or a merged pull request) said
 // it's fixed; resolved: a later review found it fixed
 export type SiteFindingStatus = 'open' | 'dismissed' | 'done' | 'resolved';
-export type SiteSchedule = 'off' | 'weekly' | 'monthly';
+export type SiteSchedule = 'off' | 'daily' | 'weekly' | 'monthly';
 
 // GET /api/projects/{pid}/site-review/settings (members), PATCH (owners, partial SiteReviewSettingsInput)
 export interface SiteReviewSettingsInput {
   schedule: SiteSchedule;
   weekday: number; // weekly: 0 (Sunday) - 6, in `tz`
   monthday: number; // monthly: 1-28
-  hour: number; // 0-23, in `tz`
+  hour: number; // 0-23, in `tz` (daily, weekly and monthly)
   tz: string; // IANA time zone of the schedule, e.g. Europe/Stockholm (the dashboard sends the browser's)
   exclude: string[]; // path globs left out of crawls and reviews, at most 50: "/blog/**", "/tag/*", "*?page=*"
   maxPages: number; // pages a review looks at, 5-100 (the most visited first)
   categories: SiteFindingCategory[]; // what a review reports, at least one
+  // new findings a review reports, at most (1-100); null = no limit. Earlier findings seen again don't count. The
+  // fixed checks get at most half of it up front (most severe and most viewed first); the agent is asked for the
+  // most important ones and can't report more; what the agent leaves unused goes to the next-best fixed checks.
+  maxFindings: number | null;
   instructions: string | null; // for the agent, up to 4000 characters: house style, "British English", …
 }
 export interface SiteReviewSettings extends SiteReviewSettingsInput {
@@ -2093,3 +2178,271 @@ export interface SiteFindingsUpdate {
   status: SiteFindingStatus; // not 'resolved' (reviews set that)
   note?: string; // up to 500 characters
 }
+
+// ---------- Google Search Console ----------
+// How Google Search sends visitors, next to what those visitors did on the site. Search Console counts days in
+// Pacific Time and is a day or two behind; WGO's side comes from raw events, over the same Pacific Time days.
+
+/** How the project reached Search Console: a Google account (OAuth, the install's Google app) or a service account key. */
+export type SearchAuth = 'oauth' | 'service_account';
+export interface SearchConnection {
+  auth: SearchAuth;
+  account: string; // the Google account's or the service account's email
+  siteUrl: string | null; // the property, e.g. https://www.example.com/ or sc-domain:example.com; null until one is picked
+  connectedBy: string;
+  connectedAt: string;
+  searchThrough: string | null; // newest day (YYYY-MM-DD) with Search Console data stored
+  storedFrom: string | null; // oldest day stored (history is fetched newest first, up to SEARCH_HISTORY_DAYS back)
+  lastSyncAt: string | null;
+  error: string | null; // why the last sync failed (e.g. access was revoked)
+}
+// GET    /api/projects/{pid}/search                        -> SearchSetup                 (any member)
+// POST   /api/projects/{pid}/search/service-account {key}  -> SearchSetup                 (owner; key = the JSON key file's text)
+// GET    /api/projects/{pid}/search/install-url            -> {url}                       (owner; "Sign in with Google")
+// GET    /api/projects/{pid}/search/sites                  -> SearchSite[]                (owner; properties the account can read)
+// PATCH  /api/projects/{pid}/search {siteUrl}              -> SearchSetup                 (owner; pick the property, starts a sync)
+// POST   /api/projects/{pid}/search/sync                   -> SearchSetup                 (any member; fetch the latest days now)
+// DELETE /api/projects/{pid}/search                        -> {ok: true}                  (owner; disconnects and deletes the stored data)
+export interface SearchSetup {
+  googleApp: boolean; // the install has a Google OAuth client, so "Sign in with Google" works
+  canManage: boolean; // project owners connect and pick the property
+  admin: boolean; // may set up the install's Google OAuth client (GET/PATCH/DELETE /api/install/google)
+  connection: SearchConnection | null;
+}
+export interface SearchSite {
+  siteUrl: string;
+  permission: string; // siteOwner, siteFullUser, siteRestrictedUser
+  matches: boolean; // covers the project's own website (ProjectSite.origin)
+}
+// GET /api/install/google, PATCH /api/install/google {clientId, clientSecret}, DELETE /api/install/google (admins) -> GoogleAppSettings
+export interface GoogleAppSettings {
+  clientId: string | null;
+  secretSet: boolean;
+  redirectUrl: string; // add it to the OAuth client's authorized redirect URIs
+}
+/** How far back Search Console history is fetched (twice the longest range, so it has a window to compare with). */
+export const SEARCH_HISTORY_DAYS = 186;
+
+export interface SearchTotals {
+  clicks: number;
+  impressions: number;
+  ctr: number | null; // clicks ÷ impressions
+  position: number | null; // average position, weighted by impressions
+}
+export interface SearchDay extends SearchTotals {
+  day: string; // YYYY-MM-DD, Pacific Time
+  hasSearch: boolean; // Search Console has data for the day (false for the last day or two)
+  visits: number | null; // sessions that landed from Google Search (null: before the raw events still stored)
+}
+/** A landing page: what Search Console says about it, and what the visitors Google sent there did. */
+export interface SearchPageRow extends SearchTotals {
+  path: string;
+  visits: number; // sessions that landed on the page from Google Search
+  bounces: number; // …that viewed only that page
+  conversions: number | null; // …that reached the goal (null without a goal)
+  errorSessions: number; // …that hit a JavaScript error
+}
+export interface SearchQueryRow extends SearchTotals {
+  query: string;
+  path: string | null; // the page it sends the most clicks to
+  paths: number; // pages it sends clicks to
+  estConversions: number | null; // its clicks per page × that page's conversion rate from Google Search (null without a goal)
+}
+// GET /api/projects/{pid}/search/report?from&to&goal -> SearchReport (any member)
+// GET /api/projects/{pid}/search/queries?from&to&path&goal -> SearchQueryRow[] (queries landing on one page; any member)
+export interface SearchReport {
+  from: string; // first and last day (YYYY-MM-DD, Pacific Time) the range covers
+  to: string;
+  searchThrough: string | null; // last day in the range with Search Console data
+  visitsFrom: string | null; // first day with raw events to compare with (the project's raw retention); null: none
+  /** The days with both Search Console data and raw events (null: none). `pages` and `totals` cover these, so clicks and visits compare. */
+  compareFrom: string | null;
+  compareTo: string | null;
+  totals: SearchTotals & { visits: number; bounces: number; conversions: number | null; errorSessions: number };
+  previous: SearchTotals | null; // Search Console, the same number of days before
+  goal: { id: string; name: string } | null; // conversions are counted for this goal (?goal=, else the first goal)
+  series: SearchDay[];
+  pages: SearchPageRow[]; // by clicks; pages Google sent visits to without clicks in Search Console too
+  queries: SearchQueryRow[]; // by clicks, top 200
+}
+
+// ---------- Google Ads ----------
+// Google Ads campaigns next to the WGO goals their visitors reached, and budget plans an agent proposes within a
+// monthly budget; a project owner applies each change to Google Ads (and can undo it). Money is in the Ads account's
+// currency, days and months in its time zone.
+
+/** The project's Google Ads account, connected with the install's Google OAuth client and Ads developer token. */
+export interface AdsConnection {
+  account: string; // the Google account's email
+  customerId: string | null; // the Ads account (10 digits); null until one is picked
+  loginCustomerId: string | null; // the manager account it is reached through, if any
+  accountName: string | null;
+  currency: string | null; // ISO 4217, e.g. EUR
+  timeZone: string | null; // the Ads account's, e.g. Europe/Stockholm
+  testAccount: boolean;
+  connectedBy: string;
+  connectedAt: string;
+  error: string | null; // why the last Google Ads call failed (e.g. access was revoked)
+}
+export interface AdsSettingsInput {
+  monthlyBudget: number | null; // what all campaigns together may spend in a calendar month; plans need it
+  goalIds: string[]; // the WGO goals plans optimise for; empty: every goal
+  instructions: string; // for the agent, e.g. "never pause Brand"; at most 2000 characters
+}
+export interface AdsSettings extends AdsSettingsInput {
+  updatedBy: string | null;
+  updatedAt: string | null;
+}
+// GET    /api/projects/{pid}/google-ads                       -> AdsSetup        (any member)
+// GET    /api/projects/{pid}/google-ads/install-url           -> {url}           (owner; "Sign in with Google" for Google Ads)
+// GET    /api/projects/{pid}/google-ads/accounts              -> AdsAccount[]    (owner; the Ads accounts the Google account can reach)
+// PATCH  /api/projects/{pid}/google-ads {customerId, loginCustomerId} -> AdsSetup (owner; pick the account)
+// PATCH  /api/projects/{pid}/google-ads/settings AdsSettingsInput    -> AdsSetup (owner)
+// POST   /api/projects/{pid}/google-ads/tagging               -> AdsSetup        (owner; adds utm_campaign={campaignid} to the account's final URL suffix)
+// DELETE /api/projects/{pid}/google-ads                       -> {ok: true}      (owner; disconnects; plans and applied changes stay)
+// Back from Google: #/p/{pid}/google-ads?tab=setup&googleads=connected|cancelled|scopes|error
+export interface AdsSetup {
+  googleApp: boolean; // the install has a Google OAuth client (set up on the Google Search page)
+  developerToken: boolean; // the install has a Google Ads developer token
+  canManage: boolean; // project owners connect, pick the account, set the budget and apply changes
+  admin: boolean; // may set the developer token (PUT /api/install/google-ads) and the Google OAuth client
+  connection: AdsConnection | null;
+  settings: AdsSettings;
+}
+export interface AdsAccount {
+  customerId: string;
+  loginCustomerId: string | null; // the manager account to reach it through (null: directly)
+  name: string;
+  currency: string;
+  timeZone: string;
+  testAccount: boolean;
+}
+// GET /api/install/google-ads, PUT /api/install/google-ads {developerToken}, DELETE /api/install/google-ads (admins)
+export interface AdsAppSettings {
+  developerTokenSet: boolean;
+  googleApp: boolean; // the Google OAuth client it signs in with (GET/PATCH /api/install/google)
+}
+
+/**
+ * How a campaign is doing, judged on cost per conversion against the account's (WGO goal conversions when visits
+ * could be matched to campaigns, else Google Ads' own conversions):
+ * working: at or below 1.5× the account's; limited: working, and loses at least 10% of search impressions to its
+ * budget; weak: above 1.5× the account's; not_converting: no conversions after spending 2× the account's cost per
+ * conversion; little_data: too few clicks and conversions to tell.
+ */
+export type AdsVerdict = 'working' | 'limited' | 'weak' | 'not_converting' | 'little_data';
+export const ADS_VERDICTS: AdsVerdict[] = ['working', 'limited', 'weak', 'not_converting', 'little_data'];
+export interface AdsBudget {
+  id: string;
+  daily: number; // the budget's daily amount
+  shared: boolean; // a shared budget: changing it changes every campaign that uses it
+  campaigns: number; // how many campaigns use it
+}
+export interface AdsCampaign {
+  id: string;
+  name: string;
+  status: string; // ENABLED, PAUSED
+  channel: string; // SEARCH, PERFORMANCE_MAX, DISPLAY, …
+  bidding: string; // MAXIMIZE_CONVERSIONS, TARGET_CPA, MANUAL_CPC, …
+  budget: AdsBudget | null;
+  cost: number;
+  impressions: number;
+  clicks: number;
+  conversions: number; // Google Ads' own count
+  conversionValue: number; // Google Ads'
+  visits: number; // WGO sessions that landed from this campaign (utm_campaign = its id or name)
+  goalConversions: number; // WGO conversions (a session reaching a plan goal) credited to this campaign
+  rate: number | null; // goalConversions ÷ visits
+  rateLow: number | null; // 95% interval of `rate`
+  rateHigh: number | null;
+  costPerConversion: number | null; // cost ÷ the conversions the verdict uses
+  roas: number | null; // conversionValue ÷ cost
+  impressionShare: number | null; // search impression share, 0-1
+  lostToBudget: number | null; // search impression share lost to budget, 0-1
+  lostToRank: number | null;
+  verdict: AdsVerdict;
+  reason: string; // one sentence: why this verdict
+}
+export interface AdsDay {
+  day: string; // YYYY-MM-DD
+  cost: number;
+  clicks: number;
+  conversions: number; // Google Ads'
+  visits: number | null; // WGO sessions from Google Ads campaigns (null: before the raw events still stored)
+  goalConversions: number | null;
+}
+export interface AdsMonth {
+  month: string; // YYYY-MM
+  spent: number; // so far this month, today included
+  budget: number | null; // the monthly budget (settings)
+  daysLeft: number; // today included
+  daysInMonth: number;
+  daily: number; // daily budgets of the enabled campaigns (a shared budget once)
+  /** spent + daily × daysLeft: where the month ends up if every budget is spent */
+  projected: number;
+}
+// GET /api/projects/{pid}/google-ads/report?from&to -> AdsReport (any member; Google Ads' numbers are cached for 10 minutes)
+export interface AdsReport {
+  from: string; // first and last day (YYYY-MM-DD, the account's time zone)
+  to: string;
+  currency: string;
+  judgedBy: 'wgo' | 'google'; // which conversions the verdicts and cost per conversion use
+  goals: Array<{ id: string; name: string }>; // the goals WGO counts (settings.goalIds, or every goal)
+  visitsFrom: string | null; // first day with raw events; WGO's visits and conversions cover only from here
+  totals: { cost: number; impressions: number; clicks: number; conversions: number; conversionValue: number; visits: number; goalConversions: number; costPerConversion: number | null };
+  campaigns: AdsCampaign[]; // by cost
+  series: AdsDay[];
+  month: AdsMonth;
+  /** Google Ads visits (utm_source google, medium cpc) in the range, and how many could be matched to a campaign */
+  attribution: { adVisits: number; matched: number };
+  /** the account's final URL suffix; tagged: it sets utm_campaign; overriding: enabled campaigns whose own suffix replaces it without utm_campaign */
+  tagging: { suffix: string | null; tagged: boolean; overriding: string[] };
+}
+
+export type AdsPlanStatus = 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
+export type AdsChangeKind = 'budget' | 'pause' | 'enable';
+export type AdsChangeStatus = 'proposed' | 'applied' | 'dismissed' | 'undone' | 'failed';
+export interface AdsChange {
+  id: string;
+  planId: string;
+  kind: AdsChangeKind; // budget: set a daily budget; pause / enable: a campaign's status
+  budgetId: string | null; // kind budget
+  campaigns: Array<{ id: string; name: string }>; // the campaign, or every campaign of a shared budget
+  before: number | null; // kind budget: the daily budget when the plan was made
+  after: number | null; // kind budget: the proposed daily budget
+  reason: string; // why, in plain words
+  expected: string | null; // what it should do, e.g. "about 12 more conversions a month"
+  status: AdsChangeStatus;
+  error: string | null; // why applying or undoing failed
+  appliedBy: string | null;
+  appliedAt: string | null;
+  undoneAt: string | null;
+}
+export interface AdsPlan {
+  id: string;
+  status: AdsPlanStatus;
+  trigger: 'manual' | 'mcp';
+  requestedBy: string;
+  modelId: string;
+  currency: string | null;
+  monthlyBudget: number | null;
+  month: AdsMonth | null; // when the plan was made
+  dailyAfter: number | null; // the enabled campaigns' daily budgets once every proposed change is applied
+  summary: string | null; // the agent's overview (markdown)
+  error: string | null;
+  steps: FixStep[];
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number | null;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+  changes: AdsChange[];
+}
+// GET  /api/projects/{pid}/google-ads/plans                   -> AdsPlan[]   (any member; newest first, the last 30)
+// POST /api/projects/{pid}/google-ads/plans                   -> AdsPlan     (any member; 409 without an account or a monthly budget)
+// GET  /api/projects/{pid}/google-ads/plans/{id}              -> AdsPlan
+// POST /api/projects/{pid}/google-ads/plans/{id}/cancel       -> AdsPlan
+// POST /api/projects/{pid}/google-ads/changes/{id}/apply      -> AdsChange   (owner; 409 when the campaign changed in Google Ads since the plan, or it would go over the monthly budget)
+// POST /api/projects/{pid}/google-ads/changes/{id}/undo       -> AdsChange   (owner)
+// POST /api/projects/{pid}/google-ads/changes/{id}/dismiss    -> AdsChange   (owner)

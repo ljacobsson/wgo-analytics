@@ -49,23 +49,42 @@ const COMPACT_DAYS = 3;
  * deleted; a reader that listed the old ones retries once (store/duck.ts).
  */
 export async function mergeFiles(table: RawTable, pid: string, day: string, files: StoredFile[]): Promise<string> {
+  return (await rewriteFiles(table, pid, day, files)).key!;
+}
+
+/**
+ * Replace files of one day by a single new file of their rows passed through `transform` (SQL over the relation
+ * of the files; it may drop or change rows), deduplicated, sorted and ZSTD-compressed like a merge. Keys are never
+ * rewritten in place (query containers cache files by key), so the result gets a new key. When no rows are left,
+ * nothing replaces the files: `key` is null.
+ */
+export async function rewriteFiles(
+  table: RawTable, pid: string, day: string, files: StoredFile[], transform: (rel: string) => string = (rel) => rel,
+): Promise<{ key: string | null; rows: number }> {
   const def = TABLES[table];
   const key = dayPrefix(table, pid, day) + newFileName('c');
   const cols = def.columns.map(([n]) => `"${n}"`).join(', ');
   const target = location().url(key).replace(/'/g, "''");
   if (!location().s3) await (await import('node:fs/promises')).mkdir((await import('node:path')).dirname(target), { recursive: true });
   // one pass removes duplicates within and across files (relation() would dedupe the unmerged ones a second time)
-  await duckQuery(
+  const [res] = await duckQuery<{ Count: number }>(
     `COPY (
-       SELECT ${cols} FROM (${rawRelation(table, files)})
+       SELECT ${cols} FROM (${transform(rawRelation(table, files))})
        QUALIFY row_number() OVER (PARTITION BY ${def.key.join(', ')} ORDER BY ${def.time}) = 1
        ORDER BY ${def.sort.join(', ')}
      ) TO '${target}' (FORMAT parquet, COMPRESSION zstd, ROW_GROUP_SIZE 100000)`,
   );
-  await location().remove(files.map((f) => f.key));
+  const rows = Number(res?.Count ?? 0);
+  await location().remove([...files.map((f) => f.key), ...(rows ? [] : [key])]);
   forgetFileLists();
-  return key;
+  return { key: rows ? key : null, rows };
 }
+
+/** When a data file was written: the Date.now() newFileName put in its name (merged files too), or null. */
+export const writtenAt = (key: string): number | null => {
+  const m = /\/c?(\d{13})-[0-9a-f]+\.parquet$/.exec(key);
+  return m ? Number(m[1]) : null;
+};
 
 interface CompactionResult {
   done: boolean;

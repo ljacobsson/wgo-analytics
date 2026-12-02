@@ -15,6 +15,9 @@ import type {
 import type { SqlExport, SqlExportRequest, SqlRequest, SqlResult, SqlSchema } from './contract';
 import type { Survey, SurveyInput, SurveyResponse, SurveyResponsesPage, SurveyResults } from './contract';
 import type { DevTrafficSettings } from './contract';
+import type { ErasureInput, ErasureRequest, ServerKey } from './contract';
+import type { GoogleAppSettings, SearchQueryRow, SearchReport, SearchSetup, SearchSite } from './contract';
+import type { AdsAccount, AdsAppSettings, AdsChange, AdsPlan, AdsPlanStatus, AdsReport, AdsSettingsInput, AdsSetup } from './contract';
 import { previousWindow, type TimeRange } from '../lib/time';
 import { filtersParam, trafficParams, type FieldScope } from '../lib/filters';
 
@@ -201,6 +204,26 @@ export function useRotateUploadKey(pid: string) {
   return useMutation({
     mutationFn: () => api<UploadKey>(`/api/projects/${pid}/rotate-upload-key`, { method: 'POST' }),
     onSuccess: (k) => qc.setQueryData(['upload-key', pid], k),
+  });
+}
+export const useServerKey = (pid: string, enabled: boolean) => useQuery({ queryKey: ['server-key', pid] as const, queryFn: () => api<ServerKey>(`/api/projects/${pid}/server-key`), enabled, staleTime: Infinity });
+export function useRotateServerKey(pid: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api<ServerKey>(`/api/projects/${pid}/rotate-server-key`, { method: 'POST' }),
+    onSuccess: (k) => qc.setQueryData(['server-key', pid], k),
+  });
+}
+/** GDPR requests; polled while one is pending (the maintenance job carries them out within about 15 minutes). */
+export const useErasures = (pid: string, enabled: boolean) => useQuery({
+  queryKey: ['erasures', pid] as const, queryFn: () => api<ErasureRequest[]>(`/api/projects/${pid}/erasures`), enabled,
+  refetchInterval: (q) => (q.state.data?.some((r) => r.status === 'pending') ? 15_000 : false),
+});
+export function useCreateErasure(pid: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: ErasureInput) => api<ErasureRequest>(`/api/projects/${pid}/erasures`, { method: 'POST', body: input }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['erasures', pid] }),
   });
 }
 export const useMembers = (pid: string) => useQuery({ queryKey: keys.members(pid), queryFn: () => api<Member[]>(`${base(pid)}/members`), staleTime: 30_000 });
@@ -798,7 +821,7 @@ export const useFixTarget = (pid: string, t: Extract<FixTarget, { kind: 'span' |
   });
 
 // ---------- install-wide switches (admins turn them on in the dashboard) ----------
-const NO_FEATURES: InstallFeatures = { fixAgent: false, mcp: false, slackApp: false, siteReview: false };
+const NO_FEATURES: InstallFeatures = { fixAgent: false, mcp: false, slackApp: false, siteReview: false, googleAds: false };
 /** What admins turned on for the whole install. */
 export const useFeatures = (): InstallFeatures => useMe().data?.features ?? NO_FEATURES;
 export const useInstall = (enabled = true) =>
@@ -961,3 +984,154 @@ export function useUpdateFindings(pid: string) {
     onSettled: () => Promise.all([qc.invalidateQueries({ queryKey: ['site-findings', pid] }), qc.invalidateQueries({ queryKey: ['site-reviews', pid] })]),
   });
 }
+
+// ---------- Google Search Console ----------
+const searchKey = (pid: string) => ['search-setup', pid] as const;
+export const useSearchSetup = (pid: string) =>
+  useQuery({ queryKey: searchKey(pid), queryFn: ({ signal }) => api<SearchSetup>(`${base(pid)}/search`, { signal }), staleTime: 30_000 });
+/** Search Console next to the visits Google sent (`goal`: a goal id, 'none', or undefined for the first goal). */
+export const useSearchReport = (pid: string, r: Pick<TimeRange, 'from' | 'to'>, goal: string | undefined, enabled: boolean) =>
+  useQuery({
+    queryKey: ['search-report', pid, r.from, r.to, goal] as const,
+    queryFn: ({ signal }) => api<SearchReport>(`${base(pid)}/search/report`, { params: { ...rp(r), goal }, signal }),
+    staleTime: 60_000, placeholderData: keepPreviousData, enabled,
+  });
+export const useSearchPageQueries = (pid: string, r: Pick<TimeRange, 'from' | 'to'>, path: string | null) =>
+  useQuery({
+    queryKey: ['search-report', pid, r.from, r.to, 'queries', path] as const,
+    queryFn: ({ signal }) => api<SearchQueryRow[]>(`${base(pid)}/search/queries`, { params: { ...rp(r), path: path ?? '' }, signal }),
+    staleTime: 60_000, enabled: !!path,
+  });
+export const useSearchSites = (pid: string, enabled: boolean) =>
+  useQuery({ queryKey: ['search-sites', pid] as const, queryFn: ({ signal }) => api<SearchSite[]>(`${base(pid)}/search/sites`, { signal }), staleTime: 60_000, enabled, retry: false });
+/** Changes to the connection: the setup is replaced, and the report and property list fetched again. */
+function useSearchMutation<T>(pid: string, fn: (b: T) => Promise<SearchSetup | { ok: true }>) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: fn,
+    onSuccess: (d) => {
+      if ('connection' in d) qc.setQueryData(searchKey(pid), d);
+      else void qc.invalidateQueries({ queryKey: searchKey(pid) });
+      void qc.invalidateQueries({ queryKey: ['search-report', pid] });
+      void qc.invalidateQueries({ queryKey: ['search-sites', pid] });
+    },
+  });
+}
+export const useConnectServiceAccount = (pid: string) =>
+  useSearchMutation(pid, (key: string) => api<SearchSetup>(`${base(pid)}/search/service-account`, { method: 'POST', body: { key } }));
+export const usePickSearchSite = (pid: string) =>
+  useSearchMutation(pid, (siteUrl: string) => api<SearchSetup>(`${base(pid)}/search`, { method: 'PATCH', body: { siteUrl } }));
+export const useSyncSearch = (pid: string) => useSearchMutation(pid, (_: void) => api<SearchSetup>(`${base(pid)}/search/sync`, { method: 'POST' }));
+export const useDisconnectSearch = (pid: string) => useSearchMutation(pid, (_: void) => api<{ ok: true }>(`${base(pid)}/search`, { method: 'DELETE' }));
+export const searchInstallUrl = (pid: string) => api<{ url: string }>(`${base(pid)}/search/install-url`);
+/** The install's Google OAuth client (admins). */
+export const useGoogleApp = (enabled: boolean) =>
+  useQuery({ queryKey: ['google-app'] as const, queryFn: () => api<GoogleAppSettings>('/api/install/google'), enabled, staleTime: 30_000, retry: false });
+function useGoogleAppMutation<T>(fn: (b: T) => Promise<GoogleAppSettings>) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: fn,
+    onSuccess: (d) => { qc.setQueryData(['google-app'], d); void qc.invalidateQueries({ queryKey: ['search-setup'] }); },
+  });
+}
+export const useSaveGoogleApp = () => useGoogleAppMutation((b: { clientId: string; clientSecret?: string }) => api<GoogleAppSettings>('/api/install/google', { method: 'PATCH', body: b }));
+export const useDeleteGoogleApp = () => useGoogleAppMutation((_: void) => api<GoogleAppSettings>('/api/install/google', { method: 'DELETE' }));
+
+// ---------- Google Ads ----------
+const adsBase = (pid: string) => `${base(pid)}/google-ads`;
+const adsKey = (pid: string) => ['ads-setup', pid] as const;
+export const useAdsSetup = (pid: string) =>
+  useQuery({ queryKey: adsKey(pid), queryFn: ({ signal }) => api<AdsSetup>(adsBase(pid), { signal }), staleTime: 30_000 });
+export const adsInstallUrl = (pid: string) => api<{ url: string }>(`${adsBase(pid)}/install-url`);
+export const useAdsAccounts = (pid: string, enabled: boolean) =>
+  useQuery({ queryKey: ['ads-accounts', pid] as const, queryFn: ({ signal }) => api<AdsAccount[]>(`${adsBase(pid)}/accounts`, { signal }), staleTime: 60_000, enabled, retry: false });
+/** The campaigns next to the goals their visitors reached, over the range (Google Ads' numbers are cached for 10 minutes). */
+export const useAdsReport = (pid: string, r: Pick<TimeRange, 'from' | 'to'>, enabled: boolean) =>
+  useQuery({
+    queryKey: ['ads-report', pid, r.from, r.to] as const,
+    queryFn: ({ signal }) => api<AdsReport>(`${adsBase(pid)}/report`, { params: rp(r), signal }),
+    staleTime: 60_000, placeholderData: keepPreviousData, enabled,
+  });
+/** Changes to the connection or settings: the setup is replaced, the report and account list fetched again. */
+function useAdsMutation<T>(pid: string, fn: (b: T) => Promise<AdsSetup | { ok: true }>) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: fn,
+    onSuccess: (d) => {
+      if ('connection' in d) qc.setQueryData(adsKey(pid), d);
+      else void qc.invalidateQueries({ queryKey: adsKey(pid) });
+      void qc.invalidateQueries({ queryKey: ['ads-report', pid] });
+      void qc.invalidateQueries({ queryKey: ['ads-accounts', pid] });
+    },
+  });
+}
+export const usePickAdsAccount = (pid: string) =>
+  useAdsMutation(pid, (b: { customerId: string; loginCustomerId: string | null }) => api<AdsSetup>(adsBase(pid), { method: 'PATCH', body: b }));
+export const useSaveAdsSettings = (pid: string) =>
+  useAdsMutation(pid, (b: AdsSettingsInput) => api<AdsSetup>(`${adsBase(pid)}/settings`, { method: 'PATCH', body: b }));
+export const useAddAdsTagging = (pid: string) => useAdsMutation(pid, (_: void) => api<AdsSetup>(`${adsBase(pid)}/tagging`, { method: 'POST' }));
+export const useDisconnectAds = (pid: string) => useAdsMutation(pid, (_: void) => api<{ ok: true }>(adsBase(pid), { method: 'DELETE' }));
+
+const adsLive = (s: AdsPlanStatus) => s === 'queued' || s === 'running';
+export const useAdsPlans = (pid: string, enabled = true) =>
+  useQuery({
+    queryKey: ['ads-plans', pid] as const, queryFn: ({ signal }) => api<AdsPlan[]>(`${adsBase(pid)}/plans`, { signal }), enabled, staleTime: 10_000,
+    refetchInterval: (q) => (q.state.data?.some((p) => adsLive(p.status)) ? 3000 : false),
+  });
+export const useAdsPlan = (pid: string, id: string | null, enabled = true) =>
+  useQuery({
+    queryKey: ['ads-plan', pid, id] as const, queryFn: ({ signal }) => api<AdsPlan>(`${adsBase(pid)}/plans/${id}`, { signal }), enabled: enabled && !!id, staleTime: 5_000,
+    refetchInterval: (q) => (q.state.data && adsLive(q.state.data.status) ? 3000 : false),
+  });
+function putAdsPlan(qc: QueryClient, pid: string, p: AdsPlan) {
+  qc.setQueryData<AdsPlan[]>(['ads-plans', pid], (old) => (old?.some((x) => x.id === p.id) ? old.map((x) => (x.id === p.id ? p : x)) : [p, ...(old ?? [])]));
+  qc.setQueryData(['ads-plan', pid, p.id], p);
+}
+export function useStartAdsPlan(pid: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api<AdsPlan>(`${adsBase(pid)}/plans`, { method: 'POST', body: {} }),
+    onSuccess: (p) => putAdsPlan(qc, pid, p),
+    onSettled: () => qc.invalidateQueries({ queryKey: ['ads-plans', pid] }),
+  });
+}
+export function useCancelAdsPlan(pid: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api<AdsPlan>(`${adsBase(pid)}/plans/${id}/cancel`, { method: 'POST' }),
+    onSuccess: (p) => putAdsPlan(qc, pid, p),
+    onSettled: () => qc.invalidateQueries({ queryKey: ['ads-plans', pid] }),
+  });
+}
+/** A changed change replaces itself in its plan, in the list and in the plan's own cache. */
+function putAdsChange(qc: QueryClient, pid: string, c: AdsChange) {
+  const swap = (p: AdsPlan): AdsPlan => (p.id === c.planId ? { ...p, changes: p.changes.map((x) => (x.id === c.id ? c : x)) } : p);
+  qc.setQueryData<AdsPlan[]>(['ads-plans', pid], (old) => old?.map(swap));
+  qc.setQueryData<AdsPlan>(['ads-plan', pid, c.planId], (old) => (old ? swap(old) : old));
+}
+function useAdsChangeAction(pid: string, action: 'apply' | 'undo' | 'dismiss') {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api<AdsChange>(`${adsBase(pid)}/changes/${id}/${action}`, { method: 'POST' }),
+    onSuccess: (c) => {
+      putAdsChange(qc, pid, c);
+      if (action !== 'dismiss') void qc.invalidateQueries({ queryKey: ['ads-report', pid] });
+    },
+    onError: () => { void qc.invalidateQueries({ queryKey: ['ads-plans', pid] }); void qc.invalidateQueries({ queryKey: ['ads-plan', pid] }); },
+  });
+}
+export const useApplyAdsChange = (pid: string) => useAdsChangeAction(pid, 'apply');
+export const useUndoAdsChange = (pid: string) => useAdsChangeAction(pid, 'undo');
+export const useDismissAdsChange = (pid: string) => useAdsChangeAction(pid, 'dismiss');
+/** The install's Google Ads developer token (admins). */
+export const useAdsApp = (enabled: boolean) =>
+  useQuery({ queryKey: ['ads-app'] as const, queryFn: () => api<AdsAppSettings>('/api/install/google-ads'), enabled, staleTime: 30_000, retry: false });
+function useAdsAppMutation<T>(fn: (b: T) => Promise<AdsAppSettings>) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: fn,
+    onSuccess: (d) => { qc.setQueryData(['ads-app'], d); void qc.invalidateQueries({ queryKey: ['ads-setup'] }); void qc.invalidateQueries({ queryKey: ['me'] }); },
+  });
+}
+export const useSaveAdsApp = () => useAdsAppMutation((b: { developerToken: string }) => api<AdsAppSettings>('/api/install/google-ads', { method: 'PUT', body: b }));
+export const useDeleteAdsApp = () => useAdsAppMutation((_: void) => api<AdsAppSettings>('/api/install/google-ads', { method: 'DELETE' }));

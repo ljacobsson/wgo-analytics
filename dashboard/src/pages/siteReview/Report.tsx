@@ -4,7 +4,7 @@ import { Bot, Check, CircleAlert, ExternalLink, GitMerge, GitPullRequest, GitPul
 import type { SiteFinding, SiteFindingCategory, SiteFindingStatus, SiteReview, SiteReviewSettings, SiteReviewSummary } from '../../api/contract';
 import { SITE_FINDING_CATEGORIES } from '../../api/contract';
 import { useCancelReview, useSiteFindings, useSiteReview, useSiteReviews, useStartFix, useStartReview, useUpdateFindings } from '../../api/hooks';
-import { copy, fmtNum, relTime } from '../../lib/format';
+import { copy, fmtDateTime, fmtNum, relTime } from '../../lib/format';
 import { useProject } from '../../lib/project';
 import { Button, Card, CardHeader, EmptyState, ErrorState, Segmented, Skeleton, useToast } from '../../ui/kit';
 import { CATEGORY_HINT, CATEGORY_LABEL, isLive, Markdown, SEVERITY, TRIGGER, usd } from './shared';
@@ -175,7 +175,14 @@ function FindingRow({ f, selected, onSelect, onSet, dismissing, setDismissing, b
 const claudePrompt = (pid: string, ids: string[]) =>
   `Use the WGO MCP server to implement these site review findings in this repository. Call get_site_review with projectId ${pid} and findingIds [${ids.map((i) => `"${i}"`).join(', ')}] to read them (page URL, evidence, suggestion, and exact before/after text for text fixes). Make the changes in the code, then call update_site_findings with those findingIds and status "done" (add a note naming the commit). Skip any you can't do here and say why.`;
 
-function Findings({ settings, latest }: { settings: SiteReviewSettings; latest: SiteReviewSummary | undefined }) {
+/** The runs' heading: when, and how it started. A run older than the reviews listed has only its findings to go on. */
+function runLabel(r: SiteReviewSummary | undefined, first: SiteFinding): { title: string; sub: string } {
+  if (!r) return { title: `Review of ${fmtDateTime(first.createdAt)}`, sub: relTime(first.createdAt) };
+  const how = r.trigger === 'manual' ? `started by ${r.requestedBy ?? 'someone'}` : TRIGGER[r.trigger];
+  return { title: `Review of ${fmtDateTime(r.createdAt)}`, sub: `${relTime(r.finishedAt ?? r.createdAt)}, ${how}` };
+}
+
+function Findings({ settings, latest, reviews }: { settings: SiteReviewSettings; latest: SiteReviewSummary | undefined; reviews: SiteReviewSummary[] }) {
   const { project } = useProject();
   const toast = useToast();
   const qc = useQueryClient();
@@ -200,7 +207,19 @@ function Findings({ settings, latest }: { settings: SiteReviewSettings; latest: 
   const all = findings.data ?? [];
   const selected = useMemo(() => all.filter((f) => sel.has(f.id)), [all, sel]);
   const selectedOpen = selected.filter((f) => f.status === 'open');
-  const groups = useMemo(() => SITE_FINDING_CATEGORIES.map((c) => ({ c, items: all.filter((f) => f.category === c) })).filter((g) => g.items.length), [all]);
+  // one list per run: the run that first found each finding, newest first; inside a run, by category
+  const runs = useMemo(() => {
+    const byRun = new Map<string, SiteFinding[]>();
+    for (const f of all) byRun.set(f.reviewId, [...(byRun.get(f.reviewId) ?? []), f]);
+    const order = new Map(reviews.map((r, i) => [r.id, i]));
+    const at = (id: string) => order.get(id) ?? reviews.length;
+    return [...byRun.entries()]
+      .sort(([a, fa], [b, fb]) => at(a) - at(b) || fb[0].createdAt.localeCompare(fa[0].createdAt))
+      .map(([id, items]) => ({
+        id, review: reviews.find((r) => r.id === id), items,
+        cats: SITE_FINDING_CATEGORIES.map((c) => ({ c, items: items.filter((f) => f.category === c) })).filter((g) => g.items.length),
+      }));
+  }, [all, reviews]);
   const toggle = (ids: string[], on: boolean) => setSel((s) => { const n = new Set(s); for (const id of ids) { if (on) n.add(id); else n.delete(id); } return n; });
 
   const apply = (ids: string[], st: 'open' | 'dismissed' | 'done', note?: string) => update.mutate({ ids, status: st, ...(note ? { note } : {}) }, {
@@ -263,28 +282,37 @@ function Findings({ settings, latest }: { settings: SiteReviewSettings; latest: 
 
       {findings.isError ? <ErrorState error={findings.error} retry={() => findings.refetch()} />
         : findings.isPending ? <div className="space-y-2">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-24" />)}</div>
-          : !groups.length ? (
+          : !runs.length ? (
             <Card>
               <EmptyState icon={<ScanSearch size={22} />} title={latest ? (status === 'open' && !category ? 'Nothing open' : 'No findings here') : 'No findings yet'}>
                 {latest ? (status === 'open' && !category ? 'Every finding is done, dismissed or resolved. The next review looks again.' : 'Try another filter.') : 'Run a review to get the first list.'}
               </EmptyState>
             </Card>
-          ) : groups.map(({ c, items }) => {
-            const ids = items.map((f) => f.id);
+          ) : runs.map((run) => {
+            const ids = run.items.map((f) => f.id);
             const allOn = ids.every((id) => sel.has(id));
+            const { title, sub } = runLabel(run.review, run.items[0]);
             return (
-              <Card key={c} className="overflow-hidden">
-                <div className="flex items-center gap-3 border-b border-line/60 px-4 py-2.5">
-                  <input type="checkbox" className="h-3.5 w-3.5 cursor-pointer accent-[var(--accent)]" checked={allOn} onChange={(e) => toggle(ids, e.target.checked)} aria-label={`Select all in ${CATEGORY_LABEL[c]}`} />
-                  <h3 className="text-[13px] font-semibold tracking-tight">{CATEGORY_LABEL[c]} <span className="font-normal text-faint tnum">{items.length}</span></h3>
-                  <span className="text-[11.5px] text-faint">{CATEGORY_HINT[c]}</span>
+              <Card key={run.id} className="overflow-hidden">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 border-b border-line/60 px-4 py-2.5">
+                  <input type="checkbox" className="h-3.5 w-3.5 cursor-pointer accent-[var(--accent)]" checked={allOn} onChange={(e) => toggle(ids, e.target.checked)} aria-label={`Select all from ${title}`} />
+                  <h3 className="text-[13px] font-semibold tracking-tight">{title} <span className="font-normal text-faint tnum">{run.items.length}</span></h3>
+                  <span className="text-[11.5px] text-faint">{run.review?.id === latest?.id ? `Latest review, ${sub}` : sub}</span>
                 </div>
-                <ul className="divide-y divide-line/60">
-                  {items.map((f) => (
-                    <FindingRow key={f.id} f={f} selected={sel.has(f.id)} onSelect={(on) => toggle([f.id], on)} onSet={(st, note) => apply([f.id], st, note)}
-                      dismissing={dismissing === f.id} setDismissing={(on) => setDismissing(on ? f.id : null)} busy={busy} />
-                  ))}
-                </ul>
+                {run.cats.map(({ c, items }) => (
+                  <section key={c} aria-label={CATEGORY_LABEL[c]} className="border-b border-line/60 last:border-b-0">
+                    <div className="flex items-baseline gap-2 border-b border-line/60 bg-[var(--hl)]/40 px-4 py-1.5 pl-11">
+                      <h4 className="text-[12px] font-medium">{CATEGORY_LABEL[c]} <span className="font-normal text-faint tnum">{items.length}</span></h4>
+                      <span className="text-[11.5px] text-faint">{CATEGORY_HINT[c]}</span>
+                    </div>
+                    <ul className="divide-y divide-line/60">
+                      {items.map((f) => (
+                        <FindingRow key={f.id} f={f} selected={sel.has(f.id)} onSelect={(on) => toggle([f.id], on)} onSet={(st, note) => apply([f.id], st, note)}
+                          dismissing={dismissing === f.id} setDismissing={(on) => setDismissing(on ? f.id : null)} busy={busy} />
+                      ))}
+                    </ul>
+                  </section>
+                ))}
               </Card>
             );
           })}
@@ -301,7 +329,7 @@ export function Report({ settings }: { settings: SiteReviewSettings }) {
   return (
     <div className="space-y-4">
       <LatestReview settings={settings} latest={latest} />
-      <Findings settings={settings} latest={latest} />
+      <Findings settings={settings} latest={latest} reviews={reviews.data ?? []} />
     </div>
   );
 }

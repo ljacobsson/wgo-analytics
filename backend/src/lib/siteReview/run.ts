@@ -1,5 +1,5 @@
 import { AfterToolCallEvent, Agent, NullConversationManager, type Model } from '@strands-agents/sdk';
-import type { FixStep } from '../../contract';
+import type { FixStep, SiteReviewNotice } from '../../contract';
 import { execute, query } from '../db';
 import { effectiveConfig, type EffectiveConfig } from '../fixConfig';
 import { estimateCost, makeModel, type Usage } from '../fixAgent/agent';
@@ -9,6 +9,8 @@ import { location } from '../store/files';
 import { fetchText, openSiteBrowser, type FetchText, type SiteBrowser } from './browser';
 import { runChecks } from './checks';
 import { byViews, crawlPage, crawlSite, reviewable, type CrawlSnapshot, type PageSnapshot } from './crawl';
+import { notifySiteReview } from '../triggers';
+import type { FindingDraft } from './checks';
 import { firstMessage, SYSTEM_PROMPT } from './prompt';
 import { reviewTools, stepSummary } from './tools';
 import { goalsSummary, pageDetail, pageTraffic, topPaths } from './traffic';
@@ -96,13 +98,31 @@ async function status(pid: string, id: string): Promise<string | null> {
   return (await query<{ status: string }>('SELECT status FROM site_reviews WHERE project_id = $1 AND id = $2', [pid, id]))[0]?.status ?? null;
 }
 
-/** Final update; never overwrites a review the dashboard cancelled. */
-async function finish(pid: string, id: string, fields: Record<string, unknown>): Promise<void> {
+/** Final update; never overwrites a review the dashboard cancelled. Whether it was the final update. */
+async function finish(pid: string, id: string, fields: Record<string, unknown>): Promise<boolean> {
   const keys = Object.keys(fields);
   const json = new Set(['counts', 'steps']);
   const set = keys.map((k, i) => `${k} = $${i + 3}${json.has(k) ? '::jsonb' : ''}`).join(', ');
-  await execute(`UPDATE site_reviews SET ${set}, finished_at = now() WHERE project_id = $1 AND id = $2 AND status = 'running'`,
-    [pid, id, ...keys.map((k) => (json.has(k) ? JSON.stringify(fields[k]) : fields[k]))]);
+  return (await execute(`UPDATE site_reviews SET ${set}, finished_at = now() WHERE project_id = $1 AND id = $2 AND status = 'running'`,
+    [pid, id, ...keys.map((k) => (json.has(k) ? JSON.stringify(fields[k]) : fields[k]))])) > 0;
+}
+
+const SEVERITY_RANK = { high: 0, medium: 1, low: 2 } as const;
+
+/** Tell the project's site_review triggers (lib/triggers.ts) that a review ended; never fails the review. */
+async function notifyEnd(pid: string, id: string, fresh: string[]): Promise<void> {
+  try {
+    const r = await SR.getReview(pid, id);
+    if (r.status !== 'done' && r.status !== 'failed') return;
+    const top = fresh.length ? (await SR.listFindings(pid, { ids: fresh.slice(0, 100) })).filter((f) => f.status === 'open').slice(0, 5) : [];
+    const notice: SiteReviewNotice = {
+      id, status: r.status, trigger: r.trigger, origin: r.origin, pages: r.pages, found: r.found, stillOpen: r.stillOpen, resolved: r.resolved,
+      overview: r.summary, error: r.error, findings: top.map((f) => ({ id: f.id, title: f.title, severity: f.severity, category: f.category, path: f.path })),
+    };
+    await notifySiteReview(pid, notice);
+  } catch (err) {
+    console.warn(JSON.stringify({ msg: 'site review notifications failed', review: id, error: String(err) }));
+  }
 }
 
 export async function runReview(pid: string, id: string, deps: Deps = DEFAULT_DEPS): Promise<void> {
@@ -115,6 +135,21 @@ export async function runReview(pid: string, id: string, deps: Deps = DEFAULT_DE
   const steps: FixStep[] = [];
   const usage: Usage = { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheWriteInputTokens: 0 };
   const tally: SR.Tally = { found: 0, stillOpen: 0, resolved: 0 };
+  // ids of the findings this review counts as new (for the notification), and the limit on them (maxFindings)
+  const fresh: string[] = [];
+  let max: number | null = null;
+  // one at a time: the agent's tool calls of one turn run concurrently, and each must see the count the one before left
+  let queue: Promise<unknown> = Promise.resolve();
+  const record = (d: FindingDraft, impact: number, prev: string | null, canAdd: boolean | (() => boolean)) => {
+    const run = queue.then(async () => {
+      const before = tally.found;
+      const r = await SR.recordFinding(pid, id, d, impact, tally, prev, typeof canAdd === 'function' ? canAdd() : canAdd);
+      if (tally.found > before && r && r !== SR.OVER_LIMIT) fresh.push(r);
+      return r;
+    });
+    queue = run.catch(() => undefined);
+    return run;
+  };
   const cancel = new AbortController();
   let pages = 0;
   const step = (tool: string, summary: string, error = false) => {
@@ -145,6 +180,7 @@ export async function runReview(pid: string, id: string, deps: Deps = DEFAULT_DE
 
   try {
     const s = await SR.settingsInput(pid);
+    max = s.maxFindings;
     const origin = review.origin;
 
     // 1. the crawl: the pages of a setup crawl from the last 3 hours are reused (exclusions applied now) by the first
@@ -170,11 +206,16 @@ export async function runReview(pid: string, id: string, deps: Deps = DEFAULT_DE
     if (!pages) throw new HttpError(422, `No page of ${origin} could be read${snap.pages[0]?.error ? `: ${snap.pages[0].error}` : snap.pages[0] ? ` (the home page answered ${snap.pages[0].status})` : ''}`);
     step('crawl', `${pages} pages rendered, ${snap.broken.length} broken links`);
 
-    // 2. the fixed checks
+    // 2. the fixed checks, most severe and most viewed first. With a limit they add at most half of it now; those held
+    //    back may fill what the agent leaves unused. Earlier findings seen again are always recorded.
     const traffic = await pageTraffic(pid, snap.pages.map((p) => p.path));
     const views = (path: string) => traffic.get(path.split('?')[0])?.views ?? 0;
-    const checks = runChecks(snap, traffic, s.categories);
-    for (const c of checks) await SR.recordFinding(pid, id, c, views(c.path), tally);
+    const checks = runChecks(snap, traffic, s.categories).sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity] || views(b.path) - views(a.path));
+    const checkShare = max === null ? Infinity : Math.floor(max / 2);
+    const held: FindingDraft[] = [];
+    for (const c of checks) {
+      if ((await record(c, views(c.path), null, tally.found < checkShare)) === SR.OVER_LIMIT) held.push(c);
+    }
     // only pages the checks could look at: one that didn't load this time says nothing about its old findings
     await SR.resolveMissingChecks(pid, id, snap.pages.filter(reviewable).map((p) => p.path), s.categories, tally);
     step('checks', `${checks.length} found by the fixed checks`);
@@ -193,7 +234,10 @@ export async function runReview(pid: string, id: string, deps: Deps = DEFAULT_DE
         image: (key) => location().get(key),
         detail: (path) => pageDetail(pid, path),
         goals: s.categories.includes('conversion') && hasGoals ? () => goalsSummary(pid) : null,
-        report: (d, prev) => SR.recordFinding(pid, id, d, views(d.path), tally, prev),
+        report: async (d, prev) => {
+          const r = await record(d, views(d.path), prev, () => max === null || tally.found < max);
+          return r === SR.OVER_LIMIT ? false : r;
+        },
         resolve: (fid, reason) => SR.resolveFinding(pid, id, fid, reason, tally),
         finish: (text) => { summary = text; },
       }),
@@ -210,6 +254,7 @@ export async function runReview(pid: string, id: string, deps: Deps = DEFAULT_DE
     const brief = firstMessage({
       origin, categories: s.categories, instructions: s.instructions, pages, excluded: s.exclude,
       checks: checks.map((c) => ({ category: c.category, path: c.path, title: c.title })),
+      budget: max === null ? null : Math.max(0, max - tally.found),
       previous: previous.map((p) => ({ id: p.id, category: p.category, path: p.path, title: p.title, status: p.status })),
     });
     const first = await agent.invoke(brief, { limits, cancelSignal: signal });
@@ -224,12 +269,18 @@ export async function runReview(pid: string, id: string, deps: Deps = DEFAULT_DE
         [pid, id, JSON.stringify(steps), JSON.stringify(counts()), c.input_tokens, c.output_tokens, c.cost_usd]);
       return;
     }
+    // the limit's unused part goes to the fixed checks held back
+    if (held.length && max !== null && tally.found < max) {
+      const n = tally.found;
+      for (const c of held) if (tally.found < max) await record(c, views(c.path), null, true);
+      if (tally.found > n) step('checks', `${tally.found - n} more from the fixed checks, up to the limit of ${max}`);
+    }
     // findings are stored as they're reported, so a review that ran out of time still keeps them
     const fallback = signal.aborted ? 'The review ran out of time before the agent wrote its overview. The findings it reported are kept.' : 'The agent stopped without an overview. The findings it reported are kept.';
-    await finish(pid, id, { status: 'done', summary: summary ?? fallback, steps, counts: counts(), ...costFields() });
+    if (await finish(pid, id, { status: 'done', summary: summary ?? fallback, steps, counts: counts(), ...costFields() })) await notifyEnd(pid, id, fresh);
   } catch (err) {
     console.error(JSON.stringify({ msg: 'site review failed', review: id, error: String(err), stack: (err as Error)?.stack }));
     const message = err instanceof HttpError ? err.message : `The review failed: ${String((err as Error)?.message ?? err).slice(0, 300)}`;
-    await finish(pid, id, { status: 'failed', error: message, steps, counts: counts(), ...costFields() }).catch(() => {});
+    if (await finish(pid, id, { status: 'failed', error: message, steps, counts: counts(), ...costFields() }).catch(() => false)) await notifyEnd(pid, id, fresh);
   }
 }

@@ -99,7 +99,7 @@ const SUMMARY = `Reviewed 24 pages of shop.acme.example: the most visited ones, 
 The blog and the docs are in good shape apart from one typo each.`;
 
 function seed(origin: string | null): State {
-  const settings: State['settings'] = { schedule: 'weekly', weekday: 1, monthday: 1, hour: 6, tz: tz(), exclude: ['/tag/**'], maxPages: 30, categories: [...SITE_FINDING_CATEGORIES], instructions: 'Use British English. The shop is called "Acme Shop", never "ACME".', updatedBy: null, updatedAt: null };
+  const settings: State['settings'] = { schedule: 'weekly', weekday: 1, monthday: 1, hour: 6, tz: tz(), exclude: ['/tag/**'], maxPages: 30, categories: [...SITE_FINDING_CATEGORIES], maxFindings: null, instructions: 'Use British English. The shop is called "Acme Shop", never "ACME".', updatedBy: null, updatedAt: null };
   if (!origin) return { settings, crawl: null, reviews: [], findings: [], finalized: [] };
   const o = origin;
   const rev = (id: string, p: Partial<SiteReview>): SiteReview => ({
@@ -185,6 +185,7 @@ function advance(st: State, now = Date.now()): boolean {
       { id: `fnd_${r.id}_a`, category: 'content', severity: 'low', path: '/docs', url: r.origin + '/docs', title: 'The docs index has no search', evidence: '40% of visitors to /docs leave without opening a page.', suggestion: 'Add a search box at the top of the docs index.', before: null, after: null, impact: 330, source: 'agent', status: 'open', statusBy: null, statusNote: null, statusAt: null, reviewId: r.id, lastReviewId: r.id, fix: null, createdAt: finishedAt, lastSeenAt: finishedAt },
       { id: `fnd_${r.id}_b`, category: 'language', severity: 'low', path: '/contact', url: r.origin + '/contact', title: 'Missing apostrophe', evidence: 'The page says "Were happy to help".', suggestion: 'Use "We\'re".', before: 'Were happy to help', after: 'We\'re happy to help', impact: 380, source: 'agent', status: 'open', statusBy: null, statusNote: null, statusAt: null, reviewId: r.id, lastReviewId: r.id, fix: null, createdAt: finishedAt, lastSeenAt: finishedAt },
     ];
+    fresh.splice(st.settings.maxFindings ?? fresh.length); // the review's limit
     st.findings.push(...fresh);
     st.finalized.push(r.id);
     Object.assign(r, {
@@ -237,7 +238,7 @@ function nextRun(s: State['settings']): string | null {
   const d = new Date();
   d.setHours(s.hour, 0, 0, 0);
   for (let i = 0; i < 62; i++) {
-    const ok = s.schedule === 'weekly' ? d.getDay() === s.weekday : d.getDate() === s.monthday;
+    const ok = s.schedule === 'daily' ? true : s.schedule === 'weekly' ? d.getDay() === s.weekday : d.getDate() === s.monthday;
     if (ok && d.getTime() > Date.now()) return d.toISOString();
     d.setDate(d.getDate() + 1);
   }
@@ -267,7 +268,11 @@ export function siteReviewApi(pid: string, owner: boolean, email: string, method
     if (!owner) throw new SiteMockError(403, 'Only project owners can do that');
     const b = (body ?? {}) as Partial<SiteReviewSettingsInput>;
     const n = { ...st.settings };
-    if (b.schedule !== undefined) { if (!['off', 'weekly', 'monthly'].includes(b.schedule)) throw new SiteMockError(400, 'schedule must be off, weekly or monthly'); n.schedule = b.schedule; }
+    if (b.schedule !== undefined) { if (!['off', 'daily', 'weekly', 'monthly'].includes(b.schedule)) throw new SiteMockError(400, 'schedule must be off, daily, weekly or monthly'); n.schedule = b.schedule; }
+    if (b.maxFindings !== undefined) {
+      if (b.maxFindings !== null && (!Number.isInteger(b.maxFindings) || b.maxFindings < 1 || b.maxFindings > 100)) throw new SiteMockError(400, 'maxFindings must be a whole number from 1 to 100');
+      n.maxFindings = b.maxFindings;
+    }
     for (const [k, lo, hi] of [['weekday', 0, 6], ['monthday', 1, 28], ['hour', 0, 23], ['maxPages', 5, 100]] as const) {
       const v = b[k];
       if (v === undefined) continue;

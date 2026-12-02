@@ -11,16 +11,19 @@ import * as REC from './recordings';
 import * as REL from './releases';
 import { covers } from '../pages/ErrorSuppressions';
 import type { Budget, BudgetInput, ErrorSuppression, ErrorSuppressionInput } from '../api/contract';
+import type { ErasureMode, ErasureRequest } from '../api/contract';
 import * as EX from './explain';
 import { retention as mockRetention } from './retention';
 
-interface Db { budgets?: Budget[]; suppressions?: Record<string, ErrorSuppression[]>; projects: Project[]; members: Record<string, Member[]>; devices?: Device[]; triggers?: Record<string, Trigger[]>; integrations?: Record<string, SlackIntegration[]>; kiosks?: Record<string, Kiosk[]>; views?: Record<string, SavedView[]>; goals?: Record<string, Goal[]>; clickAliases?: Record<string, ClickAlias[]>; recordingSettings?: Record<string, RecordingSettings>; uploadKeys?: Record<string, string> }
+interface Db { budgets?: Budget[]; suppressions?: Record<string, ErrorSuppression[]>; projects: Project[]; members: Record<string, Member[]>; devices?: Device[]; triggers?: Record<string, Trigger[]>; integrations?: Record<string, SlackIntegration[]>; kiosks?: Record<string, Kiosk[]>; views?: Record<string, SavedView[]>; goals?: Record<string, Goal[]>; clickAliases?: Record<string, ClickAlias[]>; recordingSettings?: Record<string, RecordingSettings>; uploadKeys?: Record<string, string>; serverKeys?: Record<string, string>; erasures?: Record<string, ErasureRequest[]> }
 import * as UP from './uptime';
 import * as QY from './query';
 import * as SQLM from './sql';
 import type { Dashboard, DashboardInput, DashboardSummary, DashboardTile } from '../api/contract';
 import { mockSite, mockSiteImage } from './site';
 import * as SV from './surveys';
+import * as GSC from './search';
+import * as ADS from './googleAds';
 
 interface Db { budgets?: Budget[]; suppressions?: Record<string, ErrorSuppression[]>; projects: Project[]; members: Record<string, Member[]>; devices?: Device[]; triggers?: Record<string, Trigger[]>; integrations?: Record<string, SlackIntegration[]>; kiosks?: Record<string, Kiosk[]>; views?: Record<string, SavedView[]>; goals?: Record<string, Goal[]>; clickAliases?: Record<string, ClickAlias[]>; uptime?: Record<string, UP.MockCheck[]>; recordingSettings?: Record<string, RecordingSettings>; destinations?: MockDestination[] }
 /** A saved destination: a project's (projectId) or an account's (owner). Slack channels note their workspace. */
@@ -114,6 +117,22 @@ export function handleApi(method: string, url: URL, body: unknown, email: string
 
   // ?mock_nonadmin: sign in as someone who isn't an admin (no Costs page)
   if (parts[0] === 'me') return { email, projects: db.projects, admin: !new URLSearchParams(location.search).has('mock_nonadmin'), features: FIX.features() };
+  if (parts[0] === 'install' && parts[1] === 'google-ads') {
+    try {
+      return ADS.adsAppApi(method, body, !new URLSearchParams(location.search).has('mock_nonadmin'));
+    } catch (e) {
+      if (e instanceof ADS.AdsMockError) throw new MockHttpError(e.status, e.message);
+      throw e;
+    }
+  }
+  if (parts[0] === 'install' && parts[1] === 'google') {
+    try {
+      return GSC.googleAppApi(method, body, !new URLSearchParams(location.search).has('mock_nonadmin'));
+    } catch (e) {
+      if (e instanceof GSC.SearchMockError) throw new MockHttpError(e.status, e.message);
+      throw e;
+    }
+  }
   if (parts[0] === 'install') {
     try {
       return FIX.installApi(method, parts[1], body, !new URLSearchParams(location.search).has('mock_nonadmin'));
@@ -220,6 +239,12 @@ export function handleApi(method: string, url: URL, body: unknown, email: string
       if (sub === 'rotate-upload-key' || !db.uploadKeys?.[pid]) { (db.uploadKeys ??= {})[pid] = 'uk_' + hex(40, Date.now(), Math.floor(Math.random() * 1e9)); save(db); }
       return { uploadKey: db.uploadKeys![pid] };
     }
+    case 'server-key': case 'rotate-server-key': {
+      if (project.role !== 'owner') throw new MockHttpError(403, 'Only project owners can do that');
+      if (sub === 'rotate-server-key' || !db.serverKeys?.[pid]) { (db.serverKeys ??= {})[pid] = 'sk_' + hex(43, Date.now(), Math.floor(Math.random() * 1e9)); save(db); }
+      return { serverKey: db.serverKeys![pid] };
+    }
+    case 'erasures': return erasuresApi(db, project, email, method, body);
     case 'kiosks': {
       const list = ((db.kiosks ??= {})[pid] ??= []);
       const [, , , id, action] = parts;
@@ -299,6 +324,22 @@ export function handleApi(method: string, url: URL, body: unknown, email: string
         throw e;
       }
     }
+    case 'search': {
+      try {
+        return GSC.searchApi(method, pid, parts[3], url, body, email, project.role === 'owner', !new URLSearchParams(location.search).has('mock_nonadmin'), db.goals?.[pid] ?? []);
+      } catch (e) {
+        if (e instanceof GSC.SearchMockError) throw new MockHttpError(e.status, e.message);
+        throw e;
+      }
+    }
+    case 'google-ads': {
+      try {
+        return ADS.adsApi(method, pid, parts.slice(3), url, body, email, project.role === 'owner', !new URLSearchParams(location.search).has('mock_nonadmin'), db.goals?.[pid] ?? []);
+      } catch (e) {
+        if (e instanceof ADS.AdsMockError) throw new MockHttpError(e.status, e.message);
+        throw e;
+      }
+    }
     case 'site': return parts[3] === 'image' ? mockSiteImage() : mockSite(pid);
     case 'collection': {
       const scoped = (db.budgets ?? []).filter((b) => b.scope === 'install' || b.projectId === pid);
@@ -327,8 +368,9 @@ export function handleApi(method: string, url: URL, body: unknown, email: string
           id: 'trg_' + hex(10, Date.now()), name: input.name ?? 'Trigger', scope: input.scope ?? 'events', filters: input.filters ?? [], destination: input.destination!,
           cooldownSeconds: input.cooldownSeconds ?? 300, enabled: input.enabled ?? true, signingSecret: 'whsec_' + hex(24, Date.now(), 7),
           createdBy: email, createdAt: new Date().toISOString(), lastFiredAt: null, fireCount: 0, lastStatus: null,
-          kind: input.kind ?? 'match', metric: input.metric ?? null, condition: input.condition ?? null, windowMinutes: input.windowMinutes ?? null,
-          status: input.kind && input.kind !== 'match' ? { state: 'ok', since: new Date().toISOString(), lastValue: 3, lastEvaluatedAt: new Date().toISOString(), baseline: input.kind === 'anomaly' ? { median: 4, low: 0, high: 10, days: 7 } : null } : null,
+          kind: input.kind ?? 'match', metric: input.metric ?? null, windowMinutes: input.windowMinutes ?? null,
+          condition: input.condition ?? (input.kind === 'site_review' ? { reviews: 'done' } : null),
+          status: input.kind === 'threshold' || input.kind === 'anomaly' ? { state: 'ok', since: new Date().toISOString(), lastValue: 3, lastEvaluatedAt: new Date().toISOString(), baseline: input.kind === 'anomaly' ? { median: 4, low: 0, high: 10, days: 7 } : null } : null,
           destinationLabel: labelOf(db, input.destination!), slackTemplate: input.slackTemplate ?? null,
         };
         list.push(t); save(db); return t;
@@ -648,4 +690,41 @@ export function handleKiosk(url: URL, token: string): unknown {
     return handleApi('GET', new URL(`/api/projects/${pid}/${rest}${url.search}`, url.origin), undefined, 'demo@wgo.dev');
   }
   throw new MockHttpError(401, 'This kiosk link was removed or replaced. Get the current one from the dashboard.');
+}
+
+/** GDPR requests: a pending one is done 8 seconds after it was filed (the real job runs every 15 minutes). */
+function erasuresApi(db: Db, project: Project, email: string, method: string, body: unknown): ErasureRequest[] | ErasureRequest {
+  if (project.role !== 'owner') throw new MockHttpError(403, 'Only project owners can do that');
+  const list = ((db.erasures ??= {})[project.id] ??= []);
+  const finish = (r: ErasureRequest) => {
+    if (r.status !== 'pending' || Date.now() - Date.parse(r.createdAt) < 8000) return;
+    const n = 5 + (parseInt(r.subjectHash.slice(0, 4), 16) % 300);
+    Object.assign(r, { status: 'done', userId: null, anonId: null, completedAt: new Date().toISOString(),
+      counts: { events: n, visitorDays: Math.ceil(n / 12), replayChunks: n % 7, recordings: n % 3, surveyResponses: n % 2, identities: 1, files: 3 + (n % 9) } });
+  };
+  list.forEach(finish);
+  if (method === 'GET') { save(db); return list; }
+  if (method !== 'POST') throw new MockHttpError(405, 'Method not allowed');
+  const b = (body ?? {}) as { userId?: string; anonId?: string; mode?: ErasureMode };
+  if (b.mode !== 'delete' && b.mode !== 'deidentify') throw new MockHttpError(400, "mode is required: 'delete' or 'deidentify'");
+  if (!b.userId === !b.anonId) throw new MockHttpError(400, 'Give exactly one of userId and anonId');
+  const subjectHash = hex(64, ...[...`${project.id}|${b.userId ? 'user' : 'anon'}|${b.userId ?? b.anonId}`].map((c) => c.charCodeAt(0)));
+  const same = list.filter((r) => r.subjectHash === subjectHash);
+  const deidentified = same.find((r) => r.status === 'done' && r.mode === 'deidentify');
+  if (b.mode === 'delete' && deidentified) {
+    throw new MockHttpError(409, `This ${b.userId ? 'user' : 'visitor'} was de-identified on ${deidentified.completedAt!.slice(0, 10)}. Their events no longer carry the id, so they can't be found and deleted.`);
+  }
+  const open = same.find((r) => r.status !== 'done');
+  if (open) {
+    Object.assign(open, { status: 'pending', error: null, mode: open.mode === 'delete' || b.mode === 'delete' ? 'delete' : 'deidentify' });
+    save(db);
+    return open;
+  }
+  const r: ErasureRequest = {
+    id: crypto.randomUUID(), mode: b.mode, status: 'pending', userId: b.userId ?? null, anonId: b.anonId ?? null, subjectHash,
+    requestedBy: email, createdAt: new Date().toISOString(), completedAt: null, error: null, counts: null,
+  };
+  list.unshift(r);
+  save(db);
+  return r;
 }

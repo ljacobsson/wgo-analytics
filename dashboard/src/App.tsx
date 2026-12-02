@@ -22,6 +22,8 @@ import { RecordingsPage } from './pages/Recordings';
 import { RecordingPlayerPage } from './pages/RecordingPlayer';
 import { TriggersPage } from './pages/Triggers';
 import { GoalsPage } from './pages/Goals';
+import { SearchPage } from './pages/Search';
+import { GoogleAdsPage } from './pages/GoogleAds';
 import { RetentionPage } from './pages/Retention';
 import { FlowsPage } from './pages/Flows';
 import { SurveysPage } from './pages/Surveys';
@@ -83,6 +85,8 @@ function Authed({ email }: { email: string }) {
       case 'recordings': return sub ? <RecordingPlayerPage sessionId={decodeURIComponent(sub)} /> : <RecordingsPage />;
       case 'goals': return sub ? <GoalFunnelPage goalId={sub} /> : <GoalsPage />;
       case 'flows': return <FlowsPage />;
+      case 'search': return <SearchPage />;
+      case 'google-ads': return <GoogleAdsPage />;
       case 'retention': return <RetentionPage />;
       case 'surveys': return <SurveysPage sub={sub} />;
       case 'triggers': return <TriggersPage />;

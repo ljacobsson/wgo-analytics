@@ -33,14 +33,14 @@ export const MAX_FIX_FINDINGS = 20;
 
 const DEFAULTS: SiteReviewSettingsInput = {
   schedule: 'off', weekday: 1, monthday: 1, hour: 6, tz: 'UTC', exclude: [], maxPages: 25,
-  categories: [...SITE_FINDING_CATEGORIES], instructions: null,
+  categories: [...SITE_FINDING_CATEGORIES], maxFindings: null, instructions: null,
 };
 
 // ---------------------------------------------------------------- settings
 
 interface SettingsRow {
   project_id: string; schedule: SiteSchedule; weekday: number; monthday: number; hour: number; tz: string;
-  exclude: string[] | null; max_pages: number; categories: SiteFindingCategory[] | null; instructions: string | null;
+  exclude: string[] | null; max_pages: number; categories: SiteFindingCategory[] | null; max_findings: number | null; instructions: string | null;
   last_slot: Date | null; updated_by: string | null; updated_at: Date | null;
 }
 
@@ -49,7 +49,8 @@ export async function settingsInput(pid: string): Promise<SiteReviewSettingsInpu
   if (!r) return { ...DEFAULTS, lastSlot: null };
   return {
     schedule: r.schedule, weekday: r.weekday, monthday: r.monthday, hour: r.hour, tz: r.tz, exclude: r.exclude ?? [],
-    maxPages: r.max_pages, categories: r.categories?.length ? r.categories : [...SITE_FINDING_CATEGORIES], instructions: r.instructions, lastSlot: r.last_slot,
+    maxPages: r.max_pages, categories: r.categories?.length ? r.categories : [...SITE_FINDING_CATEGORIES], maxFindings: r.max_findings ?? null,
+    instructions: r.instructions, lastSlot: r.last_slot,
   };
 }
 
@@ -103,7 +104,7 @@ export async function saveSettings(pid: string, email: string, body: Partial<Sit
   const cur = await settingsInput(pid);
   const next: SiteReviewSettingsInput = { ...cur };
   if (body.schedule !== undefined) {
-    if (!['off', 'weekly', 'monthly'].includes(body.schedule)) throw new HttpError(400, 'schedule must be off, weekly or monthly');
+    if (!['off', 'daily', 'weekly', 'monthly'].includes(body.schedule)) throw new HttpError(400, 'schedule must be off, daily, weekly or monthly');
     next.schedule = body.schedule;
   }
   if (body.weekday !== undefined) next.weekday = int(body.weekday, 0, 6, 'weekday');
@@ -111,6 +112,7 @@ export async function saveSettings(pid: string, email: string, body: Partial<Sit
   if (body.hour !== undefined) next.hour = int(body.hour, 0, 23, 'hour');
   if (body.tz !== undefined) next.tz = validTz(body.tz);
   if (body.maxPages !== undefined) next.maxPages = int(body.maxPages, 5, 100, 'maxPages');
+  if (body.maxFindings !== undefined) next.maxFindings = body.maxFindings === null ? null : int(body.maxFindings, 1, 100, 'maxFindings');
   if (body.exclude !== undefined) {
     try {
       next.exclude = validGlobs(body.exclude);
@@ -134,14 +136,14 @@ export async function saveSettings(pid: string, email: string, body: Partial<Sit
   const slot = next.schedule !== 'off' ? lastSlot(next, Date.now()) : null;
   const scheduleChanged = next.schedule !== cur.schedule || next.weekday !== cur.weekday || next.monthday !== cur.monthday || next.hour !== cur.hour || next.tz !== cur.tz;
   await execute(
-    `INSERT INTO site_review_settings (project_id, schedule, weekday, monthday, hour, tz, exclude, max_pages, categories, instructions, last_slot, updated_by, updated_at)
-     VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9::jsonb, $10, $11, $12, now())
+    `INSERT INTO site_review_settings (project_id, schedule, weekday, monthday, hour, tz, exclude, max_pages, categories, instructions, last_slot, updated_by, max_findings, updated_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9::jsonb, $10, $11, $12, $13, now())
      ON CONFLICT (project_id) DO UPDATE SET schedule = EXCLUDED.schedule, weekday = EXCLUDED.weekday, monthday = EXCLUDED.monthday,
        hour = EXCLUDED.hour, tz = EXCLUDED.tz, exclude = EXCLUDED.exclude, max_pages = EXCLUDED.max_pages, categories = EXCLUDED.categories,
-       instructions = EXCLUDED.instructions, last_slot = ${scheduleChanged ? 'EXCLUDED.last_slot' : 'site_review_settings.last_slot'},
+       instructions = EXCLUDED.instructions, max_findings = EXCLUDED.max_findings, last_slot = ${scheduleChanged ? 'EXCLUDED.last_slot' : 'site_review_settings.last_slot'},
        updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at`,
     [pid, next.schedule, next.weekday, next.monthday, next.hour, next.tz, JSON.stringify(next.exclude), next.maxPages, JSON.stringify(next.categories),
-      next.instructions, slot ? new Date(slot) : null, email],
+      next.instructions, slot ? new Date(slot) : null, email, next.maxFindings],
   );
   return getSettings(pid);
 }
@@ -166,7 +168,7 @@ const STEP = 15 * 60_000;
 function isSlot(s: Schedule, t: number): boolean {
   const p = localParts(t, s.tz);
   if (p.hour !== s.hour || p.minute !== 0) return false;
-  return s.schedule === 'weekly' ? p.weekday === s.weekday : s.schedule === 'monthly' ? p.day === s.monthday : false;
+  return s.schedule === 'daily' ? true : s.schedule === 'weekly' ? p.weekday === s.weekday : s.schedule === 'monthly' ? p.day === s.monthday : false;
 }
 
 /** The next scheduled time after `now`: the whole local hour, searched a quarter hour at a time (time zones with odd offsets). */
@@ -459,12 +461,15 @@ export async function updateFindings(pid: string, email: string, body: Partial<S
 /** The counts a review reports. */
 export interface Tally { found: number; stillOpen: number; resolved: number }
 
+/** recordFinding's answer when the finding would be new but the review may not add any more (maxFindings). */
+export const OVER_LIMIT = 'over-limit';
+
 /**
  * Store one finding from a review. Matched by key (checks) or by `previousId` (the agent naming an earlier finding):
- * dismissed → dropped; open → seen again; done/resolved → open again (it's back). Returns the finding's id, or null
- * when it was dropped.
+ * dismissed → dropped; open → seen again; done/resolved → open again (it's back). Returns the finding's id, null
+ * when it was dropped, or OVER_LIMIT when it would count as new (a new one, or one that's back) but `canAdd` is false.
  */
-export async function recordFinding(pid: string, reviewId: string, d: FindingDraft, impact: number, tally: Tally, previousId?: string | null): Promise<string | null> {
+export async function recordFinding(pid: string, reviewId: string, d: FindingDraft, impact: number, tally: Tally, previousId?: string | null, canAdd = true): Promise<string | null> {
   let prev: FindingRow | undefined;
   if (previousId && UUID.test(previousId)) [prev] = await query<FindingRow>('SELECT * FROM site_findings WHERE project_id = $1 AND id = $2', [pid, previousId]);
   else if (d.source === 'check') [prev] = await query<FindingRow>('SELECT * FROM site_findings WHERE project_id = $1 AND key = $2 ORDER BY created_at DESC LIMIT 1', [pid, d.key]);
@@ -480,6 +485,7 @@ export async function recordFinding(pid: string, reviewId: string, d: FindingDra
   if (prev) {
     if (prev.last_review_id === reviewId) return prev.id; // the agent named it twice
     const reopen = prev.status === 'done' || prev.status === 'resolved';
+    if (reopen && !canAdd) return OVER_LIMIT;
     await execute(
       `UPDATE site_findings SET last_review_id = $3, last_seen_at = now(), severity = $4, title = $5, evidence = $6, suggestion = $7,
          before_text = $8, after_text = $9, impact = $10${reopen ? `, status = 'open', status_by = NULL, status_note = 'Found again by a later review', status_at = now()` : ''}
@@ -489,6 +495,7 @@ export async function recordFinding(pid: string, reviewId: string, d: FindingDra
     else tally.stillOpen++;
     return prev.id;
   }
+  if (!canAdd) return OVER_LIMIT;
   const id = randomUUID();
   await execute(
     `INSERT INTO site_findings (project_id, id, key, review_id, last_review_id, category, severity, path, title, evidence, suggestion, before_text, after_text, impact, source, status)
