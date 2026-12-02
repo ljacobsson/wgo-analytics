@@ -134,10 +134,11 @@ export function Shell({ page, children }: { page: string; children: ReactNode })
     group: g,
     items: [...PAGES.filter((p) => p.group === g && (p.id !== 'site-review' || me.data?.features?.siteReview || me.data?.admin)).map((p) => [p.id, p.label] as [string, string]), ...(g === 'Connect' ? connectExtras : [])],
   }));
-  // The most visited menu items, repeated at the top of the menu (they stay in their own section too).
-  useEffect(() => { recordVisit(page); }, [page]);
+  // The most visited menu items, repeated at the top of the menu (they stay in their own section too). Overview is
+  // left out: it's where a project opens, so it would always be on top, and it's already first in the menu.
+  useEffect(() => { if (page !== 'overview') recordVisit(page); }, [page]);
   const menuItems = sections.flatMap((s) => s.items);
-  const frequentIds = useFrequentPages(menuItems.map(([id]) => id));
+  const frequentIds = useFrequentPages(menuItems.map(([id]) => id).filter((id) => id !== 'overview'));
   const frequent = menuItems.filter(([id]) => frequentIds.includes(id));
 
   const navItem = (id: string, label: string) => (
