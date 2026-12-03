@@ -9,7 +9,8 @@
     "validate": "sam validate --lint",
     "dev": "tsx dev/server.mts",
     "test:integration": "DATABASE_URL=${DATABASE_URL:-postgres://postgres:pw@localhost:55432/postgres} vitest run test/*.pg.test.ts",
-    "seed": "tsx dev/seed.mts"
+    "seed": "tsx dev/seed.mts",
+    "aisearch:smoke": "tsx dev/aisearch-smoke.mts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.14.0",

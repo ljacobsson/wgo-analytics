@@ -63,6 +63,9 @@ const draftOf = (c: AiProviderConfig): Draft => ({
   alertAt: c.alertAt.map((x) => Math.round(x * 100)).join(', '),
 });
 
+/** WGO's list price for a model, or a dated snapshot of one */
+const listPrice = (c: AiProviderConfig, id: string) => c.listPrices.models[id] ?? c.listPrices.models[id.replace(/-\d{4}-\d{2}-\d{2}$/, '')] ?? null;
+
 const usd = (n: number) => `$${n.toFixed(2)}`;
 const amount = (n: number, unit: AiBudgetUnit) => (unit === 'usd' ? usd(n) : `${fmtNum(Math.round(n))} tokens`);
 
@@ -79,8 +82,7 @@ function inputOf(d: Draft, c: AiProviderConfig): AiProviderInput | string {
     out.push({ id: m.id.trim(), prices: { inputPerMTok: i, outputPerMTok: o, perSearch: s } });
   }
   if (d.unit === 'usd') {
-    const builtin = new Set(c.models.filter((m) => m.priceSource === 'builtin').map((m) => m.id));
-    const unpriced = out.filter((m) => !m.prices && !builtin.has(m.id)).map((m) => m.id);
+    const unpriced = out.filter((m) => !m.prices && !listPrice(c, m.id)).map((m) => m.id);
     if (unpriced.length) return `WGO has no price for ${unpriced.join(', ')}. Enter its prices, or count the budget in tokens.`;
   }
   const limit = Number(d.limit);
@@ -107,7 +109,9 @@ function ProviderCard({ c }: { c: AiProviderConfig }) {
   const problem = typeof input === 'string' ? input : null;
   const dirty = JSON.stringify(d) !== JSON.stringify(draftOf(c));
   const showKeyInput = !c.key || d.replacing;
-  const suggestions = test.data?.ok ? test.data.models ?? [] : [];
+  // the models the key can use once it's tested, else the ones WGO has prices for
+  const keyModels = test.data?.ok ? test.data.models ?? [] : [];
+  const suggestions = keyModels.length ? keyModels : Object.keys(c.listPrices.models);
 
   const submit = () => {
     if (typeof input === 'string') return;
@@ -183,7 +187,7 @@ function ProviderCard({ c }: { c: AiProviderConfig }) {
             <span>Model id</span><span>Input $ / 1M tokens</span><span>Output $ / 1M tokens</span><span>$ per web search</span><span />
           </div>
           {d.models.map((m, i) => {
-            const builtin = c.models.find((x) => x.id === m.id.trim() && x.priceSource === 'builtin')?.prices;
+            const builtin = listPrice(c, m.id.trim());
             return (
               <div key={i} className="grid grid-cols-[minmax(160px,1.6fr)_repeat(3,minmax(80px,1fr))_28px] items-center gap-2">
                 <input className="field font-mono text-[12px]" list={`models-${c.provider}`} placeholder="model id" value={m.id} onChange={(e) => setModel(i, { id: e.target.value })} />
@@ -198,7 +202,10 @@ function ProviderCard({ c }: { c: AiProviderConfig }) {
           <datalist id={`models-${c.provider}`}>{suggestions.map((id) => <option key={id} value={id} />)}</datalist>
           <div className="flex flex-wrap items-center gap-3">
             {d.models.length < 10 && <Button size="sm" variant="ghost" onClick={() => set({ models: [...d.models, { id: '', input: '', output: '', perSearch: '' }] })}><Plus size={13} />Add a model</Button>}
-            <span className="text-[11.5px] text-faint">Prices are what WGO estimates costs with. Leave them empty for a token budget{suggestions.length ? '; the model ids your key can use are suggested' : ''}.</span>
+            <span className="text-[11.5px] text-faint">
+              Prices are what WGO estimates costs with. Empty fields use {info.label}’s list price where WGO has one (checked {c.listPrices.checkedOn}); for other
+              models enter the prices, or count the budget in tokens.
+            </span>
           </div>
         </div>
 

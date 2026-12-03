@@ -115,7 +115,7 @@ d('AI search settings (PostgreSQL)', async () => {
     expect((await put({ ...tokens, models: [] })).status).toBe(400);
     expect((await put({ ...tokens, models: [{ id: 'a' }, { id: 'a' }] })).body.error).toMatch(/listed twice/);
     expect((await put({ ...tokens, alertAt: [0.5, 2] })).status).toBe(400);
-    // dollars need a price for every model; WGO has none of its own yet, so the admin's
+    // dollars need a price for every model: WGO's list price, or the admin's for a model WGO doesn't know
     const usd = await put({ ...tokens, budget: { unit: 'usd', limit: 10 } });
     expect(usd.status).toBe(400);
     expect(usd.body.error).toMatch(/no price for gpt-search.*token/);
@@ -150,6 +150,13 @@ d('AI search settings (PostgreSQL)', async () => {
       key: { hint: 'GHIJ' }, budget: { unit: 'usd', limit: 25.56 }, alertAt: [0.75, 1],
       models: [{ id: 'gpt-search', priceSource: 'admin', prices: { perSearch: 0.01 } }, { id: 'gpt-mini', prices: { inputPerMTok: 0.15, outputPerMTok: 0.6, perSearch: 0 } }],
     });
+    // a model WGO has a list price for (or a dated snapshot of one) needs no price from the admin
+    const listed = await call('PUT', providers, { models: [{ id: 'gpt-5-mini' }, { id: 'gpt-4.1-2025-04-14' }], budget: { unit: 'usd', limit: 5 } });
+    expect(listed.status).toBe(200);
+    expect(listed.body.providers[0].models).toEqual([
+      { id: 'gpt-5-mini', priceSource: 'builtin', prices: { inputPerMTok: 0.25, outputPerMTok: 2, perSearch: 0.01 } },
+      { id: 'gpt-4.1-2025-04-14', priceSource: 'builtin', prices: { inputPerMTok: 2, outputPerMTok: 8, perSearch: 0.01 } },
+    ]);
   });
 
   it('keeps this month’s count, except when the unit changes, and lifts a budget suspension when the limit leaves room', async () => {

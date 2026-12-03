@@ -17,6 +17,13 @@ interface Saved {
 interface State { enabled: boolean; providers: Partial<Record<AiProviderId, Saved>> }
 const KEY = 'wgo.mock.aiSearchInstall';
 const MODELS = ['gpt-4.1', 'gpt-4.1-mini', 'gpt-5', 'gpt-5-mini'];
+/** WGO's list prices for the mock's models (backend: providers/openai.ts) */
+const LIST: Record<string, AiModelPrices> = {
+  'gpt-4.1': { inputPerMTok: 2, outputPerMTok: 8, perSearch: 0.01 },
+  'gpt-4.1-mini': { inputPerMTok: 0.4, outputPerMTok: 1.6, perSearch: 0.0132 },
+  'gpt-5': { inputPerMTok: 1.25, outputPerMTok: 10, perSearch: 0.01 },
+  'gpt-5-mini': { inputPerMTok: 0.25, outputPerMTok: 2, perSearch: 0.01 },
+};
 
 const load = (): State => {
   try { return { enabled: false, providers: {}, ...(JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<State>) }; } catch { return { enabled: false, providers: {} }; }
@@ -30,12 +37,13 @@ const month = () => new Date().toISOString().slice(0, 7);
 
 function config(p: AiProviderId, s: Saved | undefined): AiProviderConfig {
   const label = AI_PROVIDERS.find((x) => x.id === p)!.label;
-  if (!s) return { provider: p, label, configured: false, enabled: false, key: null, models: [], budget: null, alertAt: [0.5, 0.8, 1], usage: { month: month(), used: 0 }, suspended: null, updatedBy: null, updatedAt: null };
+  const listPrices = { checkedOn: '2026-12-03', models: LIST };
+  if (!s) return { provider: p, label, configured: false, enabled: false, key: null, models: [], listPrices, budget: null, alertAt: [0.5, 0.8, 1], usage: { month: month(), used: 0 }, suspended: null, updatedBy: null, updatedAt: null };
   // a little of the budget used already, so the usage bar shows something
   const used = s.budget.unit === 'usd' ? Math.round(s.budget.limit * 0.34 * 100) / 100 : Math.round(s.budget.limit * 0.34);
   return {
     provider: p, label, configured: true, enabled: s.enabled, key: { hint: s.hint, setBy: s.setBy, setAt: s.setAt },
-    models: s.models.map((m) => ({ id: m.id, prices: m.prices, priceSource: m.prices ? 'admin' : null })),
+    models: s.models.map((m) => ({ id: m.id, prices: m.prices ?? LIST[m.id] ?? null, priceSource: m.prices ? 'admin' : LIST[m.id] ? 'builtin' : null })), listPrices,
     budget: s.budget, alertAt: s.alertAt, usage: { month: month(), used }, suspended: null, updatedBy: s.updatedBy, updatedAt: s.updatedAt,
   };
 }
@@ -79,7 +87,7 @@ export function aiSearchInstallApi(method: string, parts: string[], body: unknow
     if (!b.models?.length) throw new AiInstallMockError(400, 'models must list 1 to 10 models');
     if (!b.budget || !(b.budget.limit > 0)) throw new AiInstallMockError(400, 'A monthly budget is required');
     const models = b.models.map((m) => ({ id: m.id.trim(), prices: m.prices ? { ...m.prices, perSearch: m.prices.perSearch ?? 0 } : null }));
-    const unpriced = models.filter((m) => !m.prices).map((m) => m.id);
+    const unpriced = models.filter((m) => !m.prices && !LIST[m.id]).map((m) => m.id);
     if (b.budget.unit === 'usd' && unpriced.length) throw new AiInstallMockError(400, `WGO has no price for ${unpriced.join(', ')}. Enter its prices, or count the budget in tokens`);
     const at = new Date().toISOString();
     s.providers[provider] = {

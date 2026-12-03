@@ -62,13 +62,16 @@ function suspension(r: ProviderRow, now: number): AiProviderConfig['suspended'] 
 
 function toConfig(p: AiProviderId, r: ProviderRow | undefined, now: number): AiProviderConfig {
   const label = providerInfo(p).label;
+  const mod = providerModule(p);
+  const listPrices = { checkedOn: mod.pricesCheckedOn, models: mod.prices };
   if (!r) {
-    return { provider: p, label, configured: false, enabled: false, key: null, models: [], budget: null, alertAt: DEFAULT_ALERT_AT, usage: { month: monthOf(now), used: 0 }, suspended: null, updatedBy: null, updatedAt: null };
+    return { provider: p, label, configured: false, enabled: false, key: null, models: [], listPrices, budget: null, alertAt: DEFAULT_ALERT_AT, usage: { month: monthOf(now), used: 0 }, suspended: null, updatedBy: null, updatedAt: null };
   }
   return {
     provider: p, label, configured: true, enabled: r.enabled,
     key: r.key_hint && r.key_set_by && r.key_set_at ? { hint: r.key_hint, setBy: r.key_set_by, setAt: r.key_set_at.toISOString() } : null,
     models: (r.models ?? []).map((m) => modelOf(p, m)),
+    listPrices,
     budget: { unit: r.budget_unit, limit: Number(r.budget_limit) },
     alertAt: r.alert_at ?? DEFAULT_ALERT_AT,
     usage: { month: monthOf(now), used: usedThisMonth(r, now) },

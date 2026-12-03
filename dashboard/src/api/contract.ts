@@ -979,6 +979,9 @@ export interface AiProviderConfig {
   enabled: boolean; // off: projects can't use it, nothing is sent
   key: { hint: string; setBy: string; setAt: string } | null; // only the last 4 characters are ever shown
   models: AiProviderModel[];
+  // WGO's list prices (model id -> prices), checked against the provider's price page on `checkedOn` (YYYY-MM-DD). A
+  // dated snapshot of a listed model (gpt-5-mini-2025-08-07) costs what the model does.
+  listPrices: { checkedOn: string; models: Record<string, AiModelPrices> };
   budget: { unit: AiBudgetUnit; limit: number } | null; // per calendar month (UTC)
   alertAt: number[]; // shares of the budget that notify, e.g. [0.5, 0.8, 1]
   usage: { month: string; used: number }; // this month (YYYY-MM, UTC), in the budget's unit: settled plus reserved
