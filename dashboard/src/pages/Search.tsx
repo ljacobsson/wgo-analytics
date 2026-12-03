@@ -330,7 +330,7 @@ function SearchReportView({ setup, connection }: { setup: SearchSetup; connectio
   );
 }
 
-function Kpi({ label, value, sub, tip }: { label: string; value: ReactNode; sub?: ReactNode; tip?: ReactNode }) {
+export function Kpi({ label, value, sub, tip }: { label: string; value: ReactNode; sub?: ReactNode; tip?: ReactNode }) {
   return (
     <Card className="p-4">
       <div className="flex items-center gap-1 text-[12px] font-medium text-muted">{label}{tip && <InfoTip label={`About ${label.toLowerCase()}`}>{tip}</InfoTip>}</div>

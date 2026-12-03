@@ -25,6 +25,7 @@ import * as SV from './surveys';
 import * as GSC from './search';
 import * as ADS from './googleAds';
 import * as LH from './lighthouse';
+import { aiTraffic } from './aiTraffic';
 
 interface Db { budgets?: Budget[]; suppressions?: Record<string, ErrorSuppression[]>; projects: Project[]; members: Record<string, Member[]>; devices?: Device[]; triggers?: Record<string, Trigger[]>; integrations?: Record<string, SlackIntegration[]>; kiosks?: Record<string, Kiosk[]>; views?: Record<string, SavedView[]>; goals?: Record<string, Goal[]>; clickAliases?: Record<string, ClickAlias[]>; uptime?: Record<string, UP.MockCheck[]>; recordingSettings?: Record<string, RecordingSettings>; destinations?: MockDestination[] }
 /** A saved destination: a project's (projectId) or an account's (owner). Slack channels note their workspace. */
@@ -561,6 +562,11 @@ export function handleApi(method: string, url: URL, body: unknown, email: string
       }
     case 'http-errors': return D.httpErrors(from, to, limit);
     case 'breakdown': return D.breakdown(from, to, qp('dim') ?? 'browser');
+    case 'ai-traffic': {
+      const goal = qp('goalId') ? (db.goals?.[pid] ?? []).find((g) => g.id === qp('goalId')) : null;
+      if (qp('goalId') && !goal) throw new MockHttpError(404, 'Goal not found');
+      return aiTraffic(from, to, goal ? { id: goal.id, name: goal.name } : null, project.retention.days, now);
+    }
     case 'vitals': return D.vitals(from);
     case 'explain': return EX.explain({ metric: (qp('metric') ?? 'events') as never, where: F.parse(qp('where')), goalId: qp('goalId'), label: qp('label'), from, to, goals: db.goals?.[pid] ?? [] });
     case 'releases': return REL.releases(from, to, db.goals?.[pid] ?? [], qp('markers') === '1');

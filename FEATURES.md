@@ -29,7 +29,7 @@ from your real users, without any extra code. Events show up within seconds.
   share of sessions that convert, how that changed since the previous period, and the trend.
 - 🪜 Open a goal to see how people reach it. Add the steps you expect (Pricing → Signup form → goal) to see
   how many sessions get through each one in order and where the rest leave. WGO also ranks what converts clearly
-  better or worse than average: entry pages, pages viewed, traffic sources, campaigns, devices, browsers and countries. It
+  better or worse than average: entry pages, pages viewed, traffic sources, campaigns, AI assistants, devices, browsers and countries. It
   shows the errors that cost conversions, compared with other visitors to the same page, and the most common
   journeys with their conversion rate.
 - 📣 See which campaigns bring visitors: each visit gets the utm_source, utm_medium and utm_campaign of the page it
@@ -39,6 +39,11 @@ from your real users, without any extra code. Events show up within seconds.
   beside the visits Google sent, per day, landing page and query, with how many bounced, converted on a goal or hit
   an error. WGO points out pages close to page one, pages that rank but don't get clicked, and pages where search
   visitors run into errors or leave.
+- 🤖 See the visits AI assistants send: people who followed a link in ChatGPT, Claude, Perplexity, Gemini, Copilot
+  and others, recognised by the page they came from. Compare each assistant with organic search and all traffic on
+  visits, pages per visit, bounce rate and conversions on a goal, see which pages those visits land on, and filter
+  any page, funnel or recording to them. WGO also says what it can't see: links copied out of an assistant arrive as
+  direct traffic, and Google's AI Overviews look like regular search results.
 - 💶 Connect Google Ads and see which campaigns pay off: spend, clicks and Google's conversions next to the goals the
   visitors of each campaign reached on your site, with a plain verdict per campaign (working, limited by budget,
   weak, not converting, too little data). Set a monthly budget and an agent proposes how to spread it over the
@@ -224,8 +229,8 @@ chat.
   click targets readable names and create a project.
 - 🚀 Ask it to "add WGO to this site": it creates the project and pastes the script tag, with the new write key
   filled in, into your code.
-- 🧰 Twenty-eight tools cover project setup, the overview, top pages and clicks, click names, frustration,
-  conversion goals and funnels, user flows, retention, errors, failed requests, releases, explanations of a change, Web Vitals,
+- 🧰 Sixty-nine tools cover project setup, the overview, top pages and clicks, click names, frustration,
+  conversion goals and funnels, user flows, retention, traffic from AI assistants, errors, failed requests, releases, explanations of a change, Web Vitals,
   visitor locations, recordings, uptime, Lighthouse, traces, logs and metrics. Ask for "sessions that hovered the buy button but never clicked it".
 
 ```sh

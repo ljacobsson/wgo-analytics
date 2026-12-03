@@ -148,7 +148,7 @@ export async function aiTraffic(pid: string, p: Params, now = Date.now()): Promi
     : [];
 
   const limitations = [...AI_TRAFFIC_LIMITATIONS];
-  if (rawFrom) limitations.push(`Raw events start at ${rawFrom}, so these numbers start there too. The Overview's AI breakdown covers longer ranges, as visit counts only.`);
+  if (rawFrom) limitations.push(`Raw events start at ${rawFrom.slice(0, 16).replace('T', ' ')} UTC, so these numbers start there too. The Overview's AI breakdown covers longer ranges, as visit counts only.`);
 
   return {
     range: { from: range.from.toISOString(), to: range.to.toISOString() },
