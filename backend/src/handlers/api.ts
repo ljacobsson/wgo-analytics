@@ -17,6 +17,7 @@ import * as AIS from '../lib/aiSearch/install';
 import * as AISS from '../lib/aiSearch/settings';
 import * as AIP from '../lib/aiSearch/prompts';
 import * as AIR from '../lib/aiSearch/runs';
+import * as AIM from '../lib/aiSearch/metrics';
 import * as GH from '../lib/github';
 import * as DB from '../lib/dashboards';
 import * as G from '../lib/goals';
@@ -453,6 +454,9 @@ async function route(method: string, parts: string[], q: Q, email: string, event
     if (what === 'runs' && id === 'estimate') return AIR.estimate(pid, q);
     if (what === 'runs' && !id) return AIR.listRuns(pid, q);
     if (what === 'runs' && id && !action) return AIR.getRun(pid, id);
+    if (what === 'responses' && !id) return AIM.responses(pid, q);
+    if (what === 'visibility' && !id) return AIM.visibility(pid, q);
+    if (what === 'citations' && !id) return AIM.citations(pid, q);
     throw new HttpError(405, 'Method not allowed');
   }
 

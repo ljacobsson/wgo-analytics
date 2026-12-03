@@ -121,7 +121,7 @@ d('AI search runs (PostgreSQL)', async () => {
     await call('POST', `/api/projects/${pid}/members`, { email: MEMBER, role: 'member' });
     await call('PATCH', '/api/install/ai-search', { enabled: true });
     expect((await call('PUT', '/api/install/ai-search/providers/openai', { apiKey: KEY, models: [{ id: 'gpt-5-mini' }], budget: { unit: 'usd', limit: 10 } })).status).toBe(200);
-    const s = await call('PATCH', `${P()}/settings`, { enabled: true, brand: 'Pingis', providers: [{ provider: 'openai', model: 'gpt-5-mini', enabled: true }], location: { country: 'SE', city: 'Stockholm' } });
+    const s = await call('PATCH', `${P()}/settings`, { enabled: true, brand: 'Acme PM', domains: ['acme-pm.com'], competitors: [{ name: 'Rival', domains: ['rival.io'] }], providers: [{ provider: 'openai', model: 'gpt-5-mini', enabled: true }], location: { country: 'SE', city: 'Stockholm' } });
     expect(s.status, JSON.stringify(s.body)).toBe(200);
   });
 
@@ -223,9 +223,14 @@ d('AI search runs (PostgreSQL)', async () => {
     forgetFileLists();
     const win = { from: new Date(Date.now() - 86400e3), to: new Date(Date.now() + 86400e3) };
     const [resp] = await rawQuery<Record<string, unknown>>(pid, win, 'SELECT * FROM ai_responses');
-    expect(resp).toMatchObject({ id: ids[0], run_id: r.id, prompt_id: prompts[0], topic: 'clubs', provider: 'openai', model: 'gpt-5-mini', model_version: 'gpt-5-mini-2025-08-07', status: 'ok', citation_count: 4, analysis_version: 0 });
-    const cites = await rawQuery<{ url: string; host: string; inline: number; position: number }>(pid, win, 'SELECT url, host, inline, position FROM ai_citations ORDER BY position');
-    expect(cites.map((c) => [c.position, c.host, c.inline])).toEqual([[1, 'acme-pm.com', 1], [2, 'example-reviews.com', 1], [3, 'rival.io', 0], [4, 'docs.acme-pm.com', 0]]);
+    expect(resp).toMatchObject({ id: ids[0], run_id: r.id, prompt_id: prompts[0], topic: 'clubs', provider: 'openai', model: 'gpt-5-mini', model_version: 'gpt-5-mini-2025-08-07', status: 'ok', citation_count: 4 });
+    // what the answer says about the brand: first in its list, its site cited
+    expect(resp).toMatchObject({ analysis_version: 1, brand_mentioned: 1, brand_cited: 1, brand_rank: 1 });
+    const cites = await rawQuery<{ url: string; host: string; inline: number; position: number; own: number; competitor_id: string | null }>(pid, win, 'SELECT url, host, inline, position, own, competitor_id FROM ai_citations ORDER BY position');
+    const rival = (await call('GET', `${P()}/settings`)).body.competitors[0].id;
+    expect(cites.map((c) => [c.position, c.host, c.inline, c.own, c.competitor_id])).toEqual([
+      [1, 'acme-pm.com', 1, 1, null], [2, 'example-reviews.com', 1, 0, null], [3, 'rival.io', 0, 0, rival], [4, 'docs.acme-pm.com', 0, 1, null],
+    ]);
     // the run is done, the ledgers hold the actual cost
     expect((await call('GET', `${P()}/runs/${r.id}`)).body).toMatchObject({ status: 'done', counts: { done: 1, total: 1 } });
     expect(Number((await provider()).month_used)).toBeCloseTo(ACTUAL_USD, 6);

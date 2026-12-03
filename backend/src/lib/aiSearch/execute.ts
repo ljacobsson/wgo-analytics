@@ -1,11 +1,12 @@
 import { gzipSync } from 'node:zlib';
-import type { AiExecutionStatus, AiLocation, AiProviderId } from '../../contract';
+import type { AiCompetitor, AiExecutionStatus, AiLocation, AiProviderId } from '../../contract';
 import { execute, query } from '../db';
 import { stableUuid } from '../events';
 import { aiSearchOn, forgetSettings, getSecret } from '../installSettings';
 import { location as store } from '../store/files';
 import { dayOf } from '../store/tables';
 import { writeRows } from '../store/write';
+import { analyze, ANALYSIS_VERSION, classifyCitation, type Subject } from './analyze';
 import { chargeOf, checkAlerts, reserve, settleProject, settleProvider, suspendProvider, type Charge, type Refusal } from './budget';
 import { MAX_OUTPUT_TOKENS, MAX_SEARCHES, reservation } from './cost';
 import { monthOf, secretName, type ProviderRow } from './install';
@@ -41,7 +42,9 @@ export class RetryLater extends Error {
 
 const backoff = (attempt: number) => 30_000 * 4 ** Math.max(0, attempt - 1); // 30 s, 2 min
 
-interface SettingsRow { enabled: boolean; location: AiLocation | null }
+interface SettingsRow {
+  enabled: boolean; location: AiLocation | null; brand: string | null; aliases: string[] | null; domains: string[] | null; competitors: AiCompetitor[] | null;
+}
 
 /** What a failure charges: nothing (not billed), the reservation (maybe billed: a timeout, an unreadable answer) */
 type Billed = 'nothing' | 'reserved';
@@ -61,7 +64,7 @@ export async function processExecution(pid: string, id: string, now = Date.now()
   const [[run], [prompt], [settings], [provider], on] = await Promise.all([
     query<{ status: string }>('SELECT status FROM ai_search_runs WHERE project_id = $1 AND id = $2', [pid, e.run_id]),
     query<PromptRow>('SELECT * FROM ai_search_prompts WHERE project_id = $1 AND id = $2', [pid, e.prompt_id]),
-    query<SettingsRow>('SELECT enabled, location FROM ai_search_settings WHERE project_id = $1', [pid]),
+    query<SettingsRow>('SELECT enabled, location, brand, aliases, domains, competitors FROM ai_search_settings WHERE project_id = $1', [pid]),
     query<ProviderRow>('SELECT * FROM ai_search_providers WHERE provider = $1', [e.provider]),
     aiSearchOn(),
   ]);
@@ -96,7 +99,8 @@ export async function processExecution(pid: string, id: string, now = Date.now()
   const charge = chargeOf(provider, e.model, result.usage);
   const rawKey = rawKeyOf(pid, now, id);
   await store().put(rawKey, gzipSync(Buffer.from(JSON.stringify(result.raw))));
-  await recordResponse(e, prompt, now, { result, costUsd: charge?.usd ?? null });
+  const subject: Subject = { brand: settings.brand ?? '', aliases: settings.aliases ?? [], domains: settings.domains ?? [], competitors: settings.competitors ?? [] };
+  await recordResponse(e, prompt, now, { result, costUsd: charge?.usd ?? null, subject });
   return x.finish('done', {
     code: null, charge, rawKey,
     usage: { input: result.usage.inputTokens, output: result.usage.outputTokens, searches: result.usage.searchCalls },
@@ -185,12 +189,14 @@ class Execution {
   }
 }
 
-/** The execution's ai_responses row (and its citations' ai_citations rows); facts about the brand come with analysis. */
+/** The execution's ai_responses row with the facts about the brand (analyze.ts), and its citations' ai_citations rows. */
 async function recordResponse(
   e: ExecutionRow, p: PromptRow, now: number,
-  o: { result?: SearchResult; costUsd?: number | null; error?: { code: string; message: string } },
+  o: { result?: SearchResult; costUsd?: number | null; error?: { code: string; message: string }; subject?: Subject },
 ): Promise<void> {
   const r = o.result;
+  const facts = r && o.subject ? analyze(r.text, r.citations, o.subject) : null;
+  const flag = (b: boolean | undefined) => (b === undefined ? null : b ? 1 : 0);
   const ts = new Date(now);
   const status = !r ? 'failed' : r.refusal && !r.text ? 'refused' : r.incomplete ? 'incomplete' : 'ok';
   await writeRows('ai_responses', [{
@@ -198,15 +204,17 @@ async function recordResponse(
     provider: e.provider, model: e.model, model_version: r?.modelVersion ?? null, status, error_code: o.error?.code ?? null,
     text: r ? r.text || r.refusal || '' : null, search_config: r?.config ?? null,
     input_tokens: r?.usage.inputTokens ?? null, output_tokens: r?.usage.outputTokens ?? null, search_calls: r?.usage.searchCalls ?? null,
-    cost_usd: o.costUsd ?? null, latency_ms: r?.latencyMs ?? null, analysis_version: 0, citation_count: r ? r.citations.length : null,
+    cost_usd: o.costUsd ?? null, latency_ms: r?.latencyMs ?? null, analysis_version: facts ? ANALYSIS_VERSION : null,
+    brand_mentioned: flag(facts?.mentioned), brand_cited: flag(facts?.cited), brand_rank: facts?.rank ?? null, citation_count: r ? r.citations.length : null,
   }]);
   if (!r?.citations.length) return;
   await writeRows('ai_citations', r.citations.map((c) => {
     const u = new URL(c.url);
+    const whose = o.subject ? classifyCitation(c.url, o.subject) : null;
     return {
       project_id: e.project_id, ts, id: stableUuid(`${e.id}:${c.position}`), response_id: e.id, prompt_id: p.id, topic: p.topic,
       provider: e.provider, model: e.model, url: c.url, host: u.hostname.replace(/^www\./, ''), path: u.pathname, title: c.title,
-      position: c.position, inline: c.inline ? 1 : 0,
+      position: c.position, inline: c.inline ? 1 : 0, own: whose ? (whose.own ? 1 : 0) : null, competitor_id: whose?.competitorId ?? null,
     };
   }));
 }

@@ -95,9 +95,10 @@ export const TABLES: Record<RawTable, TableDef> = {
   },
   // AI search (lib/aiSearch/), both kept ROLLUP_RETENTION_DAYS. One row per finished execution, answered or failed: the
   // prompt as asked, the answer text, usage and cost, and the facts analysis found (brand_* 1/0, rank only for ordered
-  // lists; entities and issues JSON). The provider's full response is in S3 (raw_key of the execution).
+  // lists; entities and issues JSON). The provider's full response is in S3 (raw_key of the execution). Analysing an
+  // answer again writes another row of it with a higher analysis_version, so both are kept; readers take the latest.
   ai_responses: {
-    name: 'ai_responses', time: 'ts', key: ['id'], sort: ['ts'],
+    name: 'ai_responses', time: 'ts', key: ['id', 'analysis_version'], sort: ['ts'],
     columns: [
       ['ts', ts], ['id', s], ['run_id', s], ['prompt_id', s], ['prompt', s], ['topic', s], ['language', s], ['market', s],
       ['provider', s], ['model', s], ['model_version', s], ['status', s], ['error_code', s], ['text', s], ['search_config', j],
