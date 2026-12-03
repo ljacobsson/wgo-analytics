@@ -8,6 +8,7 @@ import { useBreakdown, useClicks, useConversions, useGeo, useHours, usePages, us
 import { markerLabel } from './Releases';
 import { fmtDay, fmtPos, insights, isShortRange, searchRange, searchTotals, SHORT_RANGE_DAYS } from './Search';
 import { conversionRate, fmtRate, goalEventsHref, previousRate } from './Goals';
+import { aiSourceLabel } from '../lib/aiSources';
 import { countryName, flag } from '../lib/geo';
 import { clickLabel, eventTitle, userLabel } from '../lib/events';
 import { LiveCtx, useFirehose, type FeedItem } from '../live/store';
@@ -135,18 +136,20 @@ function GoalTiles({ onWhy }: { onWhy: (s: ExplainSpec) => void }) {
  */
 const dimConditions = (field: string, key: string): RowCondition[] =>
   field === 'referrer' ? [{ filter: { field: 'visitReferrer', op: 'eq', value: key || '(direct)' }, checked: true }]
+    : field === 'ai_source' ? [{ filter: { field: 'aiSource', op: 'eq', value: key }, checked: true }]
     : [{ filter: key ? { field, op: 'eq', value: key } : { field, op: 'not_set' }, checked: true }];
 
 function Breakdowns() {
   const { project } = useProject(); const { range } = useTime();
-  const [dim, setDim] = useState<'browser' | 'os' | 'device' | 'referrer' | 'country'>('browser');
+  const [dim, setDim] = useState<'browser' | 'os' | 'device' | 'referrer' | 'ai_source' | 'country'>('browser');
   const b = useBreakdown(project.id, range, dim);
-  const label = (key: string) => (dim === 'country' && /^[A-Z]{2}$/.test(key) ? `${flag(key)}  ${countryName(key)}` : key || '(direct)');
+  const label = (key: string) => (dim === 'country' && /^[A-Z]{2}$/.test(key) ? `${flag(key)}  ${countryName(key)}` : dim === 'ai_source' ? aiSourceLabel(key) : key || '(direct)');
   return (
     <Card>
-      <CardHeader title="Breakdowns" sub="by sessions" right={<Segmented value={dim} onChange={setDim} options={[{ value: 'browser', label: 'Browser' }, { value: 'os', label: 'OS' }, { value: 'device', label: 'Device' }, { value: 'referrer', label: 'Referrer' }, { value: 'country', label: 'Country' }]} />} />
+      <CardHeader title="Breakdowns" sub="by sessions" right={<Segmented value={dim} onChange={setDim} options={[{ value: 'browser', label: 'Browser' }, { value: 'os', label: 'OS' }, { value: 'device', label: 'Device' }, { value: 'referrer', label: 'Referrer' }, { value: 'ai_source', label: 'AI' }, { value: 'country', label: 'Country' }]} />} />
       {b.isPending ? <div className="space-y-2 p-4">{Array.from({ length: 6 }, (_, i) => <Skeleton key={i} className="h-7" />)}</div>
         : b.data?.length ? <BarList color="var(--s7)" rows={b.data.slice(0, 8).map((r) => ({ key: r.key, label: label(r.key), value: r.count, actions: <RowActions scope="events" conditions={dimConditions(dim, r.key)} /> }))} />
+        : dim === 'ai_source' ? <EmptyState title="No visits from AI assistants in this range">Visits count here when they arrive from ChatGPT, Claude, Perplexity, Gemini, Copilot and similar assistants, by referrer or utm_source. AI answers on Google or Bing count as search.</EmptyState>
         : <EmptyState title="No data yet" />}
     </Card>
   );

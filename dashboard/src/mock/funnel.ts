@@ -1,4 +1,5 @@
 import type { AnalyticsEvent, DriverDim, DriverRow, Filter, FunnelStepResult, Goal, GoalFunnel, GoalStep, JourneyRow } from '../api/contract';
+import { aiSourceOfHost } from '../lib/aiSources';
 import { matches } from './filters';
 import { rate, rnd, weighted } from './rng';
 import { BROWSERS, CAMPAIGNS, DEVICES, OSES, PLACES, REFERRERS } from './universe';
@@ -13,7 +14,7 @@ import { BROWSERS, CAMPAIGNS, DEVICES, OSES, PLACES, REFERRERS } from './univers
 const SEC = 1000;
 const SLOT = 40 * SEC; // at most one session starts per slot
 const MAX_SESSIONS = 4000;
-const DIMS: DriverDim[] = ['entry', 'page', 'source', 'campaign', 'device', 'browser', 'country', 'error'];
+const DIMS: DriverDim[] = ['entry', 'page', 'source', 'campaign', 'ai', 'device', 'browser', 'country', 'error'];
 const MIN_SESSIONS = 20;
 
 const ENTRY = [
@@ -185,6 +186,7 @@ export function funnel(from: number, to: number, goal: Goal, stepsOverride: Goal
     const ref = views[0] ? (views[0].referrer && host(views[0].referrer) !== host(views[0].url) ? host(views[0].referrer) : '(direct)') : '(no pageview)';
     count('source', ref, conv);
     count('campaign', evs[0].utmCampaign ?? '(none)', conv);
+    count('ai', aiSourceOfHost(ref) ?? '(none)', conv);
     count('device', evs[0].device ?? 'Unknown', conv);
     count('browser', evs[0].browser ?? 'Unknown', conv);
     count('country', evs[0].country ?? 'Unknown', conv);

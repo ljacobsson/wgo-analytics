@@ -608,12 +608,12 @@ export interface ConversionsResponse {
 //   place of the goal's own. The page filters narrow every number, the denominator included.
 //   - steps: the funnel steps and then the goal. A session reaches step i when it has a matching event at or after the
 //     time it reached step i-1, so the steps count in order.
-//   - drivers: sessions split by entry page, pages viewed and errors hit before converting, source, campaign, device, browser
-//     and country, each with its conversion rate. `best` holds segments that convert clearly better than their
+//   - drivers: sessions split by entry page, pages viewed and errors hit before converting, source, campaign, AI assistant
+//     (an AI_SOURCES id, "(none)" for visits from none), device, browser and country, each with its conversion rate. `best` holds segments that convert clearly better than their
 //     baseline (the 95% interval lies above it), sorted by extra conversions; `worst` the ones clearly worse, sorted by
 //     conversions missed. The baseline is the overall rate, except for errors: those compare with the other sessions
 //     that viewed the page the error happened on, since only sessions that get that far can hit it.
-export type DriverDim = 'entry' | 'page' | 'source' | 'campaign' | 'device' | 'browser' | 'country' | 'error';
+export type DriverDim = 'entry' | 'page' | 'source' | 'campaign' | 'ai' | 'device' | 'browser' | 'country' | 'error';
 export interface DriverRow {
   dim: DriverDim;
   key: string; // the page path, referrer host or "(direct)", utm_campaign or "(none)", error message or "GET /api/x 500", device, …
@@ -865,7 +865,9 @@ export interface HttpErrorGroup {
   sampleTraceId: string | null; // a recent failure's trace id (the SDK's traceparent), when it sent one
 }
 
-// GET /api/projects/{pid}/breakdown?from&to&dim=browser|os|device|referrer|country|city
+// GET /api/projects/{pid}/breakdown?from&to&dim=browser|os|device|referrer|country|city|utm_*|ai_source
+//   ai_source: visits by the AI assistant they came from (an AI_SOURCES id); visits from none aren't counted. Long ranges
+//   read hourly rollups, which have it from the hour it was introduced (and the raw retention before that).
 export interface BreakdownRow {
   key: string;
   count: number;

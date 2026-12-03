@@ -15,6 +15,7 @@ import { BOT_SQL, DEV_REASON, DEV_SQL, HUMAN_SQL } from './bots';
 import { Hll } from './hll';
 import { HttpError } from './http';
 import { projectRetention } from './retention';
+import { PAGEVIEW_AI_SOURCE_SQL } from './aiSources';
 import { CAMPAIGN_DIMS, hourlySketches, hourlyTypes, isCampaignDim, mergeKeyed, planRange, rolledDim, type Plan, type RollupDim, type Span as Window } from './rollups';
 
 type Params = Record<string, string | undefined>;
@@ -390,10 +391,26 @@ const BREAKDOWN_DIMS: Record<string, string> = {
   country: 'country',
   city: `CASE WHEN city IS NULL THEN NULL ELSE city || ', ' || COALESCE(country, '?') END`,
   ...Object.fromEntries(CAMPAIGN_DIMS.map((c) => [c, c])),
+  // the AI assistant a visit came from (lib/aiSources.ts); only visits from one are counted
+  ai_source: PAGEVIEW_AI_SOURCE_SQL,
 };
 
 async function rawBreakdown(pid: string, span: Window, dim: string, p: Params, limit: number): Promise<BreakdownRow[]> {
   const expr = BREAKDOWN_DIMS[dim];
+  if (dim === 'ai_source') {
+    // per visit: the source of its first landing pageview that came from an AI assistant (as rollupHour counts it)
+    const params: unknown[] = [pid, span.from, span.to];
+    const F = filtersFrom(p, 'events', params);
+    return rawQuery<BreakdownRow>(pid, span,
+      `SELECT key, count(*)::int AS count FROM (
+         SELECT session_id, arg_min(ai, ts) AS key FROM (
+           SELECT session_id, ts, ${expr} AS ai FROM events
+            WHERE project_id = $1 AND ts >= $2 AND ts < $3 AND type = 'pageview' AND session_id IS NOT NULL${F}
+         ) e WHERE ai IS NOT NULL GROUP BY session_id
+       ) s GROUP BY 1 ORDER BY count DESC LIMIT ${limit}`,
+      params,
+    );
+  }
   if (isCampaignDim(dim)) {
     // per visit: only its landing pageview carries the campaign, so its other pageviews mustn't count it as '(none)'
     const params: unknown[] = [pid, span.from, span.to];

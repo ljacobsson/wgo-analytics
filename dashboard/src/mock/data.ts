@@ -3,6 +3,7 @@ import type {
   PageRow, ServiceRow, Span, StatsResponse, Totals, TraceSummary, VitalsResponse, GeoResponse, HoursResponse,
 } from '../api/contract';
 import type { BrowserRequest, ConversionsResponse, Filter, Goal, TraceResponse } from '../api/contract';
+import { aiSourceOfHost } from '../lib/aiSources';
 import { matches } from './filters';
 import { hash, hex, pick, rate, rnd, uuidOf, weighted } from './rng';
 import { BROWSERS, CAMPAIGNS, CLICKS, CUSTOM, DEVICES, ERRORS, HTTP_ERRORS, OSES, PAGES, PLACES, REFERRERS, SERVICES } from './universe';
@@ -121,6 +122,12 @@ export function breakdown(from: number, to: number, dim: string): BreakdownRow[]
     const tw = CAMPAIGNS.reduce((a, c) => a + c.w, 0), by = new Map<string, number>();
     CAMPAIGNS.forEach((c) => { const key = c.k?.[k] ?? '(none)'; by.set(key, (by.get(key) ?? 0) + c.w); });
     return [...by].map(([key, w], i) => ({ key, count: Math.round(total * w / tw * (0.9 + rnd(i, 9) * 0.2)) })).sort((a, b) => b.count - a.count);
+  }
+  if (dim === 'ai_source') {
+    // the AI assistants among the referrers; visits from none aren't counted
+    const tw = REFERRERS.reduce((a, c) => a + c.w, 0);
+    return REFERRERS.flatMap((s, i) => { const id = aiSourceOfHost(s.k); return id ? [{ key: id, count: Math.round(total * s.w / tw * (0.9 + rnd(i, 7) * 0.2)) }] : []; })
+      .sort((a, b) => b.count - a.count);
   }
   const src = dim === 'browser' ? BROWSERS : dim === 'os' ? OSES : dim === 'device' ? DEVICES : REFERRERS;
   const tw = src.reduce((a, c) => a + c.w, 0);

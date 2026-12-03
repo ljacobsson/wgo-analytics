@@ -1,3 +1,4 @@
+import { PAGEVIEW_AI_SOURCE_SQL } from './aiSources';
 import { buildInsert, query } from './db';
 import { HUMAN_SQL, REASON_SQL } from './bots';
 import { Hll } from './hll';
@@ -34,7 +35,12 @@ export const floorHour = (t: number) => Math.floor(t / HOUR) * HOUR;
 
 /** The campaign dims: the utm_* parameters of a visit's landing pageview (lib/events.ts campaignOf). */
 export const CAMPAIGN_DIMS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content'] as const;
-export const BREAKDOWN_DIMS = ['browser', 'os', 'device', 'referrer', 'country', 'city', ...CAMPAIGN_DIMS] as const;
+/**
+ * ai_source: the AI assistant a visit came from (lib/aiSources.ts), from its first landing pageview with one; only visits
+ * from an AI assistant are counted, so there is no key for the rest. Hours rolled up before it existed have no rows for
+ * it (those still in raw retention are recounted once, see REROLL_AI_PREFIX).
+ */
+export const BREAKDOWN_DIMS = ['browser', 'os', 'device', 'referrer', 'country', 'city', ...CAMPAIGN_DIMS, 'ai_source'] as const;
 export type BreakdownDim = (typeof BREAKDOWN_DIMS)[number];
 export const isCampaignDim = (dim: string): dim is (typeof CAMPAIGN_DIMS)[number] => (CAMPAIGN_DIMS as readonly string[]).includes(dim);
 /**
@@ -43,7 +49,7 @@ export const isCampaignDim = (dim: string): dim is (typeof CAMPAIGN_DIMS)[number
  */
 export type RollupDim = 'type' | 'page' | 'bot' | 'signal' | BreakdownDim;
 /** Key used when a session has no value for a dimension (matches the raw breakdown query). */
-export const MISSING_KEY = (dim: BreakdownDim) => (dim === 'referrer' ? '(direct)' : isCampaignDim(dim) ? '(none)' : 'Unknown');
+export const MISSING_KEY = (dim: BreakdownDim) => (dim === 'referrer' ? '(direct)' : isCampaignDim(dim) || dim === 'ai_source' ? '(none)' : 'Unknown');
 
 // ---------------------------------------------------------------- job
 
@@ -63,6 +69,7 @@ interface SessionRow {
   utm_campaign: string | null;
   utm_term: string | null;
   utm_content: string | null;
+  ai_source: string | null;
   pageviews: string;
 }
 
@@ -95,8 +102,10 @@ export async function rollupHour(pid: string, hourMs: number): Promise<void> {
               max(CASE WHEN type = 'pageview' AND referrer IS NOT NULL AND split_part(referrer, '/', 3) <> split_part(url, '/', 3)
                        THEN NULLIF(split_part(referrer, '/', 3), '') END) AS referrer,
               ${CAMPAIGN_DIMS.map((c) => `max(${c}) AS ${c}`).join(', ')},
+              arg_min(ai, ts) FILTER (WHERE ai IS NOT NULL) AS ai_source,
               sum(CASE WHEN type = 'pageview' THEN 1 ELSE 0 END) AS pageviews
-         FROM events WHERE project_id = $1 AND ts >= $2 AND ts < $3 AND ${HUMAN_SQL} AND session_id IS NOT NULL
+         FROM (SELECT *, ${PAGEVIEW_AI_SOURCE_SQL} AS ai FROM events
+                WHERE project_id = $1 AND ts >= $2 AND ts < $3 AND ${HUMAN_SQL} AND session_id IS NOT NULL)
         GROUP BY session_id`,
       [pid, new Date(hourMs - SESSION_LOOKBACK_MS), end],
     ),
@@ -125,6 +134,8 @@ export async function rollupHour(pid: string, hourMs: number): Promise<void> {
     for (const dim of BREAKDOWN_DIMS) {
       // referrer and campaign: only sessions that had a pageview count, as in the raw breakdown
       if ((dim === 'referrer' || isCampaignDim(dim)) && Number(s.pageviews) === 0) continue;
+      // AI sources: only the visits that came from one
+      if (dim === 'ai_source' && !s.ai_source) continue;
       const key = s[dim] ?? MISSING_KEY(dim);
       const m = started.get(dim)!;
       m.set(key, (m.get(key) ?? 0) + 1);
@@ -364,34 +375,43 @@ export function mergeKeyed<T extends { key: string; events: number; sessions: nu
 export const REROLL_PREFIX = 'reroll:';
 /** job_state names `reroll-dev:<project id>`: recount the project's hours holding development traffic not flagged at ingest. */
 export const REROLL_DEV_PREFIX = 'reroll-dev:';
-/** Set once every project has been marked for REROLL_DEV_PREFIX (events stored before development traffic was flagged). */
+/** job_state names `reroll-ai:<project id>`: recount the project's hours with visits from AI assistants (rolled up before the ai_source dim). */
+export const REROLL_AI_PREFIX = 'reroll-ai:';
+/** Set once every project has been marked for REROLL_DEV_PREFIX / REROLL_AI_PREFIX. */
 const DEV_REROLLS_MARKED = 'dev-traffic-rerolls-marked';
+const AI_REROLLS_MARKED = 'ai-source-rerolls-marked';
 
 /** Hours a mark recounts: those with errors (suppression rules), or with unflagged development traffic. */
 const REROLL_HOURS: Array<[prefix: string, where: string]> = [
   [REROLL_PREFIX, `type = 'error'`],
   [REROLL_DEV_PREFIX, `bot IS NULL AND NOT ${HUMAN_SQL}`],
+  [REROLL_AI_PREFIX, `${PAGEVIEW_AI_SOURCE_SQL} IS NOT NULL`],
 ];
 
-/** Once per install: mark every project, so hours rolled up before development traffic was left out are recounted. */
-async function markDevRerollsOnce(): Promise<void> {
-  if (await getJobState(DEV_REROLLS_MARKED)) return;
+/**
+ * Once per install and change: mark every project, so hours rolled up before it are recounted (development traffic
+ * left out; the ai_source dim added).
+ */
+async function markEveryProjectOnce(done: string, prefix: string): Promise<void> {
+  if (await getJobState(done)) return;
   for (const { id } of await query<{ id: string }>('SELECT id FROM projects')) {
-    await query('INSERT INTO job_state (name, at) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING', [REROLL_DEV_PREFIX + id, new Date(0)]);
+    await query('INSERT INTO job_state (name, at) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING', [prefix + id, new Date(0)]);
   }
-  await setJobState(DEV_REROLLS_MARKED, new Date());
+  await setJobState(done, new Date());
 }
 
 /**
  * Recomputes the rolled hours of marked projects that a change affects, still in raw retention: hours with errors
- * when an error suppression rule was added or deleted, hours with development traffic stored before it was flagged.
+ * when an error suppression rule was added or deleted, hours with development traffic stored before it was flagged,
+ * hours with visits from AI assistants rolled up before the ai_source dim existed.
  * `at` is the last hour done (epoch 0: not started), so a run that hits its deadline continues next time. Hours older
  * than raw retention keep their counts.
  */
 export async function runRerolls(deadline: number, rolledUntil: number, now = Date.now()): Promise<{ projects: number; hours: number }> {
-  await markDevRerollsOnce();
+  await markEveryProjectOnce(DEV_REROLLS_MARKED, REROLL_DEV_PREFIX);
+  await markEveryProjectOnce(AI_REROLLS_MARKED, REROLL_AI_PREFIX);
   const marks = await query<{ name: string; at: Date }>(
-    `SELECT name, at FROM job_state WHERE name LIKE '${REROLL_PREFIX}%' OR name LIKE '${REROLL_DEV_PREFIX}%' ORDER BY name`);
+    `SELECT name, at FROM job_state WHERE ${REROLL_HOURS.map(([p]) => `name LIKE '${p}%'`).join(' OR ')} ORDER BY name`);
   const projects = new Set(marks.map((m) => m.name.slice(m.name.indexOf(':') + 1))).size;
   let hours = 0;
   for (const m of marks) {

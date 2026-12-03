@@ -50,15 +50,16 @@ export function aiSourceOf(referrerHost: string | null | undefined, utmSource: s
 
 const lit = (s: string) => `'${s.replace(/'/g, "''")}'`;
 
+const mapSql = (m: Map<string, string>) => `MAP {${[...m].map(([k, v]) => `${lit(k)}: ${lit(v)}`).join(', ')}}`;
+
 /**
  * DuckDB expression for aiSourceOf over two SQL expressions (a referrer host and a utm_source): the source id, or
- * NULL. The ids and values are constants from the list above, never user input.
+ * NULL. The ids and values are constants from the list above, never user input. MAP lookups, not CASE: a CASE with a
+ * branch per host made the hourly rollup query several times slower.
  */
 export function aiSourceSql(hostExpr: string, utmExpr: string): string {
-  const byHost = [...BY_HOST].map(([h, id]) => `WHEN ${lit(h)} THEN ${lit(id)}`).join(' ');
-  const byUtm = [...BY_UTM].map(([u, id]) => `WHEN ${lit(u)} THEN ${lit(id)}`).join(' ');
-  return `COALESCE(CASE regexp_extract(lower(${hostExpr}), ${lit(AI_SOURCE_PATTERN)}, 1) ${byHost} END, `
-    + `CASE lower(trim(${utmExpr})) ${byUtm} END)`;
+  return `COALESCE(${mapSql(BY_HOST)}[NULLIF(regexp_extract(lower(${hostExpr}), ${lit(AI_SOURCE_PATTERN)}, 1), '')], `
+    + `${mapSql(BY_UTM)}[lower(trim(${utmExpr}))])`;
 }
 
 const host = (c: string) => `split_part(${c}, '/', 3)`;

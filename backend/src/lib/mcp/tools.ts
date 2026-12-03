@@ -975,7 +975,7 @@ export function buildMcpServer(email: string, origin?: string, ingestOrigin?: st
   projectTool(
     'goal_funnel',
     'Goal funnel and drivers',
-    'How sessions reach one conversion goal (id from goal_conversions): the goal\'s funnel steps counted in order with the median time between them and where sessions that stopped left; the segments (entry page, pages viewed or errors hit before converting, traffic source, device, browser, country) that convert clearly better (`best`) or worse (`worst`) than average, with their rate, lift and extra or missed conversions; and the most common first-page journeys with their conversion rate. Only covers raw data (the project\'s retention).',
+    'How sessions reach one conversion goal (id from goal_conversions): the goal\'s funnel steps counted in order with the median time between them and where sessions that stopped left; the segments (entry page, pages viewed or errors hit before converting, traffic source, campaign, AI assistant the visit came from, device, browser, country) that convert clearly better (`best`) or worse (`worst`) than average, with their rate, lift and extra or missed conversions; and the most common first-page journeys with their conversion rate. Only covers raw data (the project\'s retention).',
     { ...windowShape, goalId: z.string().describe('Goal id from goal_conversions') },
     async (pid, a) => {
       const { dims: _d, ...f } = await GF.goalFunnel(pid, String(a.goalId), windowParams(a));
@@ -1020,7 +1020,7 @@ export function buildMcpServer(email: string, origin?: string, ingestOrigin?: st
   projectTool(
     'breakdown',
     'Sessions by dimension',
-    'Top 12 values of one dimension by distinct sessions. utm_source, utm_medium, utm_campaign, utm_term and utm_content are the campaign of each visit\'s landing page (an ad click ID without utm_source counts as google or bing / cpc); "(none)" is visits without one. For one campaign\'s goals, pages or devices, filter on utmCampaign in query_measures, goal_funnel or search_events.',
+    'Top 12 values of one dimension by distinct sessions. utm_source, utm_medium, utm_campaign, utm_term and utm_content are the campaign of each visit\'s landing page (an ad click ID without utm_source counts as google or bing / cpc); "(none)" is visits without one. ai_source is the AI assistant each visit came from (by its landing page\'s referrer or utm_source); only visits from one are counted, and long ranges (hourly aggregates) only have it from when it was introduced plus the raw retention before that. WGO can\'t tell which prompt sent a visit; AI answers on google.com or bing.com count as search. For one campaign\'s goals, pages or devices, filter on utmCampaign in query_measures, goal_funnel or search_events.',
     { ...windowShape, dim: z.enum(BREAKDOWN_DIMS).describe('Dimension to group by') },
     (pid, a) => A.breakdown(pid, { ...windowParams(a), dim: a.dim }),
   );
