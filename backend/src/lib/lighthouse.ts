@@ -8,6 +8,7 @@ import {
 import { query } from './db';
 import { HttpError } from './http';
 import { NO_METRICS, NO_SCORES, type AuditOutcome, type Auditor } from './lighthouse/audit';
+import { fixReady } from './siteReviews';
 import { compileGlobs, excluded, validGlobs } from './siteReview/glob';
 import { topPaths } from './siteReview/traffic';
 import { rawQuery } from './store/duck';
@@ -65,8 +66,8 @@ async function siteOrigin(pid: string): Promise<string | null> {
 }
 
 export async function getSettings(pid: string): Promise<LighthouseSettings> {
-  const [r, origin] = await Promise.all([settingsRow(pid), siteOrigin(pid)]);
-  return { ...inputOf(r), origin, maxPinned: MAX_PINNED, updatedBy: r?.updated_by ?? null, updatedAt: r?.updated_at?.toISOString() ?? null };
+  const [r, origin, fixAgent] = await Promise.all([settingsRow(pid), siteOrigin(pid), fixReady(pid)]);
+  return { ...inputOf(r), origin, maxPinned: MAX_PINNED, fixAgent, updatedBy: r?.updated_by ?? null, updatedAt: r?.updated_at?.toISOString() ?? null };
 }
 
 /** Validate a partial input laid over the current settings. Throws 400 with a readable message. */
@@ -476,4 +477,22 @@ export async function latestReports(pid: string, formFactor?: LighthouseFormFact
 
 export async function lighthouseOn(pid: string): Promise<boolean> {
   return inputOf(await settingsRow(pid)).enabled;
+}
+
+/** The GitHub Agent takes at most this many audits in one run (as site review findings). */
+export const MAX_FIX_AUDITS = 20;
+
+/**
+ * The page's current failing audits with these ids, for a GitHub Agent run (FixTarget kind 'lighthouse'). The run
+ * keeps them, as the next audit of the page replaces its report.
+ */
+export async function auditsForFix(pid: string, pageId: string, formFactor: LighthouseFormFactor, ids: string[]): Promise<{ url: string; path: string; audits: LighthouseAudit[] }> {
+  if (!ids.length || ids.length > MAX_FIX_AUDITS) throw new HttpError(400, `Pick 1 to ${MAX_FIX_AUDITS} audits`);
+  const [p] = await query<PageRow>('SELECT * FROM lighthouse_pages WHERE project_id = $1 AND id = $2', [pid, pageId]);
+  if (!p) throw new HttpError(404, 'That page isn’t audited any more');
+  const [r] = await query<ReportRow>('SELECT * FROM lighthouse_reports WHERE project_id = $1 AND page_id = $2 AND form_factor = $3', [pid, pageId, formFactor]);
+  const wanted = new Set(ids);
+  const audits = (r?.audits ?? []).filter((a) => wanted.has(a.id));
+  if (audits.length < wanted.size) throw new HttpError(409, 'Some of those audits passed in the latest run: reload the page');
+  return { url: p.url, path: p.path, audits };
 }

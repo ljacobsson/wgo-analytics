@@ -456,8 +456,9 @@ export async function handler(event: APIGatewayProxyEventV2WithJWTAuthorizer): P
     if (!emailAllowed(email)) throw new HttpError(403, allowlistMessage());
     const parts = event.rawPath.split('/').filter(Boolean);
     const result = await route(event.requestContext.http.method, parts, event.queryStringParameters ?? {}, email, event);
-    // reads may be reused by the browser for 5 s; site reviews show crawls and reviews as they go, so never cached
-    const live = parts[1] === 'projects' && (parts[3] === 'site-review' || parts[3] === 'google-ads');
+    // reads may be reused by the browser for 5 s; these pages refetch right after a change (or show runs as they
+    // go), and a cached copy would show the state from before it
+    const live = parts[1] === 'projects' && ['site-review', 'google-ads', 'lighthouse'].includes(parts[3]);
     return json(200, result, { 'cache-control': live ? 'no-store' : 'private, max-age=5' });
   } catch (err) {
     return handleError(err);

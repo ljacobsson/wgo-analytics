@@ -2,7 +2,7 @@ import type { APIGatewayProxyEventV2 } from 'aws-lambda';
 import { OAuthError, OAuthErrorCode, type AuthInfo } from '@modelcontextprotocol/server';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mcpFetch, readScope, type McpAuthConfig } from '../src/lib/mcp/http';
-import { scriptSnippet, windowParams } from '../src/lib/mcp/tools';
+import { fixRunBody, scriptSnippet, windowParams } from '../src/lib/mcp/tools';
 import { dcrConfig, updateRequest } from '../src/handlers/mcpauth';
 
 // whether admins turned MCP on (install_settings, a database read in the real handler)
@@ -299,5 +299,25 @@ describe('Cognito MCP auth custom resource', () => {
       Policies: { PasswordPolicy: { MinimumLength: 8 } }, AutoVerifiedAttributes: ['email'], UserPoolTier: 'ESSENTIALS',
       AdminCreateUserConfig: { AllowAdminCreateUserOnly: false }, LambdaConfig: { PreSignUp: 'arn:fn' }, MfaConfiguration: 'OFF',
     });
+  });
+});
+
+describe('start_fix_run arguments', () => {
+  const page = '6f1c2b8e-4a5d-4c3e-9f7a-1b2c3d4e5f60';
+  it('turns a Lighthouse page and audits into a lighthouse target, mobile by default', () => {
+    expect(fixRunBody({ lighthousePageId: page, auditIds: ['color-contrast', 'unused-javascript'], repo: 'acme/web' }))
+      .toEqual({ kind: 'lighthouse', pageId: page, auditIds: ['color-contrast', 'unused-javascript'], formFactor: 'mobile', repo: 'acme/web' });
+    expect(fixRunBody({ lighthousePageId: page, auditIds: ['render-blocking-insight'], formFactor: 'desktop' }))
+      .toMatchObject({ kind: 'lighthouse', formFactor: 'desktop' });
+  });
+  it('needs both the page and its audits', () => {
+    expect(() => fixRunBody({ lighthousePageId: page })).toThrow(/together/);
+    expect(() => fixRunBody({ auditIds: ['color-contrast'] })).toThrow(/together/);
+  });
+  it('keeps the other kinds as before', () => {
+    expect(fixRunBody({ fingerprint: 'abc' })).toEqual({ fingerprint: 'abc' });
+    expect(fixRunBody({ findingIds: [page] })).toEqual({ kind: 'site', findingIds: [page] });
+    expect(fixRunBody({ logId: 'l1', at: '2026-12-03T10:00:00Z' })).toEqual({ kind: 'log', logId: 'l1', at: '2026-12-03T10:00:00Z' });
+    expect(() => fixRunBody({})).toThrow(/lighthousePageId and auditIds/);
   });
 });

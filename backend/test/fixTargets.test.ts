@@ -39,6 +39,11 @@ describe('backend error fingerprints', () => {
     expect(parseTarget({ kind: 'log', logId: 'l', at: 'x' })).toEqual({ kind: 'log', logId: 'l', at: 'x' });
     expect(() => parseTarget({})).toThrow(/fingerprint/);
     expect(() => parseTarget({ kind: 'metric' })).toThrow(/kind/);
+    expect(parseTarget({ kind: 'lighthouse', pageId: 'p1', formFactor: 'desktop', auditIds: ['a', 'b', 'a', 7], audits: [{ id: 'forged' }] }))
+      .toEqual({ kind: 'lighthouse', pageId: 'p1', formFactor: 'desktop', auditIds: ['a', 'b'] });
+    expect(parseTarget({ kind: 'lighthouse', pageId: 'p1', formFactor: 'tv', auditIds: ['a'] })).toMatchObject({ formFactor: 'mobile' });
+    expect(() => parseTarget({ kind: 'lighthouse', auditIds: ['a'] })).toThrow(/pageId/);
+    expect(() => parseTarget({ kind: 'lighthouse', pageId: 'p1' })).toThrow(/auditIds/);
   });
 });
 
@@ -48,6 +53,11 @@ describe('tools by kind', () => {
     const { Workspace } = await import('../src/lib/fixAgent/workspace');
     const names = (kind: 'browser' | 'span' | 'log') => fixTools(new Workspace('/tmp', []), 'p', { kind, fingerprint: 'x' }, () => {}).map((t) => t.name);
     expect(names('browser')).toEqual(expect.arrayContaining(['get_error_occurrences', 'search_logs', 'get_trace', 'submit_result']));
+    for (const k of ['site', 'lighthouse'] as const) {
+      const n = fixTools(new Workspace('/tmp', []), 'p', { kind: k, fingerprint: 'x' }, () => {}).map((t) => t.name);
+      expect(n).not.toContain('search_logs');
+      expect(n).toEqual(expect.arrayContaining(['read_file', 'edit_file', 'grep', 'submit_result']));
+    }
     for (const k of ['span', 'log'] as const) {
       expect(names(k)).not.toContain('get_error_occurrences');
       expect(names(k)).toEqual(expect.arrayContaining(['search_logs', 'get_trace', 'read_file', 'edit_file', 'submit_result']));
@@ -66,6 +76,7 @@ describe('routing errors to repositories', () => {
     expect(routeRepo(repos, 'span', 'billing')?.fullName).toBe('acme/platform'); // billing-* needs the dash
     expect(routeRepo(repos, 'span', 'search')?.fullName).toBe('acme/platform');
     expect(routeRepo([repo('acme/api', false, [])], 'browser', null)?.fullName).toBe('acme/api');
+    expect(routeRepo(repos, 'lighthouse', null)?.fullName).toBe('acme/web');
     expect(routeRepo([], 'span', 'x')).toBeNull();
   });
 });

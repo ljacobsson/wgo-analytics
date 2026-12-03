@@ -19,7 +19,7 @@ const STATE: Record<PrState, { icon: typeof GitPullRequest; color: string; label
 };
 
 const usd = (n: number | null) => (n === null ? '' : n < 0.01 ? '< $0.01' : `$${n.toFixed(2)}`);
-const kind = (r: FixRun) => (r.kind === 'site' ? 'site review' : r.kind === 'span' ? 'failed span' : r.kind === 'log' ? 'error log' : 'JavaScript error');
+const kind = (r: FixRun) => (r.kind === 'site' ? 'site review' : r.kind === 'lighthouse' ? 'Lighthouse audits' : r.kind === 'span' ? 'failed span' : r.kind === 'log' ? 'error log' : 'JavaScript error');
 
 /** The menu's count: pull requests opened since the page was last opened. */
 export function PullRequestCount({ collapsed }: { collapsed: boolean }) {

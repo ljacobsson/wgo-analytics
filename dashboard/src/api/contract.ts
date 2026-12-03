@@ -1481,6 +1481,7 @@ export interface LighthouseSettingsInput {
 export interface LighthouseSettings extends LighthouseSettingsInput {
   origin: string | null; // the project's public site, where top pages are audited; null until one is seen
   maxPinned: number;
+  fixAgent: boolean; // the project can hand failing audits to the GitHub Agent
   updatedBy: string | null;
   updatedAt: string | null;
 }
@@ -1990,7 +1991,20 @@ export type FixTarget =
   | { kind: 'browser'; fingerprint: string }
   | { kind: 'span'; traceId: string; spanId: string; at?: string }
   | { kind: 'log'; logId: string; at: string }
-  | { kind: 'site'; findingIds: string[] }; // 1-20 open site review findings, fixed in one pull request
+  | { kind: 'site'; findingIds: string[] } // 1-20 open site review findings, fixed in one pull request
+  | LighthouseFixTarget;
+/**
+ * Failing Lighthouse audits of one page (1-20), fixed in one pull request. Send pageId, formFactor and auditIds; the
+ * run keeps the page's URL and the audits as they were when it started (`url`, `audits`), as the next audit replaces them.
+ */
+export interface LighthouseFixTarget {
+  kind: 'lighthouse';
+  pageId: string;
+  formFactor: LighthouseFormFactor;
+  auditIds: string[];
+  url?: string;
+  audits?: LighthouseAudit[];
+}
 export type FixKind = FixTarget['kind'];
 
 // GET /api/projects/{pid}/fixes/for?kind=span&traceId&spanId&at | ?kind=log&logId&at: the backend error a span or log

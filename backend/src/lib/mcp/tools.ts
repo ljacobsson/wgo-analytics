@@ -82,13 +82,14 @@ Lighthouse (when a project owner turned it on): WGO audits the project's most vi
 Google Lighthouse daily or weekly, in its own AWS account. get_lighthouse gives each page's performance, accessibility,
 best practices and SEO scores (0-100) and lab metrics; with a path, the failing audits with the elements or files
 behind them and estimated savings. Lab data complements web_vitals (real visitors). Failing audits also become site
-review findings.
+review findings. To have the GitHub Agent fix failing audits, pass start_fix_run lighthousePageId (pageId from
+get_lighthouse), auditIds and formFactor.
 Any number across all of it (web events, Web Vitals, goals, spans, logs, OpenTelemetry metrics, uptime checks, Lighthouse scores), as a
 total, over time or split by a field: query_measures. To keep a set of them in view, build a custom dashboard:
 create_dashboard with tiles (each tile is a query_measures measure plus how to show it), add_dashboard_tile to an
 existing one (list_dashboards). Dashboards are shared with every project member.
-When the install has the GitHub Agent and a project turned it on, start_fix_run asks it to fix one error group: it opens
-a draft pull request on the project's GitHub repository for a person to review. list_fix_runs shows how runs went.
+When the install has the GitHub Agent and a project turned it on, start_fix_run asks it to fix one error group (or site
+review findings, or failing Lighthouse audits of one page): it opens a draft pull request on the project's GitHub repository for a person to review. list_fix_runs shows how runs went.
 Site reviews (when admins turned them on): an agent renders the project's website, weighs it against the traffic and
 reports findings by category (language, seo_geo, content, conversion, accessibility, performance, broken), each with
 the page, evidence, a suggestion and, for text fixes, the exact current and corrected text. get_site_review gives the
@@ -136,6 +137,23 @@ export function windowParams(args: { range?: string; from?: string; to?: string 
 }
 
 const str = (v: number | boolean | undefined) => (v === undefined ? undefined : String(v));
+
+/** start_fix_run's arguments as the body FX.startRun parses (one kind of target per call). */
+export function fixRunBody(a: {
+  fingerprint?: string; traceId?: string; spanId?: string; logId?: string; at?: string; findingIds?: string[];
+  lighthousePageId?: string; auditIds?: string[]; formFactor?: 'mobile' | 'desktop'; repo?: string;
+}): Record<string, unknown> {
+  const repo = a.repo ? { repo: a.repo } : {};
+  if (a.lighthousePageId || a.auditIds?.length) {
+    if (!a.lighthousePageId || !a.auditIds?.length) throw new HttpError(400, 'Pass lighthousePageId and auditIds together');
+    return { kind: 'lighthouse', pageId: a.lighthousePageId, auditIds: a.auditIds, formFactor: a.formFactor ?? 'mobile', ...repo };
+  }
+  if (a.findingIds?.length) return { kind: 'site', findingIds: a.findingIds, ...repo };
+  if (a.fingerprint) return { fingerprint: a.fingerprint, ...repo };
+  if (a.traceId && a.spanId) return { kind: 'span', traceId: a.traceId, spanId: a.spanId, at: a.at, ...repo };
+  if (a.logId && a.at) return { kind: 'log', logId: a.logId, at: a.at, ...repo };
+  throw new HttpError(400, 'Pass fingerprint, traceId and spanId, logId and at, findingIds, or lighthousePageId and auditIds');
+}
 
 function ok(data: unknown): CallToolResult {
   return { content: [{ type: 'text', text: JSON.stringify(data) }] };
@@ -558,7 +576,7 @@ export function buildMcpServer(email: string, origin?: string, ingestOrigin?: st
     projectTool(
       'start_fix_run',
       'Ask the GitHub Agent to fix an error',
-      'Starts WGO\'s GitHub Agent on one error: a JavaScript error group (fingerprint from list_errors), a failed span (traceId and spanId from get_trace) or an ERROR/FATAL log record (logId and its timestamp from search_logs). It reads the project\'s GitHub repository, looks for the cause and, when it finds a fix, opens a draft pull request for a person to review; it takes a few minutes, and list_fix_runs shows how it went. It only works when a project owner turned the GitHub Agent on, and it refuses while the error has a run going or an open pull request. Each run costs model tokens, so only start one when asked to.',
+      'Starts WGO\'s GitHub Agent on one error: a JavaScript error group (fingerprint from list_errors), a failed span (traceId and spanId from get_trace) or an ERROR/FATAL log record (logId and its timestamp from search_logs). It also implements site review findings (findingIds from get_site_review) or fixes failing Lighthouse audits of one page (lighthousePageId, auditIds and formFactor from get_lighthouse), in one pull request. It reads the project\'s GitHub repository, looks for the cause and, when it finds a fix, opens a draft pull request for a person to review; it takes a few minutes, and list_fix_runs shows how it went. It only works when a project owner turned the GitHub Agent on, and it refuses while the error has a run going or an open pull request. Each run costs model tokens, so only start one when asked to.',
       {
         fingerprint: z.string().max(200).optional().describe('Error group fingerprint from list_errors'),
         traceId: z.string().regex(/^[0-9a-f]{32}$/i).optional().describe('With spanId: a failed span'),
@@ -566,16 +584,12 @@ export function buildMcpServer(email: string, origin?: string, ingestOrigin?: st
         logId: z.string().max(64).optional().describe('With at: an ERROR or FATAL log record'),
         at: z.string().max(40).optional().describe('ISO time of the span or log record'),
         findingIds: z.array(z.string().uuid()).min(1).max(SR.MAX_FIX_FINDINGS).optional().describe('Open site review findings (ids from get_site_review) to implement in one pull request'),
+        lighthousePageId: z.string().uuid().optional().describe('With auditIds: a page\'s pageId from get_lighthouse'),
+        auditIds: z.array(z.string().max(100)).min(1).max(LH.MAX_FIX_AUDITS).optional().describe('Ids of the page\'s failing audits (from get_lighthouse with its path) to fix in one pull request'),
+        formFactor: z.enum(['mobile', 'desktop']).optional().describe('With lighthousePageId: the device whose audits to fix (default mobile)'),
         repo: z.string().max(140).optional().describe('owner/name: one of the project\'s repositories. Without it, the repository that fixes this kind of error or service'),
       },
-      (pid, a) => {
-        const repo = a.repo ? { repo: a.repo } : {};
-        if (a.findingIds?.length) return FX.startRun(pid, email, { kind: 'site', findingIds: a.findingIds, ...repo });
-        if (a.fingerprint) return FX.startRun(pid, email, { fingerprint: a.fingerprint, ...repo });
-        if (a.traceId && a.spanId) return FX.startRun(pid, email, { kind: 'span', traceId: a.traceId, spanId: a.spanId, at: a.at, ...repo });
-        if (a.logId && a.at) return FX.startRun(pid, email, { kind: 'log', logId: a.logId, at: a.at, ...repo });
-        throw new HttpError(400, 'Pass fingerprint, traceId and spanId, logId and at, or findingIds');
-      },
+      (pid, a) => FX.startRun(pid, email, fixRunBody(a)),
       CREATE,
     );
   }
@@ -1199,7 +1213,7 @@ export function buildMcpServer(email: string, origin?: string, ingestOrigin?: st
   projectTool(
     'get_lighthouse',
     'Lighthouse scores',
-    'Google Lighthouse results of the project\'s audited pages (its most viewed pages and pinned URLs; audits run daily or weekly when a project owner turned Lighthouse on): per page the performance, accessibility, best practices and SEO scores (0-100), lab metrics (lcp, fcp, tbt, si, ttfb in ms; cls) and when it ran. With path (or a full URL), also that page\'s failing audits, heaviest first, with the elements or files behind each and estimated savings; their descriptions link to Lighthouse\'s documentation. For real-visitor numbers use web_vitals.',
+    'Google Lighthouse results of the project\'s audited pages (its most viewed pages and pinned URLs; audits run daily or weekly when a project owner turned Lighthouse on): per page the performance, accessibility, best practices and SEO scores (0-100), lab metrics (lcp, fcp, tbt, si, ttfb in ms; cls) and when it ran. With path (or a full URL), also that page\'s failing audits, heaviest first, with the elements or files behind each and estimated savings; their descriptions link to Lighthouse\'s documentation. fixAgent says whether the GitHub Agent can fix them: pass start_fix_run the pageId, the audit ids and the formFactor. For real-visitor numbers use web_vitals.',
     {
       path: z.string().max(2000).optional().describe('A page path such as /pricing, or a full URL: include its failing audits'),
       formFactor: z.enum(['mobile', 'desktop']).optional().describe('Device the audits emulated (default mobile)'),
@@ -1212,9 +1226,9 @@ export function buildMcpServer(email: string, origin?: string, ingestOrigin?: st
       const want = a.path?.trim();
       const matches = (r: { url: string; path: string }) => !!want && (r.url === want || r.path === (want.replace(/\/+$/, '') || '/') || r.path === want);
       return {
-        enabled: true, origin: settings.origin, schedule: settings.schedule, formFactors: settings.formFactors, formFactor,
+        enabled: true, origin: settings.origin, schedule: settings.schedule, formFactors: settings.formFactors, formFactor, fixAgent: settings.fixAgent,
         pages: reports.map((r) => ({
-          url: r.url, path: r.path, source: r.source, ranAt: r.ranAt, finalUrl: r.finalUrl, scores: r.scores, metrics: r.metrics, error: r.error,
+          pageId: r.pageId, url: r.url, path: r.path, source: r.source, ranAt: r.ranAt, finalUrl: r.finalUrl, scores: r.scores, metrics: r.metrics, error: r.error,
           failingAudits: matches(r) ? r.audits : r.audits.length,
         })),
         ...(want && !reports.some(matches) ? { note: `No audited page matches ${want}. The audited pages are listed; an owner can pin a URL on the Lighthouse page.` } : {}),

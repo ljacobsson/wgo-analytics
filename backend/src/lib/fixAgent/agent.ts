@@ -9,9 +9,9 @@ import { apiKey, effectiveConfig, type EffectiveConfig } from '../fixConfig';
 import { runRow, runSettings, type RunSettings } from '../fixes';
 import { Repo } from '../github';
 import { HttpError } from '../http';
-import { buildBackendBrief, buildBrief, buildSiteBrief, errorGroup } from './context';
+import { buildBackendBrief, buildBrief, buildLighthouseBrief, buildSiteBrief, errorGroup } from './context';
 import { resolveBackend } from './targets';
-import { firstMessage, SITE_SYSTEM_PROMPT, SYSTEM_PROMPT } from './prompt';
+import { firstMessage, LIGHTHOUSE_SYSTEM_PROMPT, SITE_SYSTEM_PROMPT, SYSTEM_PROMPT } from './prompt';
 import { listFindings } from '../siteReviews';
 import { fixTools, stepSummary, type SubmittedResult } from './tools';
 import { Workspace } from './workspace';
@@ -97,13 +97,13 @@ async function finish(pid: string, id: string, fields: Record<string, unknown>):
   );
 }
 
-export function prBody(r: SubmittedResult, ctx: { message: string; detail: string; link: string | null; runId: string; modelId: string; site?: boolean }): string {
+export function prBody(r: SubmittedResult, ctx: { message: string; detail: string; link: string | null; runId: string; modelId: string; site?: 'site review' | 'Lighthouse audits' }): string {
   if (ctx.site) {
     return [
       r.summary.trim(),
       '',
       '---',
-      `**From WGO's site review:** ${ctx.detail}${ctx.link ? `. [Open in WGO](${ctx.link})` : ''}`,
+      `**From WGO's ${ctx.site}:** ${ctx.detail}${ctx.link ? `. [Open in WGO](${ctx.link})` : ''}`,
       `**Confidence:** ${r.confidence}.`,
       '',
       `Opened by WGO's GitHub Agent (run \`${ctx.runId}\`, ${ctx.modelId}). It never ran this code: review the change and let CI run before merging.`,
@@ -186,6 +186,15 @@ export async function runFixAgent(pid: string, runId: string, deps: Deps = DEFAU
           linkPath: 'site-review',
         };
       }
+    } else if (kind === 'lighthouse' && run.target?.kind === 'lighthouse') {
+      const t = run.target;
+      if (t.audits?.length) {
+        subject = {
+          brief: buildLighthouseBrief(t), message: run.message ?? 'Lighthouse audits',
+          detail: `${t.audits.map((a) => a.title).join('; ')} (${t.url ?? 'one page'}, ${t.formFactor})`.slice(0, 1500),
+          linkPath: `lighthouse?page=${encodeURIComponent(t.pageId)}${t.formFactor === 'desktop' ? '&device=desktop' : ''}`,
+        };
+      }
     } else if (kind === 'browser') {
       const group = await errorGroup(pid, run.fingerprint);
       if (group) subject = { brief: await buildBrief(pid, group, ws), message: group.message, detail: `${group.count} events in ${group.sessions} sessions over the last 7 days`, linkPath: `errors?fp=${encodeURIComponent(run.fingerprint)}` };
@@ -201,19 +210,20 @@ export async function runFixAgent(pid: string, runId: string, deps: Deps = DEFAU
       }
     }
     if (!subject) {
-      const summary = kind === 'site' ? 'Those site review findings no longer exist.' : kind === 'browser' ? 'This error hasn’t happened in the last 7 days, so there is nothing recent to work from.' : 'That span or log isn’t stored any more (it’s older than the project’s retention), so there is nothing to work from.';
+      const summary = kind === 'site' ? 'Those site review findings no longer exist.' : kind === 'lighthouse' ? 'The run has no Lighthouse audits to work from.' : kind === 'browser' ? 'This error hasn’t happened in the last 7 days, so there is nothing recent to work from.' : 'That span or log isn’t stored any more (it’s older than the project’s retention), so there is nothing to work from.';
       await finish(pid, runId, { status: 'no_fix', steps, result: { outcome: 'needs_more_info', rootCause: '', summary, confidence: 'low', testsAdded: false, files: [] } satisfies FixResult });
       return;
     }
-    const brief = kind === 'site'
-      ? firstMessage(subject.brief, s, branch, tree, 'Implement these findings where you can, then call submit_result.')
+    const site = kind === 'site' || kind === 'lighthouse';
+    const brief = site
+      ? firstMessage(subject.brief, s, branch, tree, kind === 'site' ? 'Implement these findings where you can, then call submit_result.' : 'Fix these audits where you can, then call submit_result.')
       : firstMessage(subject.brief, s, branch, tree);
     await flush(true);
 
     let result: SubmittedResult | null = null;
     const agent = new Agent({
       model: await deps.model(cfg),
-      systemPrompt: kind === 'site' ? SITE_SYSTEM_PROMPT : SYSTEM_PROMPT,
+      systemPrompt: kind === 'site' ? SITE_SYSTEM_PROMPT : kind === 'lighthouse' ? LIGHTHOUSE_SYSTEM_PROMPT : SYSTEM_PROMPT,
       tools: fixTools(ws, pid, { kind, fingerprint: run.fingerprint }, (r) => { result = r; }),
       conversationManager: new NullConversationManager(),
       printer: false,
@@ -250,16 +260,16 @@ export async function runFixAgent(pid: string, runId: string, deps: Deps = DEFAU
       return;
     }
 
-    const head = kind === 'site' ? `wgo-site/${runId.slice(0, 8)}` : `wgo-fix/${run.fingerprint.replace(/[^A-Za-z0-9]/g, '').slice(0, 12) || 'error'}-${runId.slice(0, 8)}`;
-    const title = (r.prTitle.trim() || (kind === 'site' ? subject.message : `Fix: ${subject.message}`)).replace(/\s+/g, ' ').slice(0, 120);
-    const why = kind === 'site' ? 'Implements findings from WGO\'s site review.' : `Fixes the WGO error ${run.fingerprint}.`;
+    const head = kind === 'site' ? `wgo-site/${runId.slice(0, 8)}` : kind === 'lighthouse' ? `wgo-lighthouse/${runId.slice(0, 8)}` : `wgo-fix/${run.fingerprint.replace(/[^A-Za-z0-9]/g, '').slice(0, 12) || 'error'}-${runId.slice(0, 8)}`;
+    const title = (r.prTitle.trim() || (site ? subject.message : `Fix: ${subject.message}`)).replace(/\s+/g, ' ').slice(0, 120);
+    const why = kind === 'site' ? 'Implements findings from WGO\'s site review.' : kind === 'lighthouse' ? 'Fixes failing Lighthouse audits WGO found.' : `Fixes the WGO error ${run.fingerprint}.`;
     await repo.commit(base, head, `${title}\n\n${why}\nProposed by WGO's GitHub Agent (run ${runId}).`, changes);
     step('commit', `${changes.length} file${changes.length === 1 ? '' : 's'} on ${head}`);
     const origin = s.dashboardUrl || process.env.DASHBOARD_URL || null;
     const link = origin ? `${origin.replace(/\/$/, '')}/#/p/${pid}/${subject.linkPath}` : null;
     const pr = await repo.openPr({
       title, head, base: branch,
-      body: prBody(r, { message: subject.message, detail: subject.detail, link, runId, modelId: run.model_id, site: kind === 'site' }),
+      body: prBody(r, { message: subject.message, detail: subject.detail, link, runId, modelId: run.model_id, site: site ? (kind === 'site' ? 'site review' : 'Lighthouse audits') : undefined }),
     });
     step('pull_request', `#${pr.number}`);
     await finish(pid, runId, { status: 'pr_opened', steps, result: { ...fixResult, prTitle: title }, branch: head, pr_number: pr.number, pr_url: pr.url, pr_state: 'open', ...costFields() });

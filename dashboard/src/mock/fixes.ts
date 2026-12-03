@@ -117,14 +117,16 @@ export function fixApi(pid: string, owner: boolean, email: string, method: strin
     }
     if (!id && method === 'POST') {
       const s = settingsOf(pid, st, email);
-      const raw = body as { fingerprint?: string; message?: string; kind?: string; findingIds?: string[] };
+      const raw = body as { fingerprint?: string; message?: string; kind?: string; findingIds?: string[]; pageId?: string; formFactor?: string; auditIds?: string[] };
       let siteMessage = '';
       if (raw.kind === 'site') {
         if (!s.enabled || !s.repos.length) throw new FixMockError(409, 'The GitHub Agent is off for this project: a project owner turns it on on the GitHub Agent page');
         try { siteMessage = SR.siteRunMessage(SR.openFindings(pid, raw.findingIds)); } catch (e) { if (e instanceof SR.SiteMockError) throw new FixMockError(e.status, e.message); throw e; }
       }
-      const target: FixTarget = raw.kind === 'site' ? { kind: 'site', findingIds: raw.findingIds ?? [] } : raw.kind === 'span' || raw.kind === 'log' ? targetOf((k) => (body as Record<string, string | undefined>)[k]) : { kind: 'browser', fingerprint: raw.fingerprint ?? '' };
-      const b = target.kind === 'site' ? { fingerprint: `site:${[...target.findingIds].sort().join(',')}`, message: siteMessage } : target.kind === 'browser' ? { fingerprint: target.fingerprint, message: raw.message }
+      const target: FixTarget = raw.kind === 'site' ? { kind: 'site', findingIds: raw.findingIds ?? [] }
+        : raw.kind === 'lighthouse' ? { kind: 'lighthouse', pageId: raw.pageId ?? '', formFactor: raw.formFactor === 'desktop' ? 'desktop' : 'mobile', auditIds: raw.auditIds ?? [] } : raw.kind === 'span' || raw.kind === 'log' ? targetOf((k) => (body as Record<string, string | undefined>)[k]) : { kind: 'browser', fingerprint: raw.fingerprint ?? '' };
+      const b = target.kind === 'site' ? { fingerprint: `site:${[...target.findingIds].sort().join(',')}`, message: siteMessage }
+        : target.kind === 'lighthouse' ? { fingerprint: `lighthouse:${target.pageId}:${[...target.auditIds].sort().join(',')}`, message: `${target.auditIds.length} Lighthouse audit${target.auditIds.length === 1 ? '' : 's'}` } : target.kind === 'browser' ? { fingerprint: target.fingerprint, message: raw.message }
         : { fingerprint: `${target.kind}:${target.kind === 'span' ? target.spanId : target.logId}`, message: `cart-service: ${target.kind === 'span' ? 'TypeError: Cannot read properties of undefined (reading \'sku\')' : 'Unhandled error in request handler'}` };
       if (!s.enabled || !s.repos.length) throw new FixMockError(409, 'The GitHub Agent is off for this project: a project owner turns it on on the GitHub Agent page');
       const prev = st.runs.filter((r) => r.fingerprint === b.fingerprint);

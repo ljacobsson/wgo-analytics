@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, ExternalLink, Gauge, Loader2, Pin, Play, Plus, Settings2, Trash2 } from 'lucide-react';
+import { Bot, ChevronDown, ChevronRight, ExternalLink, Gauge, Loader2, Pin, Play, Plus, Settings2, Trash2 } from 'lucide-react';
 import type {
   LighthouseAudit, LighthouseCategory, LighthouseFormFactor, LighthouseMetrics, LighthouseOverview, LighthousePage, LighthouseResult,
   LighthouseScores, LighthouseSettings,
 } from '../api/contract';
 import {
-  useLighthouse, useLighthousePage, usePageVitals, usePinLighthousePage, useRunLighthouse, useSaveLighthouseSettings, useUnpinLighthousePage,
+  useLighthouse, useLighthousePage, usePageVitals, usePinLighthousePage, useRunLighthouse, useSaveLighthouseSettings, useStartFix, useUnpinLighthousePage,
 } from '../api/hooks';
 import { Sparkline } from '../charts/Sparkline';
 import { TimeChart } from '../charts/TimeChart';
@@ -26,6 +26,8 @@ const SCORES: Array<{ key: keyof LighthouseScores; category: LighthouseCategory;
   { key: 'seo', category: 'seo', label: 'SEO' },
 ];
 const DEVICE_LABEL: Record<LighthouseFormFactor, string> = { mobile: 'Mobile', desktop: 'Desktop' };
+/** The GitHub Agent takes at most this many audits in one run (backend lib/lighthouse.ts MAX_FIX_AUDITS). */
+const MAX_FIX_AUDITS = 20;
 const kib = (b: number) => (b >= 1024 * 1024 ? `${(b / 1024 / 1024).toFixed(1)} MiB` : `${Math.round(b / 1024)} KiB`);
 const lines = (s: string) => s.split('\n').map((l) => l.trim()).filter(Boolean);
 /** "in 3 hours" for a time ahead (relTime is for the past). */
@@ -236,7 +238,7 @@ function LabVsField({ metrics, path, ff }: { metrics: LighthouseMetrics; path: s
   );
 }
 
-function AuditRow({ a }: { a: LighthouseAudit }) {
+function AuditRow({ a, onFix, fixing }: { a: LighthouseAudit; onFix?: () => void; fixing?: boolean }) {
   const [open, setOpen] = useState(false);
   const saving = [a.savingsMs ? fmtMs(a.savingsMs) : null, a.savingsBytes ? kib(a.savingsBytes) : null].filter(Boolean).join(', ');
   const tone = a.score === null ? 'var(--faint)' : a.score < 0.5 ? 'var(--bad)' : 'var(--warn)';
@@ -265,6 +267,11 @@ function AuditRow({ a }: { a: LighthouseAudit }) {
               ))}
             </ul>
           )}
+          {onFix && (
+            <Button size="sm" variant="ghost" disabled={fixing} onClick={onFix} title="The agent changes your repository for this audit and opens a draft pull request">
+              <Bot size={12} />Fix this with GitHub Agent
+            </Button>
+          )}
         </div>
       )}
     </li>
@@ -279,7 +286,10 @@ function PageDrawer({ page, ff, settings, onClose }: { page: LighthousePage | nu
   const run = useRunLighthouse(project.id);
   const unpin = useUnpinLighthousePage(project.id);
   const save = useSaveLighthouseSettings(project.id);
+  const startFix = useStartFix(project.id);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [started, setStarted] = useState<number | null>(null);
+  useEffect(() => setStarted(null), [page?.id, ff]);
   const report = detail.data?.report ?? null;
 
   const chart = useMemo(() => {
@@ -304,6 +314,15 @@ function PageDrawer({ page, ff, settings, onClose }: { page: LighthousePage | nu
     toast({ title: `${page.path} left out`, body: 'The next most viewed page takes its place.' });
     onClose();
   };
+
+  const fix = (audits: LighthouseAudit[]) => {
+    if (!page) return;
+    startFix.mutate({ kind: 'lighthouse', pageId: page.id, formFactor: ff, auditIds: audits.map((a) => a.id) }, {
+      onSuccess: () => setStarted(audits.length),
+      onError: (e) => toast({ title: 'Couldn’t start the GitHub Agent', body: (e as Error).message, tone: 'bad' }),
+    });
+  };
+  const canFix = settings.fixAgent;
 
   const groups = SCORES.map((s) => ({ ...s, audits: (report?.audits ?? []).filter((a) => a.category === s.category) })).filter((g) => g.audits.length);
 
@@ -347,16 +366,32 @@ function PageDrawer({ page, ff, settings, onClose }: { page: LighthousePage | nu
             <div>
               <h4 className="mb-1 text-[13px] font-semibold">What to fix</h4>
               <p className="mb-2 text-[11.5px] text-faint">Failing audits of the last run, heaviest first. Savings are Lighthouse’s estimates.</p>
+              {started !== null && (
+                <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-line px-3 py-2 text-[12.5px]">
+                  <Bot size={14} className="text-accent" />
+                  <span>The GitHub Agent is working on {started === 1 ? 'this audit' : `${started} audits`} and will open one draft pull request.</span>
+                  <a className="text-accent hover:underline" href={`#/p/${project.id}/pull-requests`}>See Pull requests</a>
+                  <Button size="sm" variant="ghost" className="ml-auto" onClick={() => setStarted(null)}>Close</Button>
+                </div>
+              )}
               {!groups.length ? <p className="text-[12.5px] text-muted">Nothing failed. Every audit passed on {ff}.</p> : (
                 <div className="space-y-3">
                   {groups.map((g) => (
                     <div key={g.key} className="rounded-lg border border-line">
-                      <button className="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left" onClick={() => setCollapsed((c) => ({ ...c, [g.key]: !c[g.key] }))}>
-                        <span className="flex-1 text-[12.5px] font-medium">{g.label} <Score value={report.scores[g.key]} className="ml-1 text-[12.5px]" /></span>
-                        <span className="text-[11.5px] text-faint">{g.audits.length} to fix</span>
-                        {collapsed[g.key] ? <ChevronRight size={14} className="text-faint" /> : <ChevronDown size={14} className="text-faint" />}
-                      </button>
-                      {!collapsed[g.key] && <ul className="divide-y divide-line border-t border-line">{g.audits.map((a) => <AuditRow key={a.id} a={a} />)}</ul>}
+                      <div className="flex items-center gap-2 pr-2">
+                        <button className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 px-3 py-2 text-left" onClick={() => setCollapsed((c) => ({ ...c, [g.key]: !c[g.key] }))} aria-expanded={!collapsed[g.key]}>
+                          <span className="flex-1 text-[12.5px] font-medium">{g.label} <Score value={report.scores[g.key]} className="ml-1 text-[12.5px]" /></span>
+                          <span className="text-[11.5px] text-faint">{g.audits.length} to fix</span>
+                          {collapsed[g.key] ? <ChevronRight size={14} className="text-faint" /> : <ChevronDown size={14} className="text-faint" />}
+                        </button>
+                        {canFix && (
+                          <Button size="sm" variant="secondary" disabled={startFix.isPending || g.audits.length > MAX_FIX_AUDITS} onClick={() => fix(g.audits)}
+                            title={g.audits.length > MAX_FIX_AUDITS ? `The GitHub Agent takes at most ${MAX_FIX_AUDITS} audits at a time` : `The agent changes your repository for these ${g.audits.length === 1 ? 'audit' : `${g.audits.length} audits`} and opens one draft pull request`}>
+                            {startFix.isPending ? <Loader2 size={12} className="animate-spin" /> : <Bot size={12} />}Fix with GitHub Agent
+                          </Button>
+                        )}
+                      </div>
+                      {!collapsed[g.key] && <ul className="divide-y divide-line border-t border-line">{g.audits.map((a) => <AuditRow key={a.id} a={a} onFix={canFix ? () => fix([a]) : undefined} fixing={startFix.isPending} />)}</ul>}
                     </div>
                   ))}
                 </div>
@@ -405,7 +440,8 @@ export function LighthousePage() {
   const save = useSaveLighthouseSettings(project.id);
   const run = useRunLighthouse(project.id);
   const toast = useToast();
-  const [openId, setOpenId] = useState<string | null>(null);
+  const openId = params.get('page');
+  const setOpenId = (id: string | null) => setParams({ page: id }, !id); // opening adds a history entry, so Back closes it
   const [settingsOpen, setSettingsOpen] = useState(false);
 
   if (data.isError) return <ErrorState error={data.error} retry={() => data.refetch()} />;

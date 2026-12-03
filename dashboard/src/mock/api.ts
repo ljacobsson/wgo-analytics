@@ -545,7 +545,7 @@ export function handleApi(method: string, url: URL, body: unknown, email: string
     case 'lighthouse':
       try {
         const state = ((db.lighthouse ??= {})[pid] ??= LH.seed(pid, now));
-        const out = LH.lighthouseApi(state, project.role === 'owner', email, method, parts, body, qp, now);
+        const out = LH.lighthouseApi(state, project.role === 'owner', email, method, parts, body, qp, now, FIX.fixEnabled(pid));
         if (method !== 'GET') save(db);
         return out;
       } catch (e) {

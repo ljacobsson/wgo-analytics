@@ -1,4 +1,5 @@
-import type { AnalyticsEvent, ErrorGroup, SiteFinding, Span } from '../../contract';
+import type { AnalyticsEvent, ErrorGroup, LighthouseFixTarget, SiteFinding, Span } from '../../contract';
+import { plainDescription } from '../siteReview/lighthouse';
 import * as A from '../analytics';
 import type { BackendError } from './targets';
 import type { Workspace } from './workspace';
@@ -186,4 +187,31 @@ export async function buildSiteBrief(findings: SiteFinding[], ws: Workspace): Pr
     ].filter(Boolean).join('\n'));
   }
   return [`${findings.length} site review finding${findings.length === 1 ? '' : 's'} to implement in one pull request.`, '', '<site_content>', parts.join('\n\n'), '</site_content>'].join('\n');
+}
+
+/**
+ * Failing Lighthouse audits of one page to fix (FixTarget kind 'lighthouse'), as they were when the run started. The
+ * HTML and URLs came from the website, so they're untrusted like site review findings.
+ */
+export function buildLighthouseBrief(t: LighthouseFixTarget): string {
+  const audits = t.audits ?? [];
+  const parts = audits.map((a, i) => {
+    const { text, link } = plainDescription(a.description);
+    const savings = [a.savingsMs ? `${Math.round(a.savingsMs)} ms` : '', a.savingsBytes ? `${Math.round(a.savingsBytes / 1024)} KiB` : ''].filter(Boolean).join(', ');
+    const items = a.items.map((it) => [
+      `  - ${cut(it.label ?? it.url ?? 'element', 300)}${it.value ? ` (${it.value})` : ''}`,
+      it.label && it.url ? `    resource: ${cut(it.url, 300)}` : '',
+      it.snippet ? `    html: ${cut(it.snippet, 600)}` : '',
+    ].filter(Boolean).join('\n'));
+    return [
+      `Finding ${i + 1} (Lighthouse audit ${a.id}): [${a.category}] ${a.title}${a.displayValue ? `: ${a.displayValue}` : ''}`,
+      savings ? `Estimated savings: ${savings}` : '',
+      `What it checks: ${cut(text, 1200)}${link ? ` (${link})` : ''}`,
+      items.length ? `Flagged on the page (the worst few):\n${items.join('\n')}` : '',
+    ].filter(Boolean).join('\n');
+  });
+  return [
+    `${audits.length} failing Lighthouse audit${audits.length === 1 ? '' : 's'} of ${t.url ?? 'one page'} (${t.formFactor}) to fix in one pull request.`,
+    '', '<site_content>', parts.join('\n\n'), '</site_content>',
+  ].join('\n');
 }

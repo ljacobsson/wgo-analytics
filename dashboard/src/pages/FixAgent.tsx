@@ -207,6 +207,7 @@ export function LogFix({ log }: { log: LogRecord }) {
 /** Where a run's error is shown in the dashboard. */
 export function runHref(pid: string, r: FixRun): string {
   if (r.target.kind === 'site') return `#/p/${pid}/site-review`;
+  if (r.target.kind === 'lighthouse') return `#/p/${pid}/lighthouse?page=${encodeURIComponent(r.target.pageId)}${r.target.formFactor === 'desktop' ? '&device=desktop' : ''}`;
   if (r.target.kind === 'span') return `#/p/${pid}/traces/${r.target.traceId}${r.target.at ? `?at=${encodeURIComponent(r.target.at)}` : ''}`;
   if (r.target.kind === 'log') return `#/p/${pid}/logs?q=${encodeURIComponent((r.message ?? '').replace(/^[^:]+: /, '').slice(0, 60))}`;
   return `#/p/${pid}/errors?fp=${encodeURIComponent(r.fingerprint)}`;

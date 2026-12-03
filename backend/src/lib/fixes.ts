@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
 import type { ErrorGroup, FixAutoSettings, FixKind, FixRepo, FixResult, FixRun, FixRunStatus, FixSettings, FixSettingsInput, FixStep, FixSummary, FixTarget, FixTargetInfo, GithubRepo, PrState } from '../contract';
 import { parseTarget, resolveBackend } from './fixAgent/targets';
@@ -7,6 +7,7 @@ import { effectiveConfig, modelLabel, type EffectiveConfig } from './fixConfig';
 import { buildInsert, execute, query } from './db';
 import { fixAgentEnabled, listRepos, Repo, REPO_RE, validBranch } from './github';
 import { HttpError } from './http';
+import { auditsForFix } from './lighthouse';
 import { getJobState, setJobState } from './jobState';
 import { findingsForFix, fixFingerprint, fixMerged, linkFixRun } from './siteReviews';
 
@@ -115,7 +116,7 @@ const serviceMatches = (pattern: string, service: string) =>
  */
 export function routeRepo(repos: FixRepo[], kind: FixKind, service: string | null): FixRepo | null {
   if (!repos.length) return null;
-  if (kind === 'browser' || kind === 'site') return repos.find((r) => r.browser) ?? repos[0];
+  if (kind === 'browser' || kind === 'site' || kind === 'lighthouse') return repos.find((r) => r.browser) ?? repos[0];
   return (service ? repos.find((r) => r.services.some((p) => serviceMatches(p, service))) : undefined) ?? repos[0];
 }
 
@@ -391,7 +392,7 @@ async function dispatch(projectId: string, runId: string): Promise<void> {
 /** GET /fixes/for: the error a span or log stands for, and the runs for it (any occurrence). */
 export async function targetInfo(pid: string, q: Record<string, string | undefined>): Promise<FixTargetInfo> {
   const target = parseTarget(q);
-  if (target.kind === 'browser' || target.kind === 'site') throw new HttpError(400, 'kind must be span or log');
+  if (target.kind !== 'span' && target.kind !== 'log') throw new HttpError(400, 'kind must be span or log');
   const e = await resolveBackend(pid, target);
   if (!e) throw new HttpError(404, target.kind === 'span' ? 'Span not found' : 'Log not found');
   const [runs, repos] = await Promise.all([listRuns(pid, { fingerprint: e.fingerprint, limit: '10' }), projectRepos(pid)]);
@@ -422,6 +423,11 @@ export async function startRun(pid: string, by: string | null, body: Record<stri
     const found = await findingsForFix(pid, target.findingIds);
     fingerprint = fixFingerprint(target.findingIds);
     message = siteRunMessage(found);
+  } else if (target.kind === 'lighthouse') {
+    const { url, path, audits } = await auditsForFix(pid, target.pageId, target.formFactor, target.auditIds);
+    target = { ...target, url, audits };
+    fingerprint = `lighthouse:${createHash('sha1').update(`${target.pageId}:${[...target.auditIds].sort().join(',')}`).digest('hex').slice(0, 20)}`;
+    message = (audits.length === 1 ? `${path}: ${audits[0].title}` : `${path}: ${audits.length} Lighthouse audits`).slice(0, 500);
   } else {
     const e = await resolveBackend(pid, target);
     if (!e) throw new HttpError(404, target.kind === 'span' ? 'Span not found' : 'Log not found');
@@ -433,9 +439,10 @@ export async function startRun(pid: string, by: string | null, body: Record<stri
   const prev = await query<RunRow>('SELECT * FROM fix_runs WHERE project_id = $1 AND fingerprint = $2 ORDER BY created_at DESC LIMIT 5', [pid, fingerprint]);
   await failStale(prev);
   await refreshPrStates(pid, prev);
-  if (prev.some((r) => LIVE.includes(r.status))) throw new HttpError(409, 'The agent is already working on this error');
+  const what = target.kind === 'site' ? 'these findings' : target.kind === 'lighthouse' ? 'these audits' : 'this error';
+  if (prev.some((r) => LIVE.includes(r.status))) throw new HttpError(409, `The agent is already working on ${what}`);
   const open = prev.find((r) => r.pr_state === 'open');
-  if (open) throw new HttpError(409, `Pull request #${open.pr_number} for this error is still open`);
+  if (open) throw new HttpError(409, `Pull request #${open.pr_number} for ${what} is still open`);
   const auto = { ...DEFAULT_AUTO, ...(s.auto ?? {}) };
   if (trigger === 'auto' && (await autoRunsToday(pid)) >= auto.maxPerDay) throw new HttpError(429, `The GitHub Agent started ${auto.maxPerDay} automatic runs today, this project’s limit`);
   const id = randomUUID();

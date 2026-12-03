@@ -131,6 +131,13 @@ export function parseTarget(body: Record<string, unknown>): FixTarget {
     if (!ids.length) throw new HttpError(400, 'findingIds is required');
     return { kind: 'site', findingIds: [...new Set(ids)] };
   }
+  if (kind === 'lighthouse') {
+    // checked against the page's latest report by lib/lighthouse.ts auditsForFix, which also fills in url and audits
+    const ids = Array.isArray(body.auditIds) ? body.auditIds.filter((i): i is string => typeof i === 'string' && i.length <= 100) : [];
+    if (typeof body.pageId !== 'string' || !body.pageId) throw new HttpError(400, 'pageId is required');
+    if (!ids.length) throw new HttpError(400, 'auditIds is required');
+    return { kind: 'lighthouse', pageId: body.pageId, formFactor: body.formFactor === 'desktop' ? 'desktop' : 'mobile', auditIds: [...new Set(ids)] };
+  }
   if (kind === 'browser') {
     const fingerprint = typeof body.fingerprint === 'string' ? body.fingerprint : '';
     if (!fingerprint || fingerprint.length > 200) throw new HttpError(400, 'fingerprint is required');
@@ -139,5 +146,5 @@ export function parseTarget(body: Record<string, unknown>): FixTarget {
   const s = (k: string) => (typeof body[k] === 'string' ? (body[k] as string) : '');
   if (kind === 'span') return { kind: 'span', traceId: s('traceId'), spanId: s('spanId'), ...(s('at') ? { at: s('at') } : {}) };
   if (kind === 'log') return { kind: 'log', logId: s('logId'), at: s('at') };
-  throw new HttpError(400, 'kind must be browser, span, log or site');
+  throw new HttpError(400, 'kind must be browser, span, log, site or lighthouse');
 }

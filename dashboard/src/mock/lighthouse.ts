@@ -131,11 +131,11 @@ function toPage(s: MockLighthouse, p: MockPage, ff: LighthouseFormFactor, now: n
   };
 }
 
-const settingsOut = (s: MockLighthouse): LighthouseSettings => ({ ...s.settings, origin: ORIGIN, maxPinned: MAX_PINNED });
+const settingsOut = (s: MockLighthouse, fixAgent: boolean): LighthouseSettings => ({ ...s.settings, origin: ORIGIN, maxPinned: MAX_PINNED, fixAgent });
 
 // ---------------------------------------------------------------- the API
 
-export function lighthouseApi(s: MockLighthouse, owner: boolean, email: string, method: string, parts: string[], body: unknown, qp: (k: string) => string | undefined, now = Date.now()): unknown {
+export function lighthouseApi(s: MockLighthouse, owner: boolean, email: string, method: string, parts: string[], body: unknown, qp: (k: string) => string | undefined, now = Date.now(), fixAgent = false): unknown {
   const [, , , what, id] = parts;
   const ff = (qp('formFactor') === 'desktop' ? 'desktop' : 'mobile') as LighthouseFormFactor;
   const needOwner = () => { if (!owner) throw new LighthouseMockError(403, 'Only project owners can do that'); };
@@ -144,7 +144,7 @@ export function lighthouseApi(s: MockLighthouse, owner: boolean, email: string, 
   if (!what && method === 'GET') {
     const pages = [...s.pages].sort((a, b) => Number(!!a.redirectTo) - Number(!!b.redirectTo) || (a.source === b.source ? 0 : a.source === 'pinned' ? -1 : 1) || (b.views ?? 0) - (a.views ?? 0));
     const next = s.settings.enabled && pages.length ? Math.min(...pages.filter((p) => !p.redirectTo).map((p) => runAt(p, Math.floor(now / DAY) + (runAt(p, Math.floor(now / DAY)) <= now ? 1 : 0)))) : null;
-    return { settings: settingsOut(s), pages: pages.map((p) => toPage(s, p, ff, now)), nextRunAt: next ? new Date(next).toISOString() : null } satisfies LighthouseOverview;
+    return { settings: settingsOut(s, fixAgent), pages: pages.map((p) => toPage(s, p, ff, now)), nextRunAt: next ? new Date(next).toISOString() : null } satisfies LighthouseOverview;
   }
   if (what === 'settings' && method === 'PATCH') {
     needOwner();
@@ -166,7 +166,7 @@ export function lighthouseApi(s: MockLighthouse, owner: boolean, email: string, 
       keep.push({ ...fresh, createdAt: now, requestedAt: now });
     }
     s.pages = keep;
-    return settingsOut(s);
+    return settingsOut(s, fixAgent);
   }
   if (what === 'pages' && !id && method === 'POST') {
     needOwner();

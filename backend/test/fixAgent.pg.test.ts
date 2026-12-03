@@ -520,6 +520,57 @@ d('GitHub Agent (PostgreSQL)', async () => {
     expect((await call('GET', `/api/projects/${pid}/fixes/${r3.runId}`)).body).toMatchObject({ status: 'failed', error: expect.stringMatching(/acme\/shop was removed/) });
   });
 
+  it('fixes failing Lighthouse audits of a page, from the audits as they were when it started', async () => {
+    await patchRepos([{ fullName: 'acme/shop', browser: true }, { fullName: 'acme/api', services: ['billing-*'] }]);
+    const page = crypto.randomUUID();
+    await query(`INSERT INTO lighthouse_pages (project_id, id, url, path, source, views) VALUES ($1, $2, 'https://shop.test/cart', '/cart', 'top', 300)`, [pid, page]);
+    const audit = (id: string, title: string, snippet: string) => ({
+      id, category: 'accessibility', title, description: 'Low-contrast text is hard to read. [Learn how to make text readable](https://developer.chrome.com/docs/lighthouse/accessibility/color-contrast/).',
+      score: 0, displayValue: null, weight: 7, savingsMs: null, savingsBytes: null, items: [{ label: 'footer > p.muted', url: null, snippet, value: null }],
+    });
+    const audits = [audit('color-contrast', 'Background and foreground colors do not have a sufficient contrast ratio.', '<p class="muted">© Shop</p>'), audit('listitem', 'List items are not contained within lists.', '<li class="crumb">Cart</li>')];
+    await query(`INSERT INTO lighthouse_reports (project_id, page_id, form_factor, ran_at, scores, metrics, audits) VALUES ($1, $2, 'mobile', now(), '{}'::jsonb, '{}'::jsonb, $3::jsonb)`, [pid, page, JSON.stringify(audits)]);
+    // the dashboard knows it can offer the agent
+    expect((await call('GET', `/api/projects/${pid}/lighthouse`, undefined, undefined, MEMBER)).body.settings.fixAgent).toBe(true);
+    // audit ids that aren't failing (any more) are refused
+    const start = (b: object) => call('POST', `/api/projects/${pid}/fixes`, { kind: 'lighthouse', pageId: page, formFactor: 'mobile', ...b }, undefined, MEMBER);
+    expect((await start({ auditIds: ['color-contrast', 'tap-targets'] })).body.error).toMatch(/passed in the latest run/);
+    expect((await start({ auditIds: [] })).status).toBe(400);
+    const r = await start({ auditIds: ['color-contrast'] });
+    expect(r.status).toBe(200);
+    expect(r.body).toMatchObject({ kind: 'lighthouse', repo: 'acme/shop', message: '/cart: Background and foreground colors do not have a sufficient contrast ratio.',
+      target: { kind: 'lighthouse', pageId: page, formFactor: 'mobile', auditIds: ['color-contrast'], url: 'https://shop.test/cart', audits: [{ id: 'color-contrast' }] } });
+    expect((await start({ auditIds: ['color-contrast'] })).body.error).toMatch(/already working on these audits/);
+    // another set is another run
+    const both = await start({ auditIds: ['listitem', 'color-contrast'] });
+    expect(both.body.message).toBe('/cart: 2 Lighthouse audits');
+    await call('POST', `/api/projects/${pid}/fixes/${both.body.runId}/cancel`, {});
+
+    // the next audit passes: the run still has what it started from
+    await query(`UPDATE lighthouse_reports SET audits = '[]'::jsonb WHERE project_id = $1 AND page_id = $2`, [pid, page]);
+    const model = new ScriptedModel([
+      { tools: [{ name: 'edit_file', input: { path: 'src/cart.ts', old_text: 'export function', new_text: '/* contrast */ export function' } }] },
+      (m) => {
+        expect(lastResults(m)[0].status).toBe('success');
+        return { tools: [{ name: 'submit_result', input: { outcome: 'fixed', root_cause: 'Footer text is too light.', summary: 'Darkened the footer text.', pr_title: 'Raise footer text contrast', confidence: 'high', tests_added: false } }] };
+      },
+    ]);
+    const { rec, repo } = fakeRepo();
+    await runFixAgent(pid, r.body.runId, { model: () => model, openRepo: async () => repo as never });
+    const brief = JSON.stringify(model.seen[0][0].content);
+    expect(brief).toContain('<site_content>');
+    expect(brief).toContain('Lighthouse audit color-contrast');
+    expect(brief).toContain('<p class=\\"muted\\">© Shop</p>');
+    expect(brief).not.toContain('listitem');
+    expect(brief).not.toContain('<telemetry>');
+    expect(rec.commits[0].branch).toMatch(/^wgo-lighthouse\/[0-9a-f]{8}$/);
+    expect(rec.commits[0].message).toContain('Fixes failing Lighthouse audits WGO found.');
+    expect(rec.prs[0].title).toBe('Raise footer text contrast');
+    expect(rec.prs[0].body).toContain("**From WGO's Lighthouse audits:** Background and foreground colors");
+    expect(rec.prs[0].body).toContain(`https://wgo.example.com/#/p/${pid}/lighthouse?page=${page}`);
+    expect((await call('GET', `/api/projects/${pid}/fixes/${r.body.runId}`)).body).toMatchObject({ status: 'pr_opened', kind: 'lighthouse' });
+  });
+
   it('forgets everything when the project is deleted', async () => {
     expect((await call('DELETE', `/api/projects/${pid}`)).status).toBe(200);
     expect(await query('SELECT 1 FROM fix_settings WHERE project_id = $1', [pid])).toEqual([]);
