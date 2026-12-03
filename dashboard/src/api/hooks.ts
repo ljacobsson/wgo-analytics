@@ -2,7 +2,7 @@ import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClie
 import { api } from './client';
 import type {
   Device, DeviceCreated, Kiosk, KioskConfig,
-  AiTrafficReport, BreakdownRow, ClickRow, ErrorGroup, EventsResponse, GeoResponse, HttpErrorGroup, LogsResponse, Me, Member, MetricInfo,
+  AiProviderId, AiProviderInput, AiProviderTest, AiSearchInstall, AiTrafficReport, BreakdownRow, ClickRow, ErrorGroup, EventsResponse, GeoResponse, HttpErrorGroup, LogsResponse, Me, Member, MetricInfo,
   MetricSeriesResponse, PageRow, Project, ServiceRow, StatsResponse, Totals, TraceResponse, TraceSummary, VitalsResponse, FieldsResponse, FieldValuesResponse, FilterScope, SlackIntegration, SlackChannel, Destination, DestinationInput, DestinationLevel, Trigger, TriggerInput, TriggerTestResult, SlackSetup, SlackTemplate, SlackWorkspace,
   SavedView, SavedViewInput, Goal, GoalInput, GoalStep, GoalFunnel, FlowMode, FlowsResponse, ConversionsResponse, ClickAlias, RetentionResponse,
   ReleasesResponse, Explanation, ExplainMetric, Filter, UploadKey, FrustrationRow, HeatmapResponse, ScrollmapResponse, HoursResponse,
@@ -884,7 +884,7 @@ export const useFixTarget = (pid: string, t: Extract<FixTarget, { kind: 'span' |
   });
 
 // ---------- install-wide switches (admins turn them on in the dashboard) ----------
-const NO_FEATURES: InstallFeatures = { fixAgent: false, mcp: false, slackApp: false, siteReview: false, googleAds: false };
+const NO_FEATURES: InstallFeatures = { fixAgent: false, mcp: false, slackApp: false, siteReview: false, googleAds: false, aiSearch: false };
 /** What admins turned on for the whole install. */
 export const useFeatures = (): InstallFeatures => useMe().data?.features ?? NO_FEATURES;
 export const useInstall = (enabled = true) =>
@@ -899,6 +899,24 @@ function useInstallMutation<T>(fn: (b: T) => Promise<InstallSettings>) {
 export const useSetMcp = () => useInstallMutation((enabled: boolean) => api<InstallSettings>('/api/install/mcp', { method: 'PATCH', body: { enabled } }));
 export const useSetSlackApp = () => useInstallMutation((b: { clientId: string; clientSecret?: string }) => api<InstallSettings>('/api/install/slack', { method: 'PUT', body: b }));
 export const useDeleteSlackApp = () => useInstallMutation((_: void) => api<InstallSettings>('/api/install/slack', { method: 'DELETE' }));
+
+// ---------- AI search (admins: the switch, provider keys and budgets) ----------
+const AI_INSTALL = '/api/install/ai-search';
+export const useAiSearchInstall = (enabled = true) =>
+  useQuery({ queryKey: ['ai-search-install'] as const, queryFn: () => api<AiSearchInstall>(AI_INSTALL), enabled, staleTime: 30_000, retry: false });
+function useAiInstallMutation<T>(fn: (b: T) => Promise<AiSearchInstall>) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: fn,
+    onSuccess: (d) => { qc.setQueryData(['ai-search-install'], d); void qc.invalidateQueries({ queryKey: keys.me }); },
+  });
+}
+export const useSetAiSearch = () => useAiInstallMutation((enabled: boolean) => api<AiSearchInstall>(AI_INSTALL, { method: 'PATCH', body: { enabled } }));
+export const useSaveAiProvider = () =>
+  useAiInstallMutation(({ provider, input }: { provider: AiProviderId; input: AiProviderInput }) => api<AiSearchInstall>(`${AI_INSTALL}/providers/${provider}`, { method: 'PUT', body: input }));
+export const useDeleteAiProvider = () => useAiInstallMutation((provider: AiProviderId) => api<AiSearchInstall>(`${AI_INSTALL}/providers/${provider}`, { method: 'DELETE' }));
+export const useTestAiProvider = () =>
+  useMutation({ mutationFn: ({ provider, apiKey }: { provider: AiProviderId; apiKey?: string }) => api<AiProviderTest>(`${AI_INSTALL}/providers/${provider}/test`, { method: 'POST', body: { apiKey } }) });
 
 // ---------- SQL editor ----------
 export const useSqlSchema = (pid: string) =>

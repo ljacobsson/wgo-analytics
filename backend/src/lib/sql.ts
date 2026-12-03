@@ -106,6 +106,18 @@ const TABLE_DOCS: Record<RawTable, { description: string; columns?: Record<strin
       si: 'Speed index (ms)', ttfb: 'Server response time (ms)', error: 'Why the run failed', dt: 'UTC day of the file',
     },
   },
+  ai_responses: {
+    description: 'AI search: one row per question asked of an AI provider model, answered or failed (kept 400 days).',
+    columns: {
+      ts: 'When the answer came back (UTC)', prompt: 'The question as asked', text: 'The answer', status: 'done or failed',
+      brand_mentioned: '1 when the answer names the brand', brand_cited: '1 when it cites one of the brand’s domains',
+      brand_rank: 'The brand’s place in an ordered list in the answer', cost_usd: 'Estimated cost', dt: 'UTC day of the file',
+    },
+  },
+  ai_citations: {
+    description: 'AI search: one row per URL an answer cited (kept 400 days).',
+    columns: { ts: 'When the answer came back (UTC)', response_id: 'ai_responses.id', inline: '1 when cited in the text, 0 when only listed', own: '1 for the project’s own domains', competitor_id: 'The competitor whose domain it is', dt: 'UTC day of the file' },
+  },
   visitor_days: {
     description: 'One row per visitor and UTC day, kept for retention cohorts.',
     columns: { day: 'UTC day', person: 'user_id when identified, else anon_id', goals: 'Goals reached that day (JSON)', dt: 'UTC day of the file' },

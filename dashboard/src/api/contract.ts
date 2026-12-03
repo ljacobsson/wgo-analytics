@@ -177,6 +177,7 @@ export interface InstallFeatures {
   slackApp: boolean; // the install has a Slack app: "Add to Slack" works in every project
   siteReview: boolean; // Site reviews (on the GitHub Agent's model)
   googleAds: boolean; // Google Ads: the install has a Google OAuth client and an Ads developer token
+  aiSearch: boolean; // AI search monitoring (provider keys and budgets on the AI search page)
 }
 // GET /api/install (admins): the install-wide settings behind InstallFeatures
 export interface InstallSettings extends InstallFeatures {
@@ -940,6 +941,103 @@ export interface AiTrafficReport {
   series: Array<{ t: string; sessions: Partial<Record<AiSourceId, number>> }>;
   landingPages: Array<{ path: string; sessions: number; bounces: number; conversions: number | null; source: AiSourceId }>;
   limitations: string[];
+}
+
+// ---------- AI search: what AI assistants answer about a project ----------
+// WGO asks AI providers (through their APIs, with web search on) the questions a project sets up, and records what
+// they answer and cite. Off until an admin turns it on (InstallFeatures.aiSearch) and adds a provider key with a
+// monthly budget; then project owners set it up per project. API answers can differ from what the consumer apps show.
+export type AiProviderId = 'openai';
+export interface AiProviderInfo {
+  id: AiProviderId;
+  label: string;
+  keyPlaceholder: string;
+  keysUrl: string; // where to create an API key
+  usageUrl: string; // the provider's own usage and billing page (authoritative; WGO's costs are estimates)
+  limitsUrl: string; // where to set a spending limit at the provider too
+}
+export const AI_PROVIDERS: AiProviderInfo[] = [
+  { id: 'openai', label: 'OpenAI', keyPlaceholder: 'sk-proj-…', keysUrl: 'https://platform.openai.com/api-keys', usageUrl: 'https://platform.openai.com/usage', limitsUrl: 'https://platform.openai.com/settings/organization/limits' },
+];
+/** US dollars: per million input and output tokens, and per web search call. */
+export interface AiModelPrices { inputPerMTok: number; outputPerMTok: number; perSearch: number }
+export interface AiProviderModel {
+  id: string; // the provider's model id
+  prices: AiModelPrices | null; // what WGO prices it at, null: unknown (then only a token budget works)
+  priceSource: 'builtin' | 'admin' | null; // WGO's price list, or entered by an admin (which wins)
+}
+export type AiBudgetUnit = 'usd' | 'tokens';
+// GET /api/install/ai-search (admins): the switch and every provider WGO supports, with its key and budget when set
+export interface AiSearchInstall {
+  enabled: boolean;
+  providers: AiProviderConfig[]; // one per AI_PROVIDERS entry, in that order
+}
+export interface AiProviderConfig {
+  provider: AiProviderId;
+  label: string;
+  configured: boolean; // a key and budget are saved
+  enabled: boolean; // off: projects can't use it, nothing is sent
+  key: { hint: string; setBy: string; setAt: string } | null; // only the last 4 characters are ever shown
+  models: AiProviderModel[];
+  budget: { unit: AiBudgetUnit; limit: number } | null; // per calendar month (UTC)
+  alertAt: number[]; // shares of the budget that notify, e.g. [0.5, 0.8, 1]
+  usage: { month: string; used: number }; // this month (YYYY-MM, UTC), in the budget's unit: settled plus reserved
+  suspended: { at: string; reason: 'budget' | 'key_rejected' } | null; // budget: until next month or a higher limit
+  updatedBy: string | null;
+  updatedAt: string | null;
+}
+// PATCH  /api/install/ai-search {enabled}                         -> AiSearchInstall
+// PUT    /api/install/ai-search/providers/{provider} AiProviderInput -> AiSearchInstall
+//   A new key is checked with the provider (a free call) before it's saved; the first save needs one. A budget is
+//   required; 'usd' needs a price for every model (WGO's or entered). Changing the unit restarts this month's count.
+// DELETE /api/install/ai-search/providers/{provider}               -> AiSearchInstall (the key and settings; answers stay)
+// POST   /api/install/ai-search/providers/{provider}/test {apiKey?} -> AiProviderTest (the given key, else the saved one)
+export interface AiProviderInput {
+  apiKey?: string; // a new key; leave out to keep the saved one
+  enabled?: boolean;
+  models: Array<{ id: string; prices?: AiModelPrices | null }>; // 1-10; prices: override or fill in WGO's
+  budget: { unit: AiBudgetUnit; limit: number };
+  alertAt?: number[]; // 0-5 shares in (0, 1]; default [0.5, 0.8, 1]
+}
+export interface AiProviderTest {
+  ok: boolean;
+  models?: string[]; // model ids the key can use (to pick from)
+  error?: string;
+}
+
+// GET   /api/projects/{pid}/ai-search/settings (members) -> AiSearchSettings
+// PATCH /api/projects/{pid}/ai-search/settings (owners)  Partial<AiSearchSettingsInput> -> AiSearchSettings
+//   Turning it on needs the install switch, a brand and at least one enabled provider model the install has a key for.
+export interface AiCompetitor { id: string; name: string; aliases: string[]; domains: string[] }
+export interface AiLocation { country: string; region?: string; city?: string } // ISO 3166 country; sent to providers as the approximate searcher location
+export type AiSearchSchedule = 'off' | 'daily' | 'weekly';
+export interface AiSearchSettingsInput {
+  enabled: boolean;
+  brand: string; // up to 100 characters
+  aliases: string[]; // other names the brand goes by (up to 10)
+  domains: string[]; // the brand's sites, primary first (up to 10); default: the project's site
+  description: string; // what the brand offers, up to 4000 characters
+  markets: string[]; // ISO 3166 countries, e.g. ["SE"] (up to 10)
+  languages: string[]; // language tags, e.g. ["sv", "en"] (up to 10)
+  location: AiLocation | null;
+  segments: string; // who the customers are, up to 2000 characters
+  competitors: Array<Omit<AiCompetitor, 'id'> & { id?: string }>; // up to 20; new ones get an id
+  providers: Array<{ provider: AiProviderId; model: string; enabled: boolean }>; // models to ask (up to 6), from the install's
+  schedule: AiSearchSchedule;
+  weekday: number; // 0 = Sunday (weekly)
+  hour: number; // 0-23, in tz
+  tz: string; // IANA time zone
+  projectCapUsd: number | null; // optional monthly cap for this project, in dollars, on top of the provider budgets
+}
+export interface AiSearchSettings extends Omit<AiSearchSettingsInput, 'competitors'> {
+  competitors: AiCompetitor[];
+  installEnabled: boolean; // the admin switch
+  available: Array<{ provider: AiProviderId; label: string; models: string[] }>; // what the install has keys for, enabled and not suspended
+  usage: { month: string; spentUsd: number; capUsd: number | null };
+  suspended: { at: string; reason: string } | null; // 'cap': this project's cap is used up for the month
+  nextRunAt: string | null;
+  updatedBy: string | null;
+  updatedAt: string | null;
 }
 
 // GET /api/projects/{pid}/geo?from&to

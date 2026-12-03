@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { BotMessageSquare, Info } from 'lucide-react';
 import type { AiTrafficReport, AiTrafficRow, Filter, Goal } from '../api/contract';
-import { useAiTraffic, useGoals } from '../api/hooks';
+import { useAiTraffic, useGoals, useMe } from '../api/hooks';
 import { TimeChart } from '../charts/TimeChart';
 import { BarList } from '../charts/BarList';
 import { aiSourceLabel } from '../lib/aiSources';
@@ -10,19 +10,38 @@ import { currentFilters, FILTER_PARAM, mergeFilters } from '../lib/filters';
 import { useProject } from '../lib/project';
 import { pageHref, useRoute, useSetParams } from '../lib/router';
 import { useTime } from '../lib/time';
-import { Card, CardHeader, EmptyState, ErrorState, Skeleton } from '../ui/kit';
+import { Card, CardHeader, EmptyState, ErrorState, Segmented, Skeleton } from '../ui/kit';
+import { AiSearchAdmin } from './aiSearch/Providers';
 import { fmtRate } from './Goals';
 import { Kpi } from './Search';
 
 /**
  * AI search: visits that came from AI assistants (ChatGPT, Claude, Perplexity, Gemini…), next to organic search and
- * all traffic. Phase 1 has the Traffic view only; monitoring what assistants answer comes later as more tabs.
+ * all traffic. Admins also get Setup: the install's switch and AI provider keys and budgets. Monitoring what
+ * assistants answer comes later as more tabs.
  */
+
+type Tab = 'traffic' | 'setup';
 
 const COLORS = ['var(--s1)', 'var(--s5)', 'var(--s3)', 'var(--s7)', 'var(--s2)', 'var(--s6)', 'var(--s4)', 'var(--s8)'];
 const ratio = (a: number, b: number) => (b ? a / b : null);
 
 export function AiSearchPage() {
+  const admin = !!useMe().data?.admin;
+  const route = useRoute(); const set = useSetParams();
+  const tab: Tab = admin && route.params.get('tab') === 'setup' ? 'setup' : 'traffic';
+  return (
+    <div className="space-y-4">
+      {admin && (
+        <Segmented<Tab> value={tab} onChange={(t) => set({ tab: t === 'traffic' ? null : t })}
+          options={[{ value: 'traffic', label: 'Traffic' }, { value: 'setup', label: 'Setup' }]} />
+      )}
+      {tab === 'setup' ? <AiSearchAdmin /> : <Traffic />}
+    </div>
+  );
+}
+
+function Traffic() {
   const { project } = useProject(); const { range } = useTime();
   const route = useRoute(); const set = useSetParams();
   const goals = useGoals(project.id);

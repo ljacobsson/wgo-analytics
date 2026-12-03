@@ -1,0 +1,93 @@
+import type { AiBudgetUnit, AiModelPrices, AiProviderConfig, AiProviderId, AiProviderInput, AiProviderTest, AiSearchInstall } from '../api/contract';
+import { AI_PROVIDERS } from '../api/contract';
+
+/**
+ * /api/install/ai-search in mock mode: the switch and provider keys and budgets, in localStorage. A key containing
+ * "bad" is rejected, as OpenAI would; the key itself is never kept, only its last 4 characters.
+ */
+
+export class AiInstallMockError extends Error {
+  constructor(public status: number, message: string) { super(message); }
+}
+
+interface Saved {
+  enabled: boolean; models: Array<{ id: string; prices: AiModelPrices | null }>; budget: { unit: AiBudgetUnit; limit: number }; alertAt: number[];
+  hint: string; setBy: string; setAt: string; updatedBy: string; updatedAt: string;
+}
+interface State { enabled: boolean; providers: Partial<Record<AiProviderId, Saved>> }
+const KEY = 'wgo.mock.aiSearchInstall';
+const MODELS = ['gpt-4.1', 'gpt-4.1-mini', 'gpt-5', 'gpt-5-mini'];
+
+const load = (): State => {
+  try { return { enabled: false, providers: {}, ...(JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<State>) }; } catch { return { enabled: false, providers: {} }; }
+};
+const save = (s: State) => localStorage.setItem(KEY, JSON.stringify(s));
+
+/** ?mock_aisearch turns AI search on for a fresh browser. */
+export const aiSearchOn = () => load().enabled || new URLSearchParams(location.search).has('mock_aisearch');
+
+const month = () => new Date().toISOString().slice(0, 7);
+
+function config(p: AiProviderId, s: Saved | undefined): AiProviderConfig {
+  const label = AI_PROVIDERS.find((x) => x.id === p)!.label;
+  if (!s) return { provider: p, label, configured: false, enabled: false, key: null, models: [], budget: null, alertAt: [0.5, 0.8, 1], usage: { month: month(), used: 0 }, suspended: null, updatedBy: null, updatedAt: null };
+  // a little of the budget used already, so the usage bar shows something
+  const used = s.budget.unit === 'usd' ? Math.round(s.budget.limit * 0.34 * 100) / 100 : Math.round(s.budget.limit * 0.34);
+  return {
+    provider: p, label, configured: true, enabled: s.enabled, key: { hint: s.hint, setBy: s.setBy, setAt: s.setAt },
+    models: s.models.map((m) => ({ id: m.id, prices: m.prices, priceSource: m.prices ? 'admin' : null })),
+    budget: s.budget, alertAt: s.alertAt, usage: { month: month(), used }, suspended: null, updatedBy: s.updatedBy, updatedAt: s.updatedAt,
+  };
+}
+
+function view(): AiSearchInstall {
+  const s = load();
+  return { enabled: aiSearchOn(), providers: AI_PROVIDERS.map((p) => config(p.id, s.providers[p.id])) };
+}
+
+const isProvider = (p: string | undefined): p is AiProviderId => AI_PROVIDERS.some((x) => x.id === p);
+
+export function aiSearchInstallApi(method: string, parts: string[], body: unknown, email: string, admin: boolean): AiSearchInstall | AiProviderTest {
+  if (!admin) throw new AiInstallMockError(403, 'Only admins can see what the install costs and manage budgets');
+  const [, , what, provider, action] = parts; // install, ai-search, providers, {provider}, test
+  const s = load();
+  if (!what && method === 'GET') return view();
+  if (!what && method === 'PATCH') {
+    const enabled = (body as { enabled?: unknown })?.enabled;
+    if (typeof enabled !== 'boolean') throw new AiInstallMockError(400, 'enabled must be true or false');
+    save({ ...s, enabled });
+    return view();
+  }
+  if (what !== 'providers' || !isProvider(provider)) throw new AiInstallMockError(404, 'Not found');
+  const cur = s.providers[provider];
+  if (action === 'test' && method === 'POST') {
+    const given = (body as { apiKey?: string })?.apiKey;
+    if (!given && !cur) throw new AiInstallMockError(400, 'No OpenAI API key is saved');
+    return given?.includes('bad') ? { ok: false, error: 'OpenAI rejected the key: Incorrect API key provided: [redacted].' } : { ok: true, models: MODELS };
+  }
+  if (!action && method === 'DELETE') {
+    delete s.providers[provider];
+    save(s);
+    return view();
+  }
+  if (!action && method === 'PUT') {
+    const b = (body ?? {}) as Partial<AiProviderInput>;
+    const key = b.apiKey?.trim();
+    if (!cur && !key) throw new AiInstallMockError(400, 'An OpenAI API key is required');
+    if (key !== undefined && !/^sk-[A-Za-z0-9_-]{16,400}$/.test(key)) throw new AiInstallMockError(400, 'That doesn’t look like an OpenAI API key (sk-proj-…)');
+    if (key?.includes('bad')) throw new AiInstallMockError(400, 'OpenAI rejected the key: Incorrect API key provided: [redacted].');
+    if (!b.models?.length) throw new AiInstallMockError(400, 'models must list 1 to 10 models');
+    if (!b.budget || !(b.budget.limit > 0)) throw new AiInstallMockError(400, 'A monthly budget is required');
+    const models = b.models.map((m) => ({ id: m.id.trim(), prices: m.prices ? { ...m.prices, perSearch: m.prices.perSearch ?? 0 } : null }));
+    const unpriced = models.filter((m) => !m.prices).map((m) => m.id);
+    if (b.budget.unit === 'usd' && unpriced.length) throw new AiInstallMockError(400, `WGO has no price for ${unpriced.join(', ')}. Enter its prices, or count the budget in tokens`);
+    const at = new Date().toISOString();
+    s.providers[provider] = {
+      enabled: b.enabled ?? cur?.enabled ?? true, models, budget: b.budget, alertAt: b.alertAt ?? cur?.alertAt ?? [0.5, 0.8, 1],
+      hint: key ? key.slice(-4) : cur!.hint, setBy: key ? email : cur!.setBy, setAt: key ? at : cur!.setAt, updatedBy: email, updatedAt: at,
+    };
+    save(s);
+    return view();
+  }
+  throw new AiInstallMockError(405, 'Method not allowed');
+}

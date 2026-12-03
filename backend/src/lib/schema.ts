@@ -891,4 +891,111 @@ export const SCHEMA_STATEMENTS: string[] = [
      error text,
      PRIMARY KEY (project_id, page_id, form_factor)
    )`,
+  // AI search (lib/aiSearch/): monitoring what AI assistants answer about a project. Per project: on or off, the brand
+  // and competitors to look for, which provider models to ask, when, and an optional dollar cap (month_spent_usd is
+  // its ledger for `month`, YYYY-MM UTC). No row: never set up.
+  `CREATE TABLE IF NOT EXISTS ai_search_settings (
+     project_id uuid PRIMARY KEY,
+     enabled boolean NOT NULL DEFAULT false,
+     brand text,
+     aliases jsonb,
+     domains jsonb,
+     description text,
+     markets jsonb,
+     languages jsonb,
+     location jsonb,
+     segments text,
+     competitors jsonb,
+     providers jsonb,
+     schedule text NOT NULL DEFAULT 'off',
+     weekday int NOT NULL DEFAULT 1,
+     hour int NOT NULL DEFAULT 6,
+     tz text NOT NULL DEFAULT 'UTC',
+     last_slot timestamptz,
+     project_cap_usd double precision,
+     month text,
+     month_spent_usd double precision NOT NULL DEFAULT 0,
+     suspended_at timestamptz,
+     suspended_reason text,
+     updated_by text,
+     updated_at timestamptz NOT NULL DEFAULT now()
+   )`,
+  // one row per provider the install has a key for (admins). The key is in Secrets Manager (ai-search/<provider>), only
+  // its last 4 characters here. A monthly budget is required: budget_limit in budget_unit ('usd' or 'tokens'), with
+  // month_used its ledger for `month` (YYYY-MM UTC); alerts_sent: the alert_at shares already notified that month.
+  `CREATE TABLE IF NOT EXISTS ai_search_providers (
+     provider text PRIMARY KEY,
+     enabled boolean NOT NULL DEFAULT true,
+     models jsonb NOT NULL,
+     budget_unit text NOT NULL,
+     budget_limit double precision NOT NULL,
+     month text,
+     month_used double precision NOT NULL DEFAULT 0,
+     alert_at jsonb,
+     alerts_sent jsonb,
+     suspended_at timestamptz,
+     suspended_reason text,
+     key_hint text,
+     key_set_by text,
+     key_set_at timestamptz,
+     updated_by text,
+     updated_at timestamptz NOT NULL DEFAULT now()
+   )`,
+  // the questions a project asks the providers
+  `CREATE TABLE IF NOT EXISTS ai_search_prompts (
+     project_id uuid NOT NULL,
+     id uuid NOT NULL,
+     text text NOT NULL,
+     topic text,
+     language text,
+     market text,
+     enabled boolean NOT NULL DEFAULT true,
+     source text NOT NULL,
+     rationale text,
+     deleted_at timestamptz,
+     created_by text,
+     created_at timestamptz NOT NULL DEFAULT now(),
+     updated_at timestamptz NOT NULL DEFAULT now(),
+     PRIMARY KEY (project_id, id)
+   )`,
+  // a batch of executions: one scheduled slot (id derived from the slot, so it's created once) or one Run now
+  `CREATE TABLE IF NOT EXISTS ai_search_runs (
+     project_id uuid NOT NULL,
+     id uuid NOT NULL,
+     trigger text NOT NULL,
+     requested_by text,
+     status text NOT NULL,
+     counts jsonb,
+     cost_usd double precision,
+     created_at timestamptz NOT NULL DEFAULT now(),
+     finished_at timestamptz,
+     PRIMARY KEY (project_id, id)
+   )`,
+  // one prompt asked of one provider model in a run (id derived from run, prompt, provider and model, so a redelivered
+  // message finds it). error is sanitized (lib/aiSearch/redact.ts); raw_key: the gzipped provider response in S3.
+  `CREATE TABLE IF NOT EXISTS ai_search_executions (
+     project_id uuid NOT NULL,
+     id uuid NOT NULL,
+     run_id uuid NOT NULL,
+     prompt_id uuid NOT NULL,
+     provider text NOT NULL,
+     model text NOT NULL,
+     status text NOT NULL,
+     attempts int NOT NULL DEFAULT 0,
+     reserved double precision,
+     reserved_usd double precision,
+     cost_usd double precision,
+     input_tokens bigint,
+     output_tokens bigint,
+     search_calls int,
+     error_code text,
+     error text,
+     raw_key text,
+     created_at timestamptz NOT NULL DEFAULT now(),
+     started_at timestamptz,
+     finished_at timestamptz,
+     PRIMARY KEY (project_id, id)
+   )`,
+  `CREATE INDEX ASYNC IF NOT EXISTS ai_search_runs_created_idx ON ai_search_runs (project_id, created_at)`,
+  `CREATE INDEX ASYNC IF NOT EXISTS ai_search_executions_run_idx ON ai_search_executions (project_id, run_id)`,
 ];

@@ -26,6 +26,7 @@ import * as GSC from './search';
 import * as ADS from './googleAds';
 import * as LH from './lighthouse';
 import { aiTraffic } from './aiTraffic';
+import * as AIS from './aiSearchInstall';
 
 interface Db { budgets?: Budget[]; suppressions?: Record<string, ErrorSuppression[]>; projects: Project[]; members: Record<string, Member[]>; devices?: Device[]; triggers?: Record<string, Trigger[]>; integrations?: Record<string, SlackIntegration[]>; kiosks?: Record<string, Kiosk[]>; views?: Record<string, SavedView[]>; goals?: Record<string, Goal[]>; clickAliases?: Record<string, ClickAlias[]>; uptime?: Record<string, UP.MockCheck[]>; recordingSettings?: Record<string, RecordingSettings>; destinations?: MockDestination[] }
 /** A saved destination: a project's (projectId) or an account's (owner). Slack channels note their workspace. */
@@ -125,6 +126,14 @@ export function handleApi(method: string, url: URL, body: unknown, email: string
       return ADS.adsAppApi(method, body, !new URLSearchParams(location.search).has('mock_nonadmin'));
     } catch (e) {
       if (e instanceof ADS.AdsMockError) throw new MockHttpError(e.status, e.message);
+      throw e;
+    }
+  }
+  if (parts[0] === 'install' && parts[1] === 'ai-search') {
+    try {
+      return AIS.aiSearchInstallApi(method, parts, body, email, !new URLSearchParams(location.search).has('mock_nonadmin'));
+    } catch (e) {
+      if (e instanceof AIS.AiInstallMockError) throw new MockHttpError(e.status, e.message);
       throw e;
     }
   }

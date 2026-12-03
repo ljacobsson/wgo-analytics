@@ -13,6 +13,8 @@ import * as D from '../lib/devices';
 import * as FX from '../lib/fixes';
 import * as FXC from '../lib/fixConfig';
 import * as INS from '../lib/install';
+import * as AIS from '../lib/aiSearch/install';
+import * as AISS from '../lib/aiSearch/settings';
 import * as GH from '../lib/github';
 import * as DB from '../lib/dashboards';
 import * as G from '../lib/goals';
@@ -86,6 +88,16 @@ async function route(method: string, parts: string[], q: Q, email: string, event
       if (method === 'GET') return ADS.appSettings(email);
       if (method === 'PUT') return ADS.saveDeveloperToken(email, jsonBody(event));
       if (method === 'DELETE') return ADS.deleteDeveloperToken(email);
+      throw new HttpError(405, 'Method not allowed');
+    }
+    // AI search (lib/aiSearch/install.ts checks that the caller is an admin): the switch, provider keys and budgets
+    if (pid === 'ai-search') {
+      const [provider, action] = rest;
+      if (!sub && method === 'GET') return AIS.getInstall(email);
+      if (!sub && method === 'PATCH') return AIS.setEnabled(email, jsonBody<{ enabled?: unknown }>(event).enabled);
+      if (sub === 'providers' && provider && !action && method === 'PUT') return AIS.saveProvider(email, provider, jsonBody(event));
+      if (sub === 'providers' && provider && !action && method === 'DELETE') return AIS.deleteProvider(email, provider);
+      if (sub === 'providers' && provider && action === 'test' && method === 'POST') return AIS.testProvider(email, provider, jsonBody(event));
       throw new HttpError(405, 'Method not allowed');
     }
     if (pid === 'google') {
@@ -419,6 +431,15 @@ async function route(method: string, parts: string[], q: Q, email: string, event
     throw new HttpError(405, 'Method not allowed');
   }
 
+  // AI search (lib/aiSearch/): owners change the settings, members read them
+  if (sub === 'ai-search') {
+    const [what, id] = rest;
+    if (what === 'settings' && !id && method === 'PATCH') { await P.requireOwner(email, pid); return AISS.saveSettings(pid, email, jsonBody(event)); }
+    await P.getProject(email, pid); // authorization: caller must be a member
+    if (what === 'settings' && !id && method === 'GET') return AISS.getSettings(pid);
+    throw new HttpError(405, 'Method not allowed');
+  }
+
   // the SQL editor (lib/sql.ts): any member, never on kiosks
   if (sub === 'sql') {
     const project = await P.getProject(email, pid); // authorization: caller must be a member
@@ -458,7 +479,7 @@ export async function handler(event: APIGatewayProxyEventV2WithJWTAuthorizer): P
     const result = await route(event.requestContext.http.method, parts, event.queryStringParameters ?? {}, email, event);
     // reads may be reused by the browser for 5 s; these pages refetch right after a change (or show runs as they
     // go), and a cached copy would show the state from before it
-    const live = parts[1] === 'projects' && ['site-review', 'google-ads', 'lighthouse'].includes(parts[3]);
+    const live = parts[1] === 'projects' && ['site-review', 'google-ads', 'lighthouse', 'ai-search'].includes(parts[3]);
     return json(200, result, { 'cache-control': live ? 'no-store' : 'private, max-age=5' });
   } catch (err) {
     return handleError(err);

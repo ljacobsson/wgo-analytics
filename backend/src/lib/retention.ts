@@ -56,8 +56,9 @@ export async function runRetention(deadline: number, rolledUntil: number, now = 
     const cutoff = now - days.get(pid)! * DAY;
     // events and recordings also wait until they are counted for the Costs page (rollups.ts runSignalCounts)
     if (table === 'replays') return Math.min(Math.max(cutoff, now - RECORDING_RETENTION_DAYS * DAY), signalsUntil);
-    // visitor_days (lib/visitors.ts) and Lighthouse runs (a few rows a day, for score trends) outlive raw events, like rollups
-    if (table === 'visitor_days' || table === 'lighthouse') return now - ROLLUP_RETENTION_DAYS * DAY;
+    // visitor_days (lib/visitors.ts), Lighthouse runs (a few rows a day, for score trends) and AI search answers (for
+    // visibility trends) outlive raw events, like rollups
+    if (table === 'visitor_days' || table === 'lighthouse' || table === 'ai_responses' || table === 'ai_citations') return now - ROLLUP_RETENTION_DAYS * DAY;
     // events wait until their day became visitor_days
     if (table === 'events') return Math.min(cutoff, rolledUntil, visitorsUntil, signalsUntil);
     // spans, logs and metric points wait until they are counted (rollups.ts runSignalCounts)
