@@ -111,7 +111,7 @@ d('maintenance (PostgreSQL)', async () => {
     R.resetWatermarkCache();
     const again = await R.runRollups(Date.now() + 60_000);
     expect(again.hours).toBe(0);
-  });
+  }, 20_000); // three days of hours: about 3 s alone, longer when every test file runs at once
 
   it('counts events, recordings, spans, logs and metric points per hour, backfilling what is stored', async () => {
     const at = (t: number) => new Date(t);

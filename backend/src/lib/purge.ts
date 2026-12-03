@@ -1,3 +1,4 @@
+import { purgeAiSearchFiles } from './aiSearch/retention';
 import { execute, query } from './db';
 import { PROJECT_CONFIG_TABLES } from './projects';
 import { forgetFileLists } from './store/cache';
@@ -58,6 +59,7 @@ export async function purgeDeletedProjects(deadline: number, now = Date.now()): 
       if (list.length) await location().remove(list.map((f) => f.key));
       files += list.length;
     }
+    files += await purgeAiSearchFiles(id);
     if (now - deleted_at.getTime() >= GRACE_MS) {
       await execute('DELETE FROM deleted_projects WHERE id = $1', [id]);
       purged.push(id);

@@ -38,13 +38,13 @@ const month = () => new Date().toISOString().slice(0, 7);
 function config(p: AiProviderId, s: Saved | undefined): AiProviderConfig {
   const label = AI_PROVIDERS.find((x) => x.id === p)!.label;
   const listPrices = { checkedOn: '2026-12-03', models: LIST };
-  if (!s) return { provider: p, label, configured: false, enabled: false, key: null, models: [], listPrices, budget: null, alertAt: [0.5, 0.8, 1], usage: { month: month(), used: 0 }, suspended: null, updatedBy: null, updatedAt: null };
+  if (!s) return { provider: p, label, configured: false, enabled: false, key: null, models: [], listPrices, budget: null, alertAt: [0.5, 0.8, 1], usage: { month: month(), used: 0, reserved: 0, alerted: [] }, suspended: null, updatedBy: null, updatedAt: null };
   // a little of the budget used already, so the usage bar shows something
   const used = s.budget.unit === 'usd' ? Math.round(s.budget.limit * 0.34 * 100) / 100 : Math.round(s.budget.limit * 0.34);
   return {
     provider: p, label, configured: true, enabled: s.enabled, key: { hint: s.hint, setBy: s.setBy, setAt: s.setAt },
     models: s.models.map((m) => ({ id: m.id, prices: m.prices ?? LIST[m.id] ?? null, priceSource: m.prices ? 'admin' : LIST[m.id] ? 'builtin' : null })), listPrices,
-    budget: s.budget, alertAt: s.alertAt, usage: { month: month(), used }, suspended: null, updatedBy: s.updatedBy, updatedAt: s.updatedAt,
+    budget: s.budget, alertAt: s.alertAt, usage: { month: month(), used, reserved: 0, alerted: s.alertAt.filter((a) => a <= 0.34) }, suspended: null, updatedBy: s.updatedBy, updatedAt: s.updatedAt,
   };
 }
 

@@ -984,8 +984,12 @@ export interface AiProviderConfig {
   listPrices: { checkedOn: string; models: Record<string, AiModelPrices> };
   budget: { unit: AiBudgetUnit; limit: number } | null; // per calendar month (UTC)
   alertAt: number[]; // shares of the budget that notify, e.g. [0.5, 0.8, 1]
-  usage: { month: string; used: number }; // this month (YYYY-MM, UTC), in the budget's unit: settled plus reserved
-  suspended: { at: string; reason: 'budget' | 'key_rejected' } | null; // budget: until next month or a higher limit
+  // this month (YYYY-MM, UTC), in the budget's unit: `used` is settled plus reserved, `reserved` what calls in flight
+  // hold; `alerted`: the alertAt shares passed this month
+  usage: { month: string; used: number; reserved: number; alerted: number[] };
+  // budget: until next month or a higher limit; key_rejected: until a new key is saved; quota: the provider account is
+  // out of credit, until the provider is saved again
+  suspended: { at: string; reason: 'budget' | 'key_rejected' | 'quota' } | null;
   updatedBy: string | null;
   updatedAt: string | null;
 }
@@ -1041,6 +1045,78 @@ export interface AiSearchSettings extends Omit<AiSearchSettingsInput, 'competito
   nextRunAt: string | null;
   updatedBy: string | null;
   updatedAt: string | null;
+}
+
+// The questions a project asks (members read, owners change; at most 50). Deleting one keeps its answers.
+// GET    /api/projects/{pid}/ai-search/prompts             -> AiPrompt[]
+// POST   /api/projects/{pid}/ai-search/prompts AiPromptInput -> AiPrompt
+// PATCH  /api/projects/{pid}/ai-search/prompts/{id} Partial<AiPromptInput> -> AiPrompt
+// DELETE /api/projects/{pid}/ai-search/prompts/{id}         -> {ok}
+export interface AiPromptInput {
+  text: string; // up to 500 characters; sent to the providers as it is, so no personal data
+  topic?: string | null;
+  language?: string | null; // a language tag, e.g. "sv"
+  market?: string | null; // ISO 3166 country, e.g. "SE"
+  enabled?: boolean;
+}
+export interface AiPrompt {
+  id: string;
+  text: string;
+  topic: string | null;
+  language: string | null;
+  market: string | null;
+  enabled: boolean;
+  source: 'manual' | 'suggested';
+  createdBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+// Runs: each asks every enabled prompt (or the given ones) of every enabled provider model in the settings, through a
+// queue. Owners start (Run now) and cancel them; members read them.
+// GET  /api/projects/{pid}/ai-search/runs?limit             -> AiSearchRun[] (newest first, up to 100)
+// GET  /api/projects/{pid}/ai-search/runs/estimate?promptIds=a,b -> AiSearchEstimate
+// POST /api/projects/{pid}/ai-search/runs {promptIds?}      -> AiSearchRun (409 while one runs or when off, 402 over budget)
+// GET  /api/projects/{pid}/ai-search/runs/{id}              -> AiSearchRunDetail
+// POST /api/projects/{pid}/ai-search/runs/{id}/cancel       -> AiSearchRun (questions already being asked still finish)
+export type AiSearchRunStatus = 'queued' | 'running' | 'done' | 'partial' | 'failed' | 'cancelled';
+export type AiExecutionStatus = 'queued' | 'running' | 'done' | 'failed' | 'skipped_budget' | 'cancelled';
+export interface AiSearchRun {
+  id: string;
+  trigger: 'scheduled' | 'manual' | 'mcp';
+  requestedBy: string | null;
+  // partial: some questions failed or were skipped; failed: none was answered
+  status: AiSearchRunStatus;
+  counts: Record<AiExecutionStatus, number> & { total: number };
+  costUsd: number | null; // WGO's estimate for the answered questions with a known price
+  createdAt: string;
+  finishedAt: string | null;
+}
+export interface AiSearchExecution {
+  id: string;
+  promptId: string;
+  prompt: string | null; // null when the prompt was deleted since
+  provider: AiProviderId;
+  model: string;
+  status: AiExecutionStatus;
+  attempts: number;
+  costUsd: number | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  searchCalls: number | null;
+  errorCode: string | null; // e.g. auth, quota, rate_limited, timeout, invalid_model, budget, cap
+  error: string | null; // never contains credentials
+  startedAt: string | null;
+  finishedAt: string | null;
+}
+export interface AiSearchRunDetail extends AiSearchRun {
+  executions: AiSearchExecution[];
+}
+/** What a run would ask and the most it could cost (every question at its limits; actual costs are usually far lower). */
+export interface AiSearchEstimate {
+  questions: number;
+  maxUsd: number | null; // null when a model has no price (a token budget)
+  byModel: Array<{ provider: AiProviderId; model: string; questions: number; maxUsd: number | null; maxTokens: number }>;
 }
 
 // GET /api/projects/{pid}/geo?from&to

@@ -121,13 +121,13 @@ function domain(v: unknown): string {
   return host;
 }
 
-const country = (v: unknown): string => {
+export const country = (v: unknown): string => {
   const c = typeof v === 'string' ? v.trim().toUpperCase() : '';
   if (!/^[A-Z]{2}$/.test(c)) throw new HttpError(400, `"${String(v).slice(0, 20)}" isn’t a two-letter country code (ISO 3166), e.g. SE`);
   return c;
 };
 
-const language = (v: unknown): string => {
+export const language = (v: unknown): string => {
   const t = typeof v === 'string' ? v.trim() : '';
   if (!/^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})?$/.test(t)) throw new HttpError(400, `"${t.slice(0, 20)}" isn’t a language tag, e.g. sv or en-GB`);
   const [lang, region] = t.split('-');

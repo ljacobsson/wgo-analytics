@@ -143,7 +143,9 @@ function ProviderCard({ c }: { c: AiProviderConfig }) {
             <AlertTriangle size={14} className="mt-0.5 shrink-0" />
             {c.suspended.reason === 'budget'
               ? `Paused since ${relTime(c.suspended.at)}: this month’s budget is used up. It starts again next month, or when you raise the budget.`
-              : `Paused since ${relTime(c.suspended.at)}: ${info.label} rejected the key. Save a new one.`}
+              : c.suspended.reason === 'quota'
+                ? `Paused since ${relTime(c.suspended.at)}: the ${info.label} account is out of credit or over its own spending limit. Top it up, then save here to start again.`
+                : `Paused since ${relTime(c.suspended.at)}: ${info.label} rejected the key. Save a new one.`}
           </p>
         )}
         {c.budget && (
@@ -155,6 +157,12 @@ function ProviderCard({ c }: { c: AiProviderConfig }) {
             <div className="h-1.5 overflow-hidden rounded-full bg-[var(--hl)]">
               <div className={cn('h-full rounded-full', share >= 1 ? 'bg-bad' : share >= 0.8 ? 'bg-warn' : 'bg-accent')} style={{ width: `${share * 100}%` }} />
             </div>
+            {(c.usage.reserved > 0 || c.usage.alerted.length > 0) && (
+              <div className="text-[11.5px] text-faint">
+                {c.usage.reserved > 0 && <>{amount(c.usage.reserved, c.budget.unit)} of it is held by questions being asked now. </>}
+                {c.usage.alerted.length > 0 && <>Passed {c.usage.alerted.map((a) => `${Math.round(a * 100)}%`).join(', ')} of the budget this month.</>}
+              </div>
+            )}
           </div>
         )}
 
@@ -218,7 +226,7 @@ function ProviderCard({ c }: { c: AiProviderConfig }) {
           <Field label={d.unit === 'usd' ? 'Budget per month ($)' : 'Budget per month (tokens)'}>
             <input className="field tnum" inputMode="decimal" value={d.limit} onChange={(e) => set({ limit: e.target.value })} />
           </Field>
-          <Field label="Notify at (% of the budget)">
+          <Field label="Alert at (% of the budget)" hint="Alerts show here and in the logs.">
             <input className="field tnum" value={d.alertAt} onChange={(e) => set({ alertAt: e.target.value })} placeholder="50, 80, 100" />
           </Field>
         </div>

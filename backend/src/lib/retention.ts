@@ -1,3 +1,4 @@
+import { expireAiSearch } from './aiSearch/retention';
 import { execute, query } from './db';
 import { getJobState, setJobState } from './jobState';
 import { ROLLUP_RETENTION_DAYS, SIGNAL_TABLES } from './rollups';
@@ -97,7 +98,8 @@ export async function runRetention(deadline: number, rolledUntil: number, now = 
          SELECT hour FROM rollup_sketches WHERE project_id = $1 AND hour < $2 LIMIT 500)`,
       [p.id, rollCutoff], 500, deadline,
     );
-    if (!rollupsDone) return { done: false, deleted };
+    // AI search's raw provider responses and finished runs (lib/aiSearch/retention.ts)
+    if (!rollupsDone || !(await expireAiSearch(p.id, now, deadline))) return { done: false, deleted };
   }
   await setJobState('retention', new Date(now));
   return { done: true, deleted };

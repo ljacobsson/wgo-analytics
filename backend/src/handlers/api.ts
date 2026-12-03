@@ -15,6 +15,8 @@ import * as FXC from '../lib/fixConfig';
 import * as INS from '../lib/install';
 import * as AIS from '../lib/aiSearch/install';
 import * as AISS from '../lib/aiSearch/settings';
+import * as AIP from '../lib/aiSearch/prompts';
+import * as AIR from '../lib/aiSearch/runs';
 import * as GH from '../lib/github';
 import * as DB from '../lib/dashboards';
 import * as G from '../lib/goals';
@@ -431,12 +433,26 @@ async function route(method: string, parts: string[], q: Q, email: string, event
     throw new HttpError(405, 'Method not allowed');
   }
 
-  // AI search (lib/aiSearch/): owners change the settings, members read them
+  // AI search (lib/aiSearch/): owners change the settings and questions and start runs (they cost API credits),
+  // members read them
   if (sub === 'ai-search') {
-    const [what, id] = rest;
-    if (what === 'settings' && !id && method === 'PATCH') { await P.requireOwner(email, pid); return AISS.saveSettings(pid, email, jsonBody(event)); }
+    const [what, id, action] = rest;
+    if (method !== 'GET') {
+      await P.requireOwner(email, pid);
+      if (what === 'settings' && !id && method === 'PATCH') return AISS.saveSettings(pid, email, jsonBody(event));
+      if (what === 'prompts' && !id && method === 'POST') return AIP.createPrompt(pid, email, jsonBody(event));
+      if (what === 'prompts' && id && method === 'PATCH') return AIP.updatePrompt(pid, id, jsonBody(event));
+      if (what === 'prompts' && id && method === 'DELETE') { await AIP.deletePrompt(pid, id); return { ok: true }; }
+      if (what === 'runs' && !id && method === 'POST') return AIR.startRun(pid, email, 'manual', { promptIds: (jsonBody(event) as { promptIds?: unknown } | null)?.promptIds });
+      if (what === 'runs' && id && action === 'cancel' && method === 'POST') return AIR.cancelRun(pid, id);
+      throw new HttpError(405, 'Method not allowed');
+    }
     await P.getProject(email, pid); // authorization: caller must be a member
-    if (what === 'settings' && !id && method === 'GET') return AISS.getSettings(pid);
+    if (what === 'settings' && !id) return AISS.getSettings(pid);
+    if (what === 'prompts' && !id) return AIP.listPrompts(pid);
+    if (what === 'runs' && id === 'estimate') return AIR.estimate(pid, q);
+    if (what === 'runs' && !id) return AIR.listRuns(pid, q);
+    if (what === 'runs' && id && !action) return AIR.getRun(pid, id);
     throw new HttpError(405, 'Method not allowed');
   }
 

@@ -30,6 +30,7 @@ export interface ProviderRow {
   month: string | null;
   month_used: number;
   alert_at: number[] | null;
+  alerts_sent: number[] | null;
   suspended_at: Date | null;
   suspended_reason: string | null;
   key_hint: string | null;
@@ -57,15 +58,16 @@ export const usedThisMonth = (r: Pick<ProviderRow, 'month' | 'month_used'>, now:
 function suspension(r: ProviderRow, now: number): AiProviderConfig['suspended'] {
   if (!r.suspended_at) return null;
   if (r.suspended_reason === 'budget' && monthOf(r.suspended_at.getTime()) !== monthOf(now)) return null;
-  return { at: r.suspended_at.toISOString(), reason: r.suspended_reason === 'budget' ? 'budget' : 'key_rejected' };
+  const reason = r.suspended_reason === 'budget' || r.suspended_reason === 'quota' ? r.suspended_reason : 'key_rejected';
+  return { at: r.suspended_at.toISOString(), reason };
 }
 
-function toConfig(p: AiProviderId, r: ProviderRow | undefined, now: number): AiProviderConfig {
+function toConfig(p: AiProviderId, r: ProviderRow | undefined, now: number, reserved = 0): AiProviderConfig {
   const label = providerInfo(p).label;
   const mod = providerModule(p);
   const listPrices = { checkedOn: mod.pricesCheckedOn, models: mod.prices };
   if (!r) {
-    return { provider: p, label, configured: false, enabled: false, key: null, models: [], listPrices, budget: null, alertAt: DEFAULT_ALERT_AT, usage: { month: monthOf(now), used: 0 }, suspended: null, updatedBy: null, updatedAt: null };
+    return { provider: p, label, configured: false, enabled: false, key: null, models: [], listPrices, budget: null, alertAt: DEFAULT_ALERT_AT, usage: { month: monthOf(now), used: 0, reserved: 0, alerted: [] }, suspended: null, updatedBy: null, updatedAt: null };
   }
   return {
     provider: p, label, configured: true, enabled: r.enabled,
@@ -74,7 +76,10 @@ function toConfig(p: AiProviderId, r: ProviderRow | undefined, now: number): AiP
     listPrices,
     budget: { unit: r.budget_unit, limit: Number(r.budget_limit) },
     alertAt: r.alert_at ?? DEFAULT_ALERT_AT,
-    usage: { month: monthOf(now), used: usedThisMonth(r, now) },
+    usage: {
+      month: monthOf(now), used: usedThisMonth(r, now), reserved: r.month === monthOf(now) ? reserved : 0,
+      alerted: r.month === monthOf(now) ? r.alerts_sent ?? [] : [],
+    },
     suspended: suspension(r, now),
     updatedBy: r.updated_by, updatedAt: r.updated_at?.toISOString() ?? null,
   };
@@ -85,9 +90,19 @@ export const providerUsable = (r: ProviderRow, now = Date.now()) => r.enabled &&
 
 export async function getInstall(email: string, now = Date.now()): Promise<AiSearchInstall> {
   await requireAdmin(email);
-  const [enabled, rows] = await Promise.all([aiSearchOn(), providerRows()]);
+  const [enabled, rows, reserved] = await Promise.all([aiSearchOn(), providerRows(), reservedNow()]);
   const by = new Map(rows.map((r) => [r.provider, r]));
-  return { enabled, providers: AI_PROVIDERS.map((p) => toConfig(p.id, by.get(p.id), now)) };
+  return { enabled, providers: AI_PROVIDERS.map((p) => toConfig(p.id, by.get(p.id), now, reserved.get(p.id) ?? 0)) };
+}
+
+/** What calls in flight hold of each provider's budget: the reservations of active runs' executions. */
+async function reservedNow(): Promise<Map<string, number>> {
+  const rows = await query<{ provider: string; reserved: number }>(
+    `SELECT e.provider, SUM(e.reserved) AS reserved
+       FROM ai_search_runs r JOIN ai_search_executions e ON e.project_id = r.project_id AND e.run_id = r.id
+      WHERE r.status IN ('queued', 'running') AND e.reserved IS NOT NULL
+      GROUP BY e.provider`);
+  return new Map(rows.map((r) => [r.provider, Number(r.reserved)]));
 }
 
 /** PATCH /api/install/ai-search {enabled} */
@@ -190,10 +205,12 @@ export async function saveProvider(email: string, provider: string, body: Partia
   const month = monthOf(now);
   const unitChanged = !!cur && cur.budget_unit !== budget.unit;
   const used = cur && !unitChanged ? usedThisMonth(cur, now) : 0;
-  // a budget suspension lifts when the limit leaves room; a rejected key's with a new key
+  // a budget suspension lifts when the limit leaves room; a rejected key's with a new key; an account out of credit's
+  // when the admin saves (after topping it up)
   let suspendedAt = cur?.suspended_at ?? null, reason = cur?.suspended_reason ?? null;
   if (reason === 'budget' && (budget.limit > used || unitChanged)) suspendedAt = reason = null;
   if (reason === 'key_rejected' && key) suspendedAt = reason = null;
+  if (reason === 'quota') suspendedAt = reason = null;
 
   if (key) await putSecret(secretName(p), key, email, `WGO AI search: ${providerInfo(p).label} API key`);
   await query(

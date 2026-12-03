@@ -78,6 +78,7 @@ export const FUNCTIONS: Record<string, { category: CostCategory; memoryMb: numbe
   FixAgentFunction: { category: 'other', memoryMb: 2048 },
   SiteReviewFunction: { category: 'other', memoryMb: 3008 },
   GoogleAdsFunction: { category: 'other', memoryMb: 1024 },
+  AiSearchFunction: { category: 'other', memoryMb: 512 },
   GithubFunction: { category: 'other', memoryMb: 256 },
 };
 

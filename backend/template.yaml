@@ -574,10 +574,13 @@ Resources:
           GOOGLE_ADS_FUNCTION: !Sub '${AWS::StackName}-GoogleAdsFunction-run'
           LIGHTHOUSE_FUNCTION: !Sub '${AWS::StackName}-LighthouseFunction-run'
           MCP_AUTH_FUNCTION: !Ref McpAuthFunction
+          AI_SEARCH_QUEUE_URL: !Ref AiSearchQueue
       Policies:
         - S3ReadPolicy: { BucketName: !Ref DataBucket }
         # "Run now" on an uptime check records its result like the scheduled run does
         - S3WritePolicy: { BucketName: !Ref DataBucket }
+        # AI search "Run now" (lib/aiSearch/runs.ts): one message per question
+        - SQSSendMessagePolicy: { QueueName: !GetAtt AiSearchQueue.QueueName }
         - Statement:
             - Effect: Allow
               Action: dsql:DbConnectAdmin
@@ -1075,8 +1078,11 @@ Resources:
           WRITE_BUFFER_SECONDS: !Ref WriteBufferSeconds
           FIX_AGENT_FUNCTION: !Sub '${AWS::StackName}-FixAgentFunction-run'
           SITE_REVIEW_FUNCTION: !Sub '${AWS::StackName}-SiteReviewFunction-run'
+          AI_SEARCH_QUEUE_URL: !Ref AiSearchQueue
       Policies:
         - S3ReadPolicy: { BucketName: !Ref DataBucket }
+        # scheduled AI search runs (lib/aiSearch/runs.ts sweep)
+        - SQSSendMessagePolicy: { QueueName: !GetAtt AiSearchQueue.QueueName }
         - Statement:
             - Effect: Allow
               Action: dsql:DbConnectAdmin
@@ -1380,6 +1386,69 @@ Resources:
         Sourcemap: true
         External: [pg-native, '@duckdb/node-api', '@sparticuz/chromium', puppeteer-core]
         EntryPoints: [src/handlers/lighthouse.ts]
+
+  # ---------------------------------------------------------------- AI search (admins turn it on in the dashboard)
+  # One message per question (lib/aiSearch/runs.ts): a project's prompt asked of one provider model. AiSearchFunction
+  # asks it with the install's API key and stores the answer (lib/aiSearch/execute.ts). With AI search off nothing is
+  # queued and both sit idle at no cost.
+  AiSearchQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 345600 # 4 days
+      VisibilityTimeout: 1080 # 6 x the function's timeout: also the backoff after an unexpected failure
+      SqsManagedSseEnabled: true
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt AiSearchDeadLetterQueue.Arn
+        maxReceiveCount: 3
+
+  AiSearchDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      MessageRetentionPeriod: 1209600 # 14 days
+      SqsManagedSseEnabled: true
+
+  # One question per invocation; at most two at a time (ScalingConfig, which unlike reserved concurrency doesn't
+  # throttle and use up receives), so providers' rate limits are rarely hit. A busy provider's retry-after is honoured
+  # by returning the message to the queue with a delay. Reads only the AI search provider keys.
+  AiSearchFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ./
+      Handler: aisearch.handler
+      MemorySize: 512
+      Timeout: 180
+      Environment:
+        Variables:
+          AI_SEARCH_QUEUE_URL: !Ref AiSearchQueue
+      Policies:
+        - S3WritePolicy: { BucketName: !Ref DataBucket }
+        - Statement:
+            - Effect: Allow
+              Action: dsql:DbConnectAdmin
+              Resource: !GetAtt DsqlCluster.ResourceArn
+            - Effect: Allow
+              Action: secretsmanager:GetSecretValue
+              Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${AWS::StackName}/ai-search/*'
+            - Effect: Allow
+              Action: sqs:ChangeMessageVisibility
+              Resource: !GetAtt AiSearchQueue.Arn
+      Events:
+        Queue:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt AiSearchQueue.Arn
+            BatchSize: 1
+            FunctionResponseTypes: [ReportBatchItemFailures]
+            ScalingConfig:
+              MaximumConcurrency: 2
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: es2022
+        Sourcemap: true
+        External: [pg-native, '@duckdb/node-api']
+        EntryPoints: [src/handlers/aisearch.ts]
 
   # Site reviews (lib/siteReview/run.ts): one crawl or review per invocation. Renders the project's site in headless
   # Chromium, runs fixed checks over the pages and the project's traffic, then a Strands agent on the GitHub Agent's
@@ -1797,6 +1866,9 @@ Outputs:
   EventsDeadLetterQueueUrl:
     Description: Browser event batches that failed to store 5 times. Redrive them to EventsQueue once fixed.
     Value: !Ref EventsDeadLetterQueue
+  AiSearchDeadLetterQueueUrl:
+    Description: AI search questions whose function failed 3 times (they show as failed). Redriving asks them again only if still queued.
+    Value: !Ref AiSearchDeadLetterQueue
   DataBucketName:
     Description: Raw data as Parquet ({table}/project_id=…/dt=…/). Query it with DuckDB or Athena if you like.
     Value: !Ref DataBucket
