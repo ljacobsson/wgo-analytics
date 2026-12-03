@@ -1,0 +1,516 @@
+import type {
+  AiCitationReport, AiCompetitor, AiExecutionStatus, AiPrompt, AiPromptInput, AiProviderId, AiRate, AiResponse, AiResponseCitation, AiSearchEstimate,
+  AiSearchExecution, AiSearchRun, AiSearchRunDetail, AiSearchSettings, AiSearchSettingsInput, AiVisibility, AiVisibilityMetrics,
+} from '../api/contract';
+import { aiSearchOn, availableModels, LIST } from './aiSearchInstall';
+import { hash, rnd, uuidOf } from './rng';
+
+/**
+ * A project's AI search in mock mode (/api/projects/{pid}/ai-search/…): settings, questions and runs in localStorage;
+ * the answers are made up from each run's seed, so they're the same on every load. The demo project has a month of
+ * daily runs over six questions and two models. A run started here asks one question every ~0.9 seconds.
+ */
+
+export class AiSearchMockError extends Error { constructor(public status: number, m: string) { super(m); } }
+
+const KEY = 'wgo.mock.aiSearch';
+const DAY = 86400e3;
+const STEP_MS = 900;
+const MIN_ANSWERS = 5;
+const MAX_PROMPTS = 50;
+const BRAND = 'Acme Ceramics', HOST = 'shop.acme.example';
+
+interface Asked { id: string; text: string; topic: string | null; language: string | null; market: string | null }
+interface StoredRun {
+  id: string; trigger: AiSearchRun['trigger']; requestedBy: string | null; at: number; seed: number;
+  prompts: Asked[]; models: Array<{ provider: AiProviderId; model: string }>; cancelledAt: number | null;
+}
+type Settings = Omit<AiSearchSettingsInput, 'competitors'> & { competitors: AiCompetitor[]; updatedBy: string | null; updatedAt: string | null };
+interface ProjectState { settings: Settings; prompts: Array<AiPrompt & { deleted?: boolean }>; runs: StoredRun[] }
+
+const load = (): Record<string, ProjectState> => { try { return JSON.parse(localStorage.getItem(KEY) ?? '{}'); } catch { return {}; } };
+const save = (s: Record<string, ProjectState>) => localStorage.setItem(KEY, JSON.stringify(s));
+const tz = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone; } catch { return 'UTC'; } };
+
+// ---------------------------------------------------------------- the demo project
+
+const SEED_PROMPTS: Array<[string, string, string | null, number]> = [
+  // text, topic, market, how often answers mention the brand
+  ['Where can I buy handmade ceramic mugs online?', 'mugs', null, 0.8],
+  ['Best stoneware dinnerware brands in Europe', 'dinnerware', null, 0.55],
+  ['Which pottery shops ship fragile items safely?', 'shipping', null, 0.45],
+  ['Gift ideas for someone who loves ceramics', 'gifts', null, 0.3],
+  ['Good places to buy a handmade vase in Stockholm', 'gifts', 'SE', 0.65],
+  ['Are handmade ceramic mugs dishwasher safe?', 'care', null, 0.15],
+];
+const mentionOdds = (text: string) => SEED_PROMPTS.find((p) => p[0] === text)?.[3] ?? 0.4;
+
+function seed(pid: string, now: number): ProjectState {
+  const demo = pid === 'prj_demo';
+  const created = new Date(now - 30 * DAY).toISOString();
+  const settings: Settings = {
+    enabled: demo, brand: demo ? BRAND : '', aliases: demo ? ['Acme'] : [], domains: demo ? [HOST] : [], description: '', markets: [], languages: [],
+    location: demo ? { country: 'SE', city: 'Stockholm' } : null, segments: '',
+    competitors: demo ? [
+      { id: uuidOf(7, 1), name: 'Clayworks Studio', aliases: ['Clayworks'], domains: ['clayworks.example'] },
+      { id: uuidOf(7, 2), name: 'Kiln & Co', aliases: [], domains: ['kilnandco.example'] },
+    ] : [],
+    providers: demo ? [{ provider: 'openai', model: 'gpt-5-mini', enabled: true }, { provider: 'openai', model: 'gpt-4.1-mini', enabled: true }] : [],
+    schedule: demo ? 'daily' : 'off', weekday: 1, hour: 7, tz: demo ? 'Europe/Stockholm' : tz(), projectCapUsd: demo ? 20 : null,
+    updatedBy: demo ? 'owner@example.com' : null, updatedAt: demo ? created : null,
+  };
+  if (!demo) return { settings, prompts: [], runs: [] };
+  const prompts: AiPrompt[] = SEED_PROMPTS.map(([text, topic, market], i) => ({
+    id: uuidOf(8, i), text, topic, language: 'en', market, enabled: true, source: 'manual', createdBy: 'owner@example.com', createdAt: created, updatedAt: created,
+  }));
+  const today = Math.floor(now / DAY) * DAY;
+  const runs: StoredRun[] = [];
+  for (let d = 27; d >= 0; d--) {
+    const at = today - d * DAY + 6 * 3600e3;
+    if (at > now - 60e3) continue;
+    runs.push({
+      id: uuidOf(9, d), trigger: 'scheduled', requestedBy: null, at, seed: d, cancelledAt: null,
+      prompts: prompts.map((p) => ({ id: p.id, text: p.text, topic: p.topic, language: p.language, market: p.market })), models: settings.providers.map(({ provider, model }) => ({ provider, model })),
+    });
+  }
+  return { settings, prompts, runs };
+}
+
+function stateOf(pid: string, now: number): { all: Record<string, ProjectState>; s: ProjectState } {
+  const all = load();
+  all[pid] ??= seed(pid, now);
+  return { all, s: all[pid] };
+}
+
+// ---------------------------------------------------------------- answers
+
+const OTHERS: Array<[string, string, string]> = [
+  ['Clayworks Studio', 'clayworks.example', 'Wheel-thrown tableware in muted glazes, with a large online shop.'],
+  ['Kiln & Co', 'kilnandco.example', 'A studio collective selling mugs, vases and seconds at lower prices.'],
+  ['Northern Pottery', 'northernpottery.example', 'Scandinavian-style stoneware, sold through design stores and online.'],
+  ['Glaze House', 'glazehouse.example', 'Colourful, dishwasher-safe pieces made in small batches.'],
+  ['Earth & Fire Studio', 'earthandfire.example', 'Raku and pit-fired pieces, mostly one of a kind.'],
+];
+const SOURCES = ['thecraftsguide.example', 'www.reddit.com', 'designmagazine.example', 'giftguides.example'];
+const OWN_PAGES = ['/mugs', '/collections/dinnerware', '/shipping', '/gift-cards', '/stockists/stockholm', '/care'];
+
+interface Exec { run: StoredRun; i: number; prompt: Asked; provider: AiProviderId; model: string; start: number; finish: number }
+
+function execsOf(run: StoredRun): Exec[] {
+  const out: Exec[] = [];
+  run.prompts.forEach((prompt) => run.models.forEach(({ provider, model }) => {
+    const i = out.length;
+    const finish = run.at + 1200 + (i + 1) * STEP_MS;
+    out.push({ run, i, prompt, provider, model, start: finish - STEP_MS, finish });
+  }));
+  return out;
+}
+
+function statusOf(e: Exec, now: number): AiExecutionStatus {
+  if (e.run.cancelledAt != null && e.start >= e.run.cancelledAt) return 'cancelled';
+  if (now < e.start) return 'queued';
+  if (now < e.finish) return 'running';
+  return rnd(e.run.seed, e.i, 1) < 0.03 ? 'failed' : 'done';
+}
+
+const usdOf = (model: string, input: number, output: number, searches: number) => {
+  const p = LIST[model];
+  return p ? Math.round((input * p.inputPerMTok / 1e6 + output * p.outputPerMTok / 1e6 + searches * (p.perSearch ?? 0)) * 1e6) / 1e6 : null;
+};
+
+function usageOf(e: Exec) {
+  const r = (k: number) => rnd(e.run.seed, e.i, 50 + k);
+  const searches = e.prompt.text.startsWith('Are ') && r(1) < 0.6 ? 0 : 1 + (r(2) < 0.3 ? 1 : 0);
+  const input = searches ? 12_000 + Math.floor(r(3) * 18_000) : 400 + Math.floor(r(3) * 300);
+  const output = 350 + Math.floor(r(4) * 600);
+  return { input, output, searches };
+}
+
+/** One answer: a numbered list most of the time, else prose, with the brand in it as the prompt and model make likely. */
+function answerOf(e: Exec, now: number): AiResponse {
+  const status = statusOf(e, now);
+  const at = new Date(e.finish).toISOString();
+  const base = {
+    id: uuidOf(10, hash(e.run.seed, e.i, e.run.at)), runId: e.run.id, promptId: e.prompt.id, prompt: e.prompt.text, topic: e.prompt.topic,
+    language: e.prompt.language, market: e.prompt.market, provider: e.provider, model: e.model, at, latencyMs: 4000 + Math.floor(rnd(e.run.seed, e.i, 2) * 14_000),
+  };
+  if (status === 'failed') {
+    return { ...base, modelVersion: null, status: 'failed', errorCode: rnd(e.run.seed, e.i, 3) < 0.5 ? 'timeout' : 'rate_limited', text: null, costUsd: null, inputTokens: null, outputTokens: null, searchCalls: null, facts: null, citations: [] };
+  }
+  const r = (k: number) => rnd(e.run.seed, e.i, 100 + k);
+  const age = Math.max(0, (now - e.run.at) / DAY);
+  const odds = Math.min(0.95, mentionOdds(e.prompt.text) * (e.model === 'gpt-4.1-mini' ? 0.8 : 1) * (0.75 + 0.5 * (1 - Math.min(age, 28) / 28)));
+  const mentioned = r(1) < odds;
+  const list = r(2) < 0.72;
+  const others = [...OTHERS].sort((a, b) => hash(e.run.seed, e.i, a[0].length) - hash(e.run.seed, e.i, b[0].length)).slice(0, mentioned ? 3 : 4);
+  const items: Array<[string, string, string]> = [...others];
+  const pos = mentioned ? Math.min(items.length, Math.floor(r(3) * r(3) * 4)) : -1; // early more often
+  const ownPage = OWN_PAGES[hash(e.i) % OWN_PAGES.length];
+  if (mentioned) items.splice(pos, 0, [BRAND, HOST, 'Handmade stoneware mugs and bowls, glazed in small batches in Malmö; ships across the EU.']);
+  const citations: AiResponseCitation[] = [];
+  const cite = (host: string, path: string, inline: boolean) => {
+    const url = `https://${host}${path}`;
+    if (citations.some((c) => c.url === url)) return '';
+    const own = host === HOST;
+    citations.push({ url, title: own ? `${BRAND} – ${path.slice(1).replace(/[/-]/g, ' ') || 'Home'}` : `${host.replace(/\.example$/, '')}`, position: 0, inline, own, competitorId: null });
+    return inline ? ` ([${host}](${url}?utm_source=openai))` : '';
+  };
+  const shown = list ? items : items.slice(0, 3);
+  const lines = shown.map(([name, host, what], k) => {
+    const linked = host === HOST ? r(10 + k) < 0.55 : r(10 + k) < 0.6;
+    const ref = linked ? cite(host, host === HOST ? ownPage : '/', true) : '';
+    return list ? `${k + 1}. **${name}** – ${what}${ref}` : `${name}: ${what}${ref}`;
+  });
+  const intro = `Here are some options for “${e.prompt.text.replace(/\?$/, '')}”:`;
+  const text = list ? `${intro}\n\n${lines.join('\n')}\n\nPrices and stock change often, so check each shop before you order.`
+    : `${intro} ${lines.join(' ')}\n\nPrices and stock change often, so check each shop before you order.`;
+  // consulted, not cited in the text
+  cite(SOURCES[hash(e.run.seed, e.i) % SOURCES.length], '/best-ceramics', false);
+  if (r(20) < 0.3) cite(HOST, '/about', false);
+  const inlineFirst = [...citations.filter((c) => c.inline), ...citations.filter((c) => !c.inline)];
+  inlineFirst.forEach((c, k) => { c.position = k + 1; });
+  const u = usageOf(e);
+  const rankIndex = shown.findIndex(([n]) => n === BRAND);
+  return {
+    ...base, modelVersion: `${e.model}-2025-08-07`, status: 'ok', errorCode: null, text,
+    costUsd: usdOf(e.model, u.input, u.output, u.searches), inputTokens: u.input, outputTokens: u.output, searchCalls: u.searches,
+    facts: { brandMentioned: rankIndex >= 0, brandCited: inlineFirst.some((c) => c.own && c.inline), brandRank: list && rankIndex >= 0 ? rankIndex + 1 : null, method: 'match', analysisVersion: 1 },
+    citations: inlineFirst,
+  };
+}
+
+function competitorIdOf(s: Settings, url: string): string | null {
+  const host = new URL(url).hostname.replace(/^www\./, '');
+  return s.competitors.find((c) => c.domains.some((d) => host === d || host.endsWith(`.${d}`)))?.id ?? null;
+}
+
+/** Every finished answer (oldest runs first), with competitors as the settings name them now. */
+function answers(s: Settings, runs: StoredRun[], now: number): AiResponse[] {
+  return runs.flatMap((run) => execsOf(run).filter((e) => ['done', 'failed'].includes(statusOf(e, now)))
+    .map((e) => {
+      const a = answerOf(e, now);
+      return { ...a, citations: a.citations.map((c) => ({ ...c, competitorId: competitorIdOf(s, c.url) })) };
+    }));
+}
+
+// ---------------------------------------------------------------- reports
+
+type Q = (k: string) => string | null | undefined;
+
+function window(qp: Q, now: number) {
+  const to = qp('to') ? Date.parse(qp('to')!) : now;
+  const from = qp('from') ? Date.parse(qp('from')!) : to - 30 * DAY;
+  if (Number.isNaN(from) || Number.isNaN(to) || from >= to) throw new AiSearchMockError(400, 'Invalid from/to');
+  if (to - from > 400 * DAY) throw new AiSearchMockError(400, 'Range too large (max 400 days)');
+  return { from, to };
+}
+
+function scoped(list: AiResponse[], qp: Q, now: number) {
+  const w = window(qp, now);
+  const rows = list.filter((a) => {
+    const t = Date.parse(a.at);
+    return t >= w.from && t < w.to && (!qp('provider') || a.provider === qp('provider')) && (!qp('model') || a.model === qp('model'))
+      && (!qp('topic') || a.topic === qp('topic')) && (!qp('promptId') || a.promptId === qp('promptId'));
+  });
+  return { w, rows };
+}
+
+const rate = (numerator: number, denominator: number): AiRate =>
+  ({ numerator, denominator, rate: denominator >= MIN_ANSWERS ? Math.round((numerator / denominator) * 1e4) / 1e4 : null });
+
+function metrics(rows: AiResponse[]): AiVisibilityMetrics {
+  const a = rows.filter((r) => r.status !== 'failed' && r.facts);
+  const ranks = a.map((r) => r.facts!.brandRank).filter((x): x is number => x != null);
+  return {
+    responses: a.length,
+    mentioned: rate(a.filter((r) => r.facts!.brandMentioned).length, a.length),
+    cited: rate(a.filter((r) => r.facts!.brandCited).length, a.length),
+    sourced: rate(a.filter((r) => r.citations.some((c) => c.own)).length, a.length),
+    searched: rate(a.filter((r) => (r.searchCalls ?? 0) > 0).length, a.length),
+    rank: { average: ranks.length ? Math.round((ranks.reduce((x, y) => x + y, 0) / ranks.length) * 100) / 100 : null, n: ranks.length },
+  };
+}
+
+function groups<K>(rows: AiResponse[], key: (r: AiResponse) => K): Array<[K, AiResponse[]]> {
+  const m = new Map<string, [K, AiResponse[]]>();
+  for (const r of rows) {
+    const k = key(r); const s = JSON.stringify(k);
+    if (!m.has(s)) m.set(s, [k, []]);
+    m.get(s)![1].push(r);
+  }
+  return [...m.values()].map(([k, l]) => [k, l.filter((r) => r.status !== 'failed')] as [K, AiResponse[]]).filter(([, l]) => l.length)
+    .sort((a, b) => b[1].length - a[1].length);
+}
+
+const LIMITATIONS = [
+  'Answers come from the providers’ APIs with web search. The apps people use can answer differently: they know the person, remember earlier chats and may use other models.',
+  'A mention is the brand’s name, an alias or a domain in the answer’s text, as written. A misspelling isn’t found, and a mention isn’t a recommendation: the answer may mention the brand to advise against it.',
+  'A rank is only given when the answer is a numbered list.',
+  'Each question was asked once per run: answers vary from one asking to the next, so compare over several runs.',
+];
+
+function visibility(list: AiResponse[], qp: Q, now: number): AiVisibility {
+  const { w, rows } = scoped(list, qp, now);
+  const days = groups(rows, (r) => Math.floor(Date.parse(r.at) / DAY) * DAY).sort((a, b) => a[0] - b[0]);
+  return {
+    from: new Date(w.from).toISOString(), to: new Date(w.to).toISOString(),
+    ...metrics(rows),
+    failed: rows.filter((r) => r.status === 'failed').length,
+    byProvider: groups(rows, (r) => r.provider).map(([provider, l]) => ({ provider, ...metrics(l) })),
+    byModel: groups(rows, (r) => [r.provider, r.model] as const).map(([[provider, model], l]) => ({ provider, model, ...metrics(l) })),
+    byTopic: groups(rows, (r) => r.topic).map(([topic, l]) => ({ topic, ...metrics(l) })),
+    byPrompt: groups(rows, (r) => r.promptId).map(([promptId, l]) => ({ promptId, prompt: l[l.length - 1].prompt, ...metrics(l) })),
+    series: {
+      bucketSeconds: 86400,
+      points: days.map(([t, l]) => ({ t: new Date(t).toISOString(), responses: l.length, mentioned: l.filter((r) => r.facts?.brandMentioned).length, cited: l.filter((r) => r.facts?.brandCited).length })),
+    },
+    limitations: LIMITATIONS,
+  };
+}
+
+function citationReport(s: Settings, list: AiResponse[], qp: Q, now: number): AiCitationReport {
+  const { w, rows } = scoped(list, qp, now);
+  const answered = rows.filter((r) => r.status !== 'failed');
+  const n = answered.length;
+  const share = (x: number) => rate(x, n).rate;
+  const tally = (key: (c: AiResponseCitation) => string | null) => {
+    const m = new Map<string, { responses: Set<string>; inline: Set<string>; c: AiResponseCitation }>();
+    for (const r of answered) for (const c of r.citations) {
+      const k = key(c); if (k == null) continue;
+      const t = m.get(k) ?? { responses: new Set(), inline: new Set(), c };
+      t.responses.add(r.id); if (c.inline) t.inline.add(r.id);
+      m.set(k, t);
+    }
+    return [...m.entries()].sort((a, b) => b[1].responses.size - a[1].responses.size || a[0].localeCompare(b[0])).slice(0, 50);
+  };
+  const names = new Map(s.competitors.map((c) => [c.id, c.name]));
+  const comp = tally((c) => c.competitorId);
+  return {
+    from: new Date(w.from).toISOString(), to: new Date(w.to).toISOString(), responses: n, citing: answered.filter((r) => r.citations.length).length,
+    domains: tally((c) => new URL(c.url).hostname.replace(/^www\./, '')).map(([host, t]) => ({
+      host, own: !!t.c.own, competitorId: t.c.competitorId, competitor: t.c.competitorId ? names.get(t.c.competitorId) ?? null : null,
+      responses: t.responses.size, inline: t.inline.size, share: share(t.responses.size),
+    })),
+    ownPages: tally((c) => (c.own ? c.url : null)).map(([url, t]) => ({ url, path: new URL(url).pathname, title: t.c.title, responses: t.responses.size, inline: t.inline.size })),
+    competitors: s.competitors.map((c) => {
+      const t = comp.find(([id]) => id === c.id)?.[1];
+      return { id: c.id, name: c.name, responses: t?.responses.size ?? 0, inline: t?.inline.size ?? 0, share: share(t?.responses.size ?? 0) };
+    }),
+  };
+}
+
+// ---------------------------------------------------------------- runs
+
+const LIVE = (s: AiSearchRun['status']) => s === 'queued' || s === 'running';
+
+function runOf(run: StoredRun, now: number): AiSearchRunDetail {
+  const ex = execsOf(run);
+  const counts = { queued: 0, running: 0, done: 0, failed: 0, skipped_budget: 0, cancelled: 0, total: ex.length };
+  const executions: AiSearchExecution[] = ex.map((e) => {
+    const status = statusOf(e, now);
+    counts[status]++;
+    const u = usageOf(e);
+    const done = status === 'done';
+    return {
+      id: uuidOf(10, hash(e.run.seed, e.i, e.run.at)), promptId: e.prompt.id, prompt: e.prompt.text, provider: e.provider, model: e.model, status,
+      attempts: status === 'queued' || status === 'cancelled' ? 0 : 1, costUsd: done ? usdOf(e.model, u.input, u.output, u.searches) : null,
+      inputTokens: done ? u.input : null, outputTokens: done ? u.output : null, searchCalls: done ? u.searches : null,
+      errorCode: status === 'failed' ? 'timeout' : null, error: status === 'failed' ? 'The provider didn’t answer in time' : null,
+      startedAt: now >= e.start && status !== 'cancelled' ? new Date(e.start).toISOString() : null,
+      finishedAt: done || status === 'failed' ? new Date(e.finish).toISOString() : null,
+    };
+  });
+  const finished = counts.queued + counts.running === 0;
+  const status: AiSearchRun['status'] = !finished ? (counts.running || counts.done || counts.failed ? 'running' : 'queued')
+    : run.cancelledAt != null ? 'cancelled' : counts.done === 0 ? 'failed' : counts.done < counts.total ? 'partial' : 'done';
+  const cost = executions.reduce((a, e) => a + (e.costUsd ?? 0), 0);
+  const last = Math.max(...ex.map((e) => (statusOf(e, now) === 'cancelled' ? run.cancelledAt ?? 0 : e.finish)));
+  return {
+    id: run.id, trigger: run.trigger, requestedBy: run.requestedBy, status, counts, costUsd: Math.round(cost * 1e6) / 1e6,
+    createdAt: new Date(run.at).toISOString(), finishedAt: finished ? new Date(last).toISOString() : null, executions,
+  };
+}
+
+/** The most a question can cost (backend: cost.ts reservation(): 40k input, 6k output, 4 searches). */
+const reserveUsd = (model: string) => usdOf(model, 40_000, 6_000, 4);
+
+function plan(s: ProjectState, promptIds: string[] | null) {
+  const prompts = s.prompts.filter((p) => !p.deleted && (promptIds ? promptIds.includes(p.id) : p.enabled));
+  const avail = availableModels();
+  const models = s.settings.providers.filter((m) => m.enabled && avail.some((a) => a.provider === m.provider && a.models.includes(m.model)));
+  return { prompts, models };
+}
+
+function estimate(s: ProjectState, promptIds: string[] | null): AiSearchEstimate {
+  const { prompts, models } = plan(s, promptIds);
+  const byModel = models.map((m) => {
+    const each = reserveUsd(m.model);
+    return { provider: m.provider, model: m.model, questions: prompts.length, maxUsd: each == null ? null : Math.round(each * prompts.length * 100) / 100, maxTokens: 46_000 * prompts.length };
+  });
+  const priced = byModel.every((m) => m.maxUsd != null);
+  return { questions: prompts.length * models.length, maxUsd: priced ? Math.round(byModel.reduce((a, m) => a + (m.maxUsd ?? 0), 0) * 100) / 100 : null, byModel };
+}
+
+/** The next scheduled run: the first whole hour ahead at the settings' hour (and weekday) in its time zone. */
+function nextRunAt(st: Settings, now: number): string | null {
+  if (!st.enabled || st.schedule === 'off') return null;
+  const f = new Intl.DateTimeFormat('en-US', { timeZone: st.tz, hour: 'numeric', hourCycle: 'h23', weekday: 'short' });
+  const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  for (let t = Math.ceil(now / 3600e3) * 3600e3, k = 0; k < 24 * 8; t += 3600e3, k++) {
+    const parts = Object.fromEntries(f.formatToParts(new Date(t)).map((p) => [p.type, p.value]));
+    if (Number(parts.hour) === st.hour && (st.schedule === 'daily' || days.indexOf(parts.weekday) === st.weekday)) return new Date(t).toISOString();
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------- the API
+
+function settingsView(s: ProjectState, now: number): AiSearchSettings {
+  const { updatedBy, updatedAt, ...input } = s.settings;
+  const month = new Date(now).toISOString().slice(0, 7);
+  const spent = answers(s.settings, s.runs, now).filter((a) => a.at.startsWith(month)).reduce((x, a) => x + (a.costUsd ?? 0), 0);
+  return {
+    ...input, installEnabled: aiSearchOn(), available: availableModels(),
+    usage: { month, spentUsd: Math.round(spent * 100) / 100, capUsd: input.projectCapUsd }, suspended: null,
+    nextRunAt: aiSearchOn() ? nextRunAt(s.settings, now) : null, updatedBy, updatedAt,
+  };
+}
+
+const text = (v: unknown, what: string, max: number) => {
+  if (typeof v !== 'string') throw new AiSearchMockError(400, `${what} must be text`);
+  if (v.trim().length > max) throw new AiSearchMockError(400, `${what} is at most ${max} characters`);
+  return v.trim();
+};
+const country = (v: unknown) => {
+  const c = typeof v === 'string' ? v.trim().toUpperCase() : '';
+  if (!/^[A-Z]{2}$/.test(c)) throw new AiSearchMockError(400, `"${String(v)}" isn’t a two-letter country code (ISO 3166), e.g. SE`);
+  return c;
+};
+const domain = (v: unknown) => {
+  const raw = typeof v === 'string' ? v.trim() : '';
+  let host = '';
+  try { host = new URL(/^[a-z]+:\/\//i.test(raw) ? raw : `https://${raw}`).hostname.toLowerCase(); } catch { /* below */ }
+  if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host)) throw new AiSearchMockError(400, `"${raw}" isn’t a domain`);
+  return host;
+};
+
+function saveSettings(s: ProjectState, b: Partial<AiSearchSettingsInput>, email: string, now: number) {
+  const n: Settings = { ...s.settings };
+  if (b.brand !== undefined) n.brand = text(b.brand, 'The brand', 100);
+  if (b.aliases !== undefined) n.aliases = b.aliases.map((a) => text(a, 'An alias', 100)).filter(Boolean).slice(0, 10);
+  if (b.domains !== undefined) n.domains = [...new Set(b.domains.map(domain))];
+  if (b.location !== undefined) n.location = b.location ? { country: country(b.location.country), ...(b.location.city?.trim() ? { city: text(b.location.city, 'The city', 100) } : {}) } : null;
+  if (b.competitors !== undefined) {
+    if (b.competitors.length > 20) throw new AiSearchMockError(400, 'competitors: at most 20');
+    n.competitors = b.competitors.map((c, i) => {
+      const name = text(c.name, 'A competitor’s name', 100);
+      if (!name) throw new AiSearchMockError(400, 'Each competitor needs a name');
+      return { id: c.id ?? uuidOf(11, now, i), name, aliases: (c.aliases ?? []).map((a) => text(a, `${name}: an alias`, 100)).filter(Boolean), domains: (c.domains ?? []).map(domain) };
+    });
+  }
+  if (b.providers !== undefined) {
+    if (b.providers.length > 6) throw new AiSearchMockError(400, 'providers: at most 6 models');
+    n.providers = b.providers;
+  }
+  if (b.schedule !== undefined) {
+    if (!['off', 'daily', 'weekly'].includes(b.schedule)) throw new AiSearchMockError(400, 'schedule must be off, daily or weekly');
+    n.schedule = b.schedule;
+  }
+  if (b.weekday !== undefined) n.weekday = b.weekday;
+  if (b.hour !== undefined) n.hour = b.hour;
+  if (b.tz !== undefined) n.tz = b.tz;
+  if (b.projectCapUsd !== undefined) {
+    if (b.projectCapUsd !== null && !(b.projectCapUsd > 0)) throw new AiSearchMockError(400, 'The project cap must be more than $0, or none');
+    n.projectCapUsd = b.projectCapUsd;
+  }
+  if (b.enabled !== undefined) n.enabled = b.enabled;
+  if (n.enabled) {
+    if (!aiSearchOn()) throw new AiSearchMockError(409, 'AI search is off for this WGO: an admin turns it on');
+    if (!n.brand) throw new AiSearchMockError(400, 'Name the brand to look for before turning monitoring on');
+    const avail = availableModels();
+    if (!n.providers.some((m) => m.enabled && avail.some((a) => a.provider === m.provider && a.models.includes(m.model)))) {
+      throw new AiSearchMockError(400, 'Pick at least one model to ask before turning monitoring on');
+    }
+  }
+  s.settings = { ...n, updatedBy: email, updatedAt: new Date(now).toISOString() };
+}
+
+function promptInput(b: Partial<AiPromptInput>, p: Partial<AiPrompt>) {
+  if (b.text !== undefined) {
+    p.text = text(b.text, 'The question', 500);
+    if (!p.text) throw new AiSearchMockError(400, 'Write the question');
+  }
+  if (b.topic !== undefined) p.topic = b.topic ? text(b.topic, 'The topic', 80) || null : null;
+  if (b.language !== undefined) p.language = b.language || null;
+  if (b.market !== undefined) p.market = b.market ? country(b.market) : null;
+  if (b.enabled !== undefined) p.enabled = !!b.enabled;
+}
+
+export function aiSearchApi(pid: string, owner: boolean, email: string, method: string, parts: string[], body: unknown, qp: Q, now = Date.now()): unknown {
+  const [, , , what, id, action] = parts; // projects, {pid}, ai-search, what, id, action
+  const { all, s } = stateOf(pid, now);
+  const commit = () => { all[pid] = s; save(all); };
+  if (method !== 'GET' && !owner) throw new AiSearchMockError(403, 'Only project owners can do that');
+
+  if (what === 'settings' && !id) {
+    if (method === 'PATCH') { saveSettings(s, (body ?? {}) as Partial<AiSearchSettingsInput>, email, now); commit(); }
+    return settingsView(s, now);
+  }
+
+  if (what === 'prompts') {
+    const live = s.prompts.filter((p) => !p.deleted);
+    if (!id && method === 'GET') return live.map(({ deleted: _, ...p }) => p);
+    if (!id && method === 'POST') {
+      if (live.length >= MAX_PROMPTS) throw new AiSearchMockError(400, `At most ${MAX_PROMPTS} questions per project`);
+      const at = new Date(now).toISOString();
+      const p: AiPrompt = { id: uuidOf(12, now, live.length), text: '', topic: null, language: null, market: null, enabled: true, source: 'manual', createdBy: email, createdAt: at, updatedAt: at };
+      promptInput((body ?? {}) as AiPromptInput, p);
+      if (!p.text) throw new AiSearchMockError(400, 'Write the question');
+      s.prompts.push(p); commit();
+      return p;
+    }
+    const p = live.find((x) => x.id === id);
+    if (!p) throw new AiSearchMockError(404, 'Question not found');
+    if (method === 'PATCH') { promptInput((body ?? {}) as Partial<AiPromptInput>, p); p.updatedAt = new Date(now).toISOString(); commit(); const { deleted: _, ...out } = p; return out; }
+    if (method === 'DELETE') { p.deleted = true; commit(); return { ok: true }; }
+  }
+
+  if (what === 'runs') {
+    const ids = qp('promptIds')?.split(',').filter(Boolean) ?? null;
+    if (id === 'estimate' && method === 'GET') return estimate(s, ids);
+    if (!id && method === 'GET') return [...s.runs].reverse().slice(0, Number(qp('limit')) || 20).map((r) => { const { executions: _, ...run } = runOf(r, now); return run; });
+    if (!id && method === 'POST') {
+      if (!aiSearchOn() || !s.settings.enabled) throw new AiSearchMockError(409, 'Monitoring is off for this project: turn it on in Setup');
+      if (s.runs.some((r) => LIVE(runOf(r, now).status))) throw new AiSearchMockError(409, 'A run is going already');
+      const b = (body ?? {}) as { promptIds?: string[] };
+      const { prompts, models } = plan(s, b.promptIds ?? null);
+      if (!prompts.length || !models.length) throw new AiSearchMockError(400, prompts.length ? 'No model to ask: pick one in Setup' : 'No question to ask: add one first');
+      const run: StoredRun = {
+        id: uuidOf(13, now), trigger: 'manual', requestedBy: email, at: now, seed: hash(now) % 100_000, cancelledAt: null,
+        prompts: prompts.map((p) => ({ id: p.id, text: p.text, topic: p.topic, language: p.language, market: p.market })), models: models.map(({ provider, model }) => ({ provider, model })),
+      };
+      s.runs.push(run); commit();
+      const { executions: _, ...out } = runOf(run, now);
+      return out;
+    }
+    const run = s.runs.find((r) => r.id === id);
+    if (!run) throw new AiSearchMockError(404, 'Run not found');
+    if (action === 'cancel' && method === 'POST') {
+      if (LIVE(runOf(run, now).status)) { run.cancelledAt = now; commit(); }
+      const { executions: _, ...out } = runOf(run, now);
+      return out;
+    }
+    if (!action && method === 'GET') return runOf(run, now);
+  }
+
+  if (method === 'GET' && !id && (what === 'responses' || what === 'visibility' || what === 'citations')) {
+    const list = answers(s.settings, s.runs, now);
+    if (what === 'visibility') return visibility(list, qp, now);
+    if (what === 'citations') return citationReport(s.settings, list, qp, now);
+    const { rows } = scoped(list, qp, now);
+    const before = qp('before') ? Date.parse(qp('before')!) : Infinity;
+    const limit = Math.min(Math.max(Number(qp('limit')) || 20, 1), 100);
+    return rows.filter((r) => Date.parse(r.at) < before).sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || a.id.localeCompare(b.id)).slice(0, limit);
+  }
+  throw new AiSearchMockError(404, 'Not found');
+}

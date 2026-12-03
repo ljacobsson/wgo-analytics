@@ -39,7 +39,7 @@ function SwitchCard({ on }: { on: boolean }) {
           cite the project. Each provider runs on your own API key, with a monthly budget you set here. Only the questions and the search options (model,
           approximate location, language) are sent, never visitor data.
         </p>
-        <p className="text-fg">This version of WGO stores provider keys and budgets, but doesn’t ask providers anything yet.</p>
+        <p>Each project turns monitoring on, names its brand and picks the models to ask in its own Setup tab.</p>
       </div>
     </Card>
   );

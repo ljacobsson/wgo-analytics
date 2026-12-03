@@ -27,6 +27,7 @@ import * as ADS from './googleAds';
 import * as LH from './lighthouse';
 import { aiTraffic } from './aiTraffic';
 import * as AIS from './aiSearchInstall';
+import * as AIP from './aiSearch';
 
 interface Db { budgets?: Budget[]; suppressions?: Record<string, ErrorSuppression[]>; projects: Project[]; members: Record<string, Member[]>; devices?: Device[]; triggers?: Record<string, Trigger[]>; integrations?: Record<string, SlackIntegration[]>; kiosks?: Record<string, Kiosk[]>; views?: Record<string, SavedView[]>; goals?: Record<string, Goal[]>; clickAliases?: Record<string, ClickAlias[]>; uptime?: Record<string, UP.MockCheck[]>; recordingSettings?: Record<string, RecordingSettings>; destinations?: MockDestination[] }
 /** A saved destination: a project's (projectId) or an account's (owner). Slack channels note their workspace. */
@@ -567,6 +568,13 @@ export function handleApi(method: string, url: URL, body: unknown, email: string
         return SR.siteReviewApi(pid, project.role === 'owner', email, method, parts, body, qp, { enabled: FIX.features().siteReview, fixAgent: FIX.fixEnabled(pid), runSummary: (id) => FIX.runSummary(pid, id) });
       } catch (e) {
         if (e instanceof SR.SiteMockError) throw new MockHttpError(e.status, e.message);
+        throw e;
+      }
+    case 'ai-search':
+      try {
+        return AIP.aiSearchApi(pid, project.role === 'owner', email, method, parts, body, qp, now);
+      } catch (e) {
+        if (e instanceof AIP.AiSearchMockError) throw new MockHttpError(e.status, e.message);
         throw e;
       }
     case 'http-errors': return D.httpErrors(from, to, limit);

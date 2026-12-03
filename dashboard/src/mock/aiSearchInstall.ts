@@ -18,15 +18,27 @@ interface State { enabled: boolean; providers: Partial<Record<AiProviderId, Save
 const KEY = 'wgo.mock.aiSearchInstall';
 const MODELS = ['gpt-4.1', 'gpt-4.1-mini', 'gpt-5', 'gpt-5-mini'];
 /** WGO's list prices for the mock's models (backend: providers/openai.ts) */
-const LIST: Record<string, AiModelPrices> = {
+export const LIST: Record<string, AiModelPrices> = {
   'gpt-4.1': { inputPerMTok: 2, outputPerMTok: 8, perSearch: 0.01 },
   'gpt-4.1-mini': { inputPerMTok: 0.4, outputPerMTok: 1.6, perSearch: 0.0132 },
   'gpt-5': { inputPerMTok: 1.25, outputPerMTok: 10, perSearch: 0.01 },
   'gpt-5-mini': { inputPerMTok: 0.25, outputPerMTok: 2, perSearch: 0.01 },
 };
 
+/** ?mock_aisearch in a fresh browser: an OpenAI key with two models and a $25 budget is saved already. */
+const demo = (): State['providers'] => {
+  const at = new Date(Date.now() - 20 * 86400e3).toISOString();
+  return {
+    openai: {
+      enabled: true, models: [{ id: 'gpt-5-mini', prices: null }, { id: 'gpt-4.1-mini', prices: null }], budget: { unit: 'usd', limit: 25 }, alertAt: [0.5, 0.8, 1],
+      hint: 'x7Qa', setBy: 'admin@example.com', setAt: at, updatedBy: 'admin@example.com', updatedAt: at,
+    },
+  };
+};
 const load = (): State => {
-  try { return { enabled: false, providers: {}, ...(JSON.parse(localStorage.getItem(KEY) ?? '{}') as Partial<State>) }; } catch { return { enabled: false, providers: {} }; }
+  const stored = localStorage.getItem(KEY);
+  if (!stored && new URLSearchParams(location.search).has('mock_aisearch')) return { enabled: true, providers: demo() };
+  try { return { enabled: false, providers: {}, ...(JSON.parse(stored ?? '{}') as Partial<State>) }; } catch { return { enabled: false, providers: {} }; }
 };
 const save = (s: State) => localStorage.setItem(KEY, JSON.stringify(s));
 
@@ -51,6 +63,15 @@ function config(p: AiProviderId, s: Saved | undefined): AiProviderConfig {
 function view(): AiSearchInstall {
   const s = load();
   return { enabled: aiSearchOn(), providers: AI_PROVIDERS.map((p) => config(p.id, s.providers[p.id])) };
+}
+
+/** The provider models projects can pick: saved, enabled providers (AiSearchSettings.available). */
+export function availableModels(): Array<{ provider: AiProviderId; label: string; models: string[] }> {
+  const s = load();
+  return AI_PROVIDERS.flatMap((p) => {
+    const saved = s.providers[p.id];
+    return saved?.enabled ? [{ provider: p.id, label: p.label, models: saved.models.map((m) => m.id) }] : [];
+  });
 }
 
 const isProvider = (p: string | undefined): p is AiProviderId => AI_PROVIDERS.some((x) => x.id === p);

@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { BotMessageSquare, Info } from 'lucide-react';
 import type { AiTrafficReport, AiTrafficRow, Filter, Goal } from '../api/contract';
-import { useAiTraffic, useGoals, useMe } from '../api/hooks';
+import { useAiTraffic, useFeatures, useGoals, useMe } from '../api/hooks';
 import { TimeChart } from '../charts/TimeChart';
 import { BarList } from '../charts/BarList';
 import { aiSourceLabel } from '../lib/aiSources';
@@ -12,31 +12,59 @@ import { pageHref, useRoute, useSetParams } from '../lib/router';
 import { useTime } from '../lib/time';
 import { Card, CardHeader, EmptyState, ErrorState, Segmented, Skeleton } from '../ui/kit';
 import { AiSearchAdmin } from './aiSearch/Providers';
+import { Prompts } from './aiSearch/Prompts';
+import { ProjectSetup } from './aiSearch/Setup';
+import { Visibility } from './aiSearch/Visibility';
 import { fmtRate } from './Goals';
 import { Kpi } from './Search';
 
 /**
  * AI search: visits that came from AI assistants (ChatGPT, Claude, Perplexity, Gemini…), next to organic search and
- * all traffic. Admins also get Setup: the install's switch and AI provider keys and budgets. Monitoring what
- * assistants answer comes later as more tabs.
+ * all traffic; and, when an admin turned AI search on, what assistants answer to the project's questions (Visibility,
+ * Questions) and its settings (Setup: owners; admins also manage the provider keys and budgets there).
  */
 
-type Tab = 'traffic' | 'setup';
+type Tab = 'traffic' | 'visibility' | 'prompts' | 'setup';
 
 const COLORS = ['var(--s1)', 'var(--s5)', 'var(--s3)', 'var(--s7)', 'var(--s2)', 'var(--s6)', 'var(--s4)', 'var(--s8)'];
 const ratio = (a: number, b: number) => (b ? a / b : null);
 
 export function AiSearchPage() {
   const admin = !!useMe().data?.admin;
+  const on = useFeatures().aiSearch;
+  const owner = useProject().project.role === 'owner';
   const route = useRoute(); const set = useSetParams();
-  const tab: Tab = admin && route.params.get('tab') === 'setup' ? 'setup' : 'traffic';
+  const tabs: Array<{ value: Tab; label: string }> = [
+    { value: 'traffic', label: 'Traffic' },
+    ...(on ? [{ value: 'visibility' as const, label: 'Visibility' }, { value: 'prompts' as const, label: 'Questions' }] : []),
+    ...((on && owner) || admin ? [{ value: 'setup' as const, label: 'Setup' }] : []),
+  ];
+  const asked = route.params.get('tab');
+  const tab: Tab = tabs.find((t) => t.value === asked)?.value ?? 'traffic';
   return (
     <div className="space-y-4">
-      {admin && (
-        <Segmented<Tab> value={tab} onChange={(t) => set({ tab: t === 'traffic' ? null : t })}
-          options={[{ value: 'traffic', label: 'Traffic' }, { value: 'setup', label: 'Setup' }]} />
-      )}
-      {tab === 'setup' ? <AiSearchAdmin /> : <Traffic />}
+      {tabs.length > 1 && <Segmented<Tab> value={tab} onChange={(t) => set({ tab: t === 'traffic' ? null : t, prompt: null, run: null, model: null, topic: null })} options={tabs} />}
+      {tab === 'visibility' ? <Visibility />
+        : tab === 'prompts' ? <Prompts />
+          : tab === 'setup' ? <Setup project={on && owner} admin={admin} />
+            : <Traffic />}
+    </div>
+  );
+}
+
+function Setup({ project, admin }: { project: boolean; admin: boolean }) {
+  if (!admin) return <ProjectSetup />;
+  if (!project) return <AiSearchAdmin />;
+  return (
+    <div className="space-y-8">
+      <ProjectSetup />
+      <section className="space-y-3">
+        <div className="max-w-[920px]">
+          <h2 className="text-[15px] font-semibold tracking-tight">AI providers for this WGO</h2>
+          <p className="text-[12.5px] text-muted">Only admins see this: the keys, models and budgets every project shares.</p>
+        </div>
+        <AiSearchAdmin />
+      </section>
     </div>
   );
 }

@@ -1,0 +1,147 @@
+import { Fragment, type ReactNode } from 'react';
+import type { AiExecutionStatus, AiRate, AiResponse, AiSearchRun } from '../../api/contract';
+import { cn, fmtNum } from '../../lib/format';
+import { Card } from '../../ui/kit';
+import { InfoTip } from '../../ui/InfoTip';
+import { fmtRate } from '../Goals';
+
+/** Pieces the AI search tabs share: rates with what they're a share of, run states, and an answer's text. */
+
+export const MIN_ANSWERS = 5;
+
+export const RUN_STATUS: Record<AiSearchRun['status'], string> = {
+  queued: 'Waiting', running: 'Asking', done: 'Done', partial: 'Done, some failed', failed: 'Failed', cancelled: 'Cancelled',
+};
+export const EXEC_STATUS: Record<AiExecutionStatus, string> = {
+  queued: 'Waiting', running: 'Asking', done: 'Answered', failed: 'Failed', skipped_budget: 'Skipped: over budget', cancelled: 'Cancelled',
+};
+export const RUN_TRIGGER: Record<AiSearchRun['trigger'], string> = { scheduled: 'scheduled', manual: 'Run now', mcp: 'from an AI assistant' };
+export const isLiveRun = (s: AiSearchRun['status']) => s === 'queued' || s === 'running';
+
+export const usd = (n: number | null | undefined) => (n == null ? '–' : n === 0 ? '$0' : n < 0.01 ? '< $0.01' : `$${n.toFixed(2)}`);
+
+/** "42%", or "–" when there are too few answers to say. */
+export const rateText = (r: AiRate) => (r.rate == null ? '–' : fmtRate(r.rate));
+/** "21 of 50 answers" */
+export const ofText = (r: AiRate) => `${fmtNum(r.numerator)} of ${fmtNum(r.denominator)}`;
+
+/** A share with its counts; under MIN_ANSWERS answers it shows the counts only. */
+export function RateTile({ label, r, tip, sub }: { label: string; r: AiRate; tip?: ReactNode; sub?: ReactNode }) {
+  return (
+    <Card className="p-4">
+      <div className="flex items-center gap-1 text-[12px] font-medium text-muted">{label}{tip && <InfoTip label={`About ${label.toLowerCase()}`}>{tip}</InfoTip>}</div>
+      <div className="mt-1.5 text-[22px] font-semibold tracking-tight tnum">{r.rate == null ? <span className="text-faint">–</span> : fmtRate(r.rate)}</div>
+      <div className="mt-0.5 text-[12px] text-faint">
+        {r.denominator === 0 ? 'no answers yet' : `${ofText(r)} answers`}{r.denominator > 0 && r.rate == null ? `, too few to give a share (${MIN_ANSWERS} needed)` : ''}
+        {sub && <>{'; '}{sub}</>}
+      </div>
+    </Card>
+  );
+}
+
+/** A rate in a table cell: the share, and the counts beside it in fainter text. */
+export function RateCell({ r, className }: { r: AiRate; className?: string }) {
+  return (
+    <span className={cn('text-right tnum', className)} title={`${ofText(r)} answers`}>
+      {r.rate == null ? <span className="text-faint">{r.denominator ? `${r.numerator}/${r.denominator}` : '–'}</span> : fmtRate(r.rate)}
+    </span>
+  );
+}
+
+// ---------------------------------------------------------------- answer text
+
+/**
+ * An answer's text. It's third-party content: shown as text with a little Markdown (paragraphs, numbered and bulleted
+ * lists, headings, bold), links only to http(s) and marked nofollow, nothing else interpreted. The citation markers
+ * providers put in the text ("([site](url))") become a small link to the site.
+ */
+export function AnswerText({ text, className }: { text: string; className?: string }) {
+  const blocks: Array<{ kind: 'p' | 'ol' | 'ul' | 'h'; lines: string[]; start?: number }> = [];
+  let gap = false;
+  for (const raw of text.replace(/\r/g, '').split('\n')) {
+    const line = raw.trimEnd();
+    if (!line.trim()) { gap = true; continue; }
+    const last = blocks[blocks.length - 1];
+    const indented = /^\s{2,}/.test(line);
+    const ol = /^\s{0,3}(?:#{1,6}\s+)?(\*\*)?(\d{1,3})[.)]\s+(.*)$/.exec(line);
+    const ul = /^\s*[-*•]\s+(.*)$/.exec(line);
+    const h = /^\s{0,3}#{1,6}\s+(.*)$/.exec(line);
+    if (ol) {
+      const body = (ol[1] ?? '') + ol[3];
+      if (last?.kind === 'ol') last.lines.push(body); // numbered items, even with blank lines between them
+      else blocks.push({ kind: 'ol', lines: [body], start: Number(ol[2]) });
+    } else if (ul && indented && last?.kind === 'ol') last.lines[last.lines.length - 1] += `\n• ${ul[1]}`;
+    else if (ul) {
+      if (last?.kind === 'ul' && !gap) last.lines.push(ul[1]);
+      else blocks.push({ kind: 'ul', lines: [ul[1]] });
+    } else if (h) blocks.push({ kind: 'h', lines: [h[1]] });
+    else if (last?.kind === 'ol' && (!gap || indented)) last.lines[last.lines.length - 1] += ` ${line.trim()}`;
+    else if (last?.kind === 'p' && !gap) last.lines.push(line.trim());
+    else blocks.push({ kind: 'p', lines: [line.trim()] });
+    gap = false;
+  }
+  return (
+    <div className={cn('space-y-2 text-[13px] leading-relaxed', className)}>
+      {blocks.map((b, i) => b.kind === 'ol'
+        ? <ol key={i} start={b.start} className="list-decimal space-y-1.5 pl-6">{b.lines.map((l, j) => <li key={j}>{multiline(l)}</li>)}</ol>
+        : b.kind === 'ul'
+          ? <ul key={i} className="list-disc space-y-1 pl-5">{b.lines.map((l, j) => <li key={j}>{inline(l)}</li>)}</ul>
+          : b.kind === 'h'
+            ? <p key={i} className="font-semibold">{inline(b.lines[0])}</p>
+            : <p key={i}>{b.lines.map((l, j) => <Fragment key={j}>{j > 0 && ' '}{inline(l)}</Fragment>)}</p>)}
+    </div>
+  );
+}
+
+/** An item with sub-bullets ("\n• …") under it. */
+function multiline(l: string): ReactNode {
+  const [head, ...subs] = l.split('\n• ');
+  return subs.length
+    ? <>{inline(head)}<ul className="mt-1 list-disc space-y-0.5 pl-5 text-muted">{subs.map((s, k) => <li key={k}>{inline(s)}</li>)}</ul></>
+    : inline(head);
+}
+
+const LINK_REL = 'nofollow noopener noreferrer ugc';
+const hostOf = (url: string) => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return url; } };
+
+/** **bold**, citation markers ([site](url)) and links [text](url) in one line; everything else is plain text. */
+function inline(text: string): ReactNode[] {
+  const out: ReactNode[] = [];
+  const re = /(\(\s*\[[^\]\n]*\]\((https?:\/\/[^)\s]+)\)\s*\)|\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)|\*\*([^*]+)\*\*)/g;
+  let last = 0, k = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text))) {
+    if (m.index > last) out.push(text.slice(last, m.index));
+    if (m[2]) {
+      out.push(<a key={k++} href={m[2]} target="_blank" rel={LINK_REL} title={m[2]}
+        className="ml-0.5 whitespace-nowrap rounded px-1 text-[11px] text-accent hover:underline">{hostOf(m[2])}</a>);
+    } else if (m[4]) {
+      out.push(<a key={k++} href={m[4]} target="_blank" rel={LINK_REL} title={m[4]} className="text-accent hover:underline">{m[3]}</a>);
+    } else out.push(<strong key={k++} className="font-semibold">{m[5]}</strong>);
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) out.push(text.slice(last));
+  return out;
+}
+
+// ---------------------------------------------------------------- facts
+
+/** What WGO found in an answer, as plain text: "Mentioned, 2nd in a list. Cited." */
+export function FactsLine({ a, className }: { a: AiResponse; className?: string }) {
+  if (a.status === 'failed') return <span className={cn('text-bad', className)}>No answer{a.errorCode ? ` (${a.errorCode.replace(/_/g, ' ')})` : ''}</span>;
+  if (!a.facts) return <span className={cn('text-faint', className)}>Not checked: no brand was set when it was asked</span>;
+  const f = a.facts;
+  return (
+    <span className={className}>
+      {f.brandMentioned ? <span className="text-good">Mentioned</span> : <span className="text-muted">Not mentioned</span>}
+      {f.brandRank != null && <span className="text-muted">, {ordinal(f.brandRank)} in a numbered list</span>}
+      <span className="text-faint">{' · '}</span>
+      {f.brandCited ? <span className="text-good">Your site cited</span> : <span className="text-muted">Your site not cited</span>}
+    </span>
+  );
+}
+
+export function ordinal(n: number): string {
+  const s = n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th';
+  return `${n}${s}`;
+}
