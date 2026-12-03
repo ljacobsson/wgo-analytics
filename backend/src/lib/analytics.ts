@@ -794,11 +794,12 @@ const SCOPE_TABLE = {
   spans: { table: 'spans', time: 'start_time', json: [['attributes', 'attributes.', false], ['resource', 'resource.', false]] },
   metrics: { table: 'metric_points', time: 'ts', json: [['attributes', 'attributes.', false]] },
   checks: { table: 'checks', time: 'ts', json: [] },
+  lighthouse: { table: 'lighthouse', time: 'ts', json: [] },
 } as const satisfies Record<QueryScope, { table: string; time: string; json: ReadonlyArray<readonly [string, string, boolean]> }>;
 
 function scopeOf(p: Params): QueryScope {
   const s = (p.scope ?? 'events') as QueryScope;
-  if (!Object.hasOwn(SCOPE_TABLE, s)) throw new HttpError(400, 'scope must be events, logs, spans, metrics or checks');
+  if (!Object.hasOwn(SCOPE_TABLE, s)) throw new HttpError(400, 'scope must be events, logs, spans, metrics, checks or lighthouse');
   return s;
 }
 

@@ -178,6 +178,12 @@ trigger** in the filter bar), from any event (**Create trigger from this event**
 - **Uptime checks:** WGO fetches a URL every 1, 5 or 15 minutes from the region it runs in, and checks the status
   code, the timeout and, optionally, text in the body. A check goes down after two failures in a row. Each change
   is a `wgo.uptime` event, so a trigger can send it to Slack or a webhook.
+- **Lighthouse audits (opt-in):** once an owner turns them on, WGO runs Google Lighthouse every day or week on the
+  project's most-viewed pages (5 by default, up to 20) and on up to 10 pinned URLs, on mobile, desktop or both. It
+  runs in WGO's own Lambda with headless Chromium, so nothing is sent to Google. The **Lighthouse** page shows the
+  four category scores, a 30-day trend, lab metrics next to your visitors' real Web Vitals, and the failing audits.
+  Scores are kept for 400 days and can go on a dashboard; failing audits also show up as
+  [site review](#site-review-an-agent-that-reviews-your-website-opt-in) findings. Only public addresses are audited.
 
 ### GitHub Agent: AI fixes for your errors (opt-in)
 
@@ -268,6 +274,13 @@ what visitors actually do. It reports findings you can act on:
 | **Performance** | Pages with poor real-user Web Vitals (from WGO's own data), very heavy pages, large fonts or bundles every page loads |
 | **Broken** | Pages visitors still reach that answer 404, broken links and images, failing requests |
 
+- **Google's side, when it's connected:** with Google Search Console connected, the agent sees each page's clicks,
+  impressions, CTR and average position over the last 28 days Search Console has, and the queries it shows up for;
+  with Google Ads connected, the landing pages of the last 30 days with their cost, clicks and conversions, the ads
+  leading there (headlines and descriptions) and the search terms that clicked them. Next to both, what visitors from
+  Google Search and from Google Ads did on each page (sessions, bounces, goal conversions). Findings have to cite these
+  facts: the query to put in a title, the ad promise a landing page doesn't keep, the paid page visitors leave at once.
+  If Google can't be read during a review, the review goes on without it and its steps say why.
 - **Start one by hand or on a schedule** (daily, weekly or monthly, at an hour in your time zone). Each finding has a
   severity and the page's pageviews, so the list starts with what matters. The Report tab lists each review's new
   findings on their own. A later review checks earlier findings again: fixed ones are marked resolved, dismissed ones
@@ -641,7 +654,7 @@ with it off; installs from before the switch keep what they had). There is no ke
 itself, opens a browser, and you sign in with your WGO account.
 It then sees exactly the projects you're a member of. The tools are:
 - **Setup:** `create_project` creates a project you own and returns its script tag with the new write key filled in, so an assistant can add it to your site's `<head>` in one go. `get_install_snippet` returns the same for an existing project.
-- **Product analytics:** `list_projects`, `get_overview`, `top_clicks`, `top_pages`, `goal_conversions`, `goal_funnel`, `get_retention`, `list_frustration`, `list_errors`, `list_failed_requests`, `explain_change`, `list_releases`, `breakdown`, `web_vitals`, `visitor_locations`, `search_events`, `find_recordings`, `list_uptime_checks`
+- **Product analytics:** `list_projects`, `get_overview`, `top_clicks`, `top_pages`, `goal_conversions`, `goal_funnel`, `get_retention`, `list_frustration`, `list_errors`, `list_failed_requests`, `explain_change`, `list_releases`, `breakdown`, `web_vitals`, `visitor_locations`, `search_events`, `find_recordings`, `list_uptime_checks`, `get_lighthouse`
 - **Click aliases:** `list_click_aliases`, and `set_click_alias`, which gives an autocaptured selector a readable name.
 - **Goals:** `list_goals`, `create_goal`, `update_goal`, `delete_goal` define conversion goals (event filters, optional funnel steps). Goals count from raw events, so a new one has numbers right away.
 - **Triggers (alerts):** `list_triggers` (with the saved destinations a trigger can use: the project's and your own), `preview_trigger`, `create_trigger`, `update_trigger`, `delete_trigger`, and `test_trigger`, which sends a sample notification. `create_destination` and `delete_destination` save and remove webhooks for the project or for yourself. Connecting a Slack channel still happens in the dashboard.
@@ -689,7 +702,7 @@ schema, ask for a command's options only when they use it, and can trim results 
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="dashboard/public/docs/architecture-dark.svg">
-  <img alt="WGO architecture: web apps and OpenTelemetry services send data through CloudFront to an intake Lambda, which queues it in SQS; Lambdas process it and write Parquet to S3; a maintenance Lambda compacts it and rolls it up into Aurora DSQL; the dashboard, widget, kiosks and MCP clients query it through Lambdas running DuckDB, and get live events over a WebSocket API" src="dashboard/public/docs/architecture-light.svg">
+  <img alt="WGO architecture: web apps and OpenTelemetry services send data through CloudFront to an intake Lambda, which queues it in SQS; Lambdas write Parquet to S3; a maintenance Lambda compacts it and rolls it up into Aurora DSQL; the dashboard, widget, kiosks and MCP clients query it through an HTTP API and Lambdas running DuckDB, and get live events over a WebSocket API; scheduled Lambdas send alerts and run uptime checks, and AI agents on Bedrock fix errors with pull requests on GitHub, review the site and plan Google Ads campaigns" src="dashboard/public/docs/architecture-light.svg">
 </picture>
 
 The SDK and OTLP intake answer as soon as the data is queued (a small Lambda behind CloudFront, on a function URL,

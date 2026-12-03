@@ -6,6 +6,7 @@ import { purgeDeletedProjects } from '../lib/purge';
 import { runRetention } from '../lib/retention';
 import { runSearchSync } from '../lib/searchConsole';
 import { detectSites } from '../lib/sites';
+import { refreshDueTargets } from '../lib/lighthouse';
 import { runRerolls, runRollups, runSignalCounts } from '../lib/rollups';
 import { moveLegacyRows, runCompaction } from '../lib/store/maintain';
 import { runVisitorDays } from '../lib/visitors';
@@ -49,6 +50,11 @@ export async function handler(_event: unknown, context: Context): Promise<object
     console.warn('detecting sites failed', err);
     return null;
   });
+  // the pages Lighthouse audits (lib/lighthouse.ts): each enabled project's top pages, picked again daily; after detectSites
+  const lighthouse = await refreshDueTargets(Math.min(deadline, Date.now() + 2 * 60_000)).catch((err) => {
+    console.warn('lighthouse targets failed', err);
+    return null;
+  });
   // Google Search Console numbers of connected projects (lib/searchConsole.ts), every few hours; gets a share of the run
   const search = await runSearchSync(Math.min(deadline, Date.now() + 2 * 60_000)).catch((err) => {
     console.warn('search console sync failed', err);
@@ -56,7 +62,7 @@ export async function handler(_event: unknown, context: Context): Promise<object
   });
   // raw events are only deleted after they are rolled up (and turned into visitor_days); retention waits until rollups have caught up
   const retention = rollups.caughtUp ? await runRetention(deadline, rollups.until, Date.now(), visitors?.until, signals.until) : { done: false, deleted: {} };
-  const result = { legacy, purge, compaction, erasures, rollups, signals, rerolls, budgets, visitors, sites, search, cluster, retention };
+  const result = { legacy, purge, compaction, erasures, rollups, signals, rerolls, budgets, visitors, sites, lighthouse, search, cluster, retention };
   console.log(JSON.stringify(result));
   return result;
 }

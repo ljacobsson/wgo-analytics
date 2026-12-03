@@ -36,6 +36,7 @@ import { SettingsPage } from './pages/Settings';
 import { WidgetPage } from './pages/Widget';
 import { KiosksPage } from './pages/Kiosks';
 import { UptimePage } from './pages/Uptime';
+import { LighthousePage } from './pages/Lighthouse';
 import { CostsPage } from './pages/Costs';
 import { GithubAgentPage } from './pages/FixAgentAdmin';
 import { PullRequestsPage } from './pages/PullRequests';
@@ -97,6 +98,7 @@ function Authed({ email }: { email: string }) {
       case 'widget': return <WidgetPage />;
       case 'kiosks': return <KiosksPage />;
       case 'uptime': return <UptimePage />;
+      case 'lighthouse': return <LighthousePage />;
       case 'sql': return <Suspense fallback={<Skeleton className="h-[70vh]" />}><SqlPage /></Suspense>;
       case 'costs': return <CostsPage />;
       case 'fix-agent': return <GithubAgentPage />;

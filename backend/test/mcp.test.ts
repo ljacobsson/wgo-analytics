@@ -175,6 +175,7 @@ describe('MCP bearer auth', () => {
     const names = msg.result.tools.map((t: { name: string }) => t.name);
     expect(names).toContain('list_projects');
     expect(names).toContain('get_trace');
+    expect(names).toContain('get_lighthouse');
     const find = msg.result.tools.find((t: { name: string }) => t.name === 'find_recordings');
     expect(find.inputSchema.properties.did.items.properties.action.enum).toEqual(['hover', 'click', 'rage_click', 'pageview', 'event', 'error']);
     expect(find.inputSchema.properties.did.items.properties).toHaveProperty('notClicked');

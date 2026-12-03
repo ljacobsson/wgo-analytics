@@ -38,6 +38,7 @@ const ICONS = {
   servers: 'resource/Servers.svg',
   users: 'resource/Users.svg',
   chat: 'resource/Chat.svg',
+  git: 'resource/GitRepository.svg',
   cloudLogo: 'architecture-group/AWSCloudlogo.svg',
   cloudfront: 'architecture-service/AmazonCloudFront.svg',
   apigw: 'architecture-service/AmazonAPIGateway.svg',
@@ -48,8 +49,9 @@ const ICONS = {
   aurora: 'architecture-service/AmazonAurora.svg',
   cognito: 'architecture-service/AmazonCognito.svg',
   eventbridge: 'architecture-service/AmazonEventBridge.svg',
+  bedrock: 'architecture-service/AmazonBedrock.svg',
 };
-const GLYPHS = new Set(['client', 'servers', 'users', 'chat']); // single-colour resource icons, recoloured per theme
+const GLYPHS = new Set(['client', 'servers', 'users', 'chat', 'git']); // single-colour resource icons, recoloured per theme
 
 function icon(name, x, y, size, t) {
   let svg = readFileSync(join(iconDir, ICONS[name]), 'utf8').replace(/<title>.*?<\/title>/s, '');
@@ -58,25 +60,29 @@ function icon(name, x, y, size, t) {
 }
 
 // ------------------------------------------------------------------ layout grid
-const X = [96, 256, 396, 526, 656, 786, 916, 1070, 1234, 1420];
-const Y = { live: 132, web: 262, mid: 342, otlp: 422, maint: 502, low: 642 };
+const X = [96, 256, 396, 526, 656, 786, 916, 1070, 1250, 1410, 1600];
+const Y = { top: 76, live: 160, web: 290, mid: 370, otlp: 450, maint: 548, low: 680, band: 880, bottom: 1004 };
 const S = 52; // icon size
-const W = 1530, H = 770;
+const W = 1710, H = 1056;
 const LINE = 17; // label line height
-const LANE = { toApi: 326, toQueues: 465, toData: 988, toQuery: 1152 }; // vertical edge lanes between columns
+// vertical edge lanes between columns
+const LANE = { toApi: 326, toQueues: 465, toData: 988, toDsql: 1150, toAgents: 1164 };
+const AGENTS_ROW = 796; // horizontal lane from the API Lambdas down to the agents
 
 // label lines: [bold title, ...grey sub-lines]
 const nodes = [
   { id: 'sdk', icon: 'client', x: X[0], y: Y.web, label: ['Your web app', 'WGO SDK, ~9 KB'] },
   { id: 'otel', icon: 'servers', x: X[0], y: Y.otlp, label: ['Your services', 'any OpenTelemetry SDK'] },
-  { id: 'notify', icon: 'chat', x: X[0], y: Y.low, label: ['Slack · webhooks', 'trigger alerts'] },
-  { id: 'readers', icon: 'users', x: X[9], y: Y.mid, label: ['You and your team', 'dashboard · widget', 'kiosks · AI via MCP'] },
+  { id: 'notify', icon: 'chat', x: X[0], y: Y.band, label: ['Slack · webhooks', 'alerts'] },
+  { id: 'readers', icon: 'users', x: X[10], y: Y.mid, label: ['You and your team', 'dashboard · widget', 'kiosks · AI via MCP'] },
+  { id: 'github', icon: 'git', x: X[10], y: Y.band, label: ['GitHub', 'draft pull requests'] },
 
   { id: 'static', icon: 's3', x: X[1], y: Y.live, label: ['S3', 'dashboard + SDK'] },
   { id: 'cf', icon: 'cloudfront', x: X[1], y: Y.mid, label: ['CloudFront', 'your domain', 'geo at the edge'] },
 
-  // API Gateway writes SDK batches and OTLP requests straight to SQS: no Lambda in the request path
-  { id: 'rest', icon: 'apigw', x: X[2], y: Y.mid, label: ['REST API', '/ingest · /v1/*'] },
+  // a Lambda function URL behind CloudFront queues SDK batches and OTLP requests: nothing in the request path
+  // waits for storage or the database
+  { id: 'intake', icon: 'lambda', x: X[2], y: Y.mid, label: ['Intake', 'function URL', '/ingest · /v1/*'] },
   { id: 'ingestq', icon: 'sqs', x: X[3], y: Y.web, label: ['SQS', 'SDK batches'] },
   { id: 'ingest', icon: 'lambda', x: X[4], y: Y.web, label: ['Ingest'] },
   { id: 'eventsq', icon: 'sqs', x: X[5], y: Y.web, label: ['SQS', 'events'] },
@@ -87,19 +93,26 @@ const nodes = [
 
   { id: 'trigger', icon: 'lambda', x: X[4], y: Y.low, label: ['Trigger'] },
 
-  { id: 'data', icon: 's3', x: X[7], y: Y.mid, label: ['S3 · Parquet', 'events · spans', 'logs · metrics'] },
+  { id: 'data', icon: 's3', x: X[7], y: Y.mid, label: ['S3 · Parquet', 'events · spans', 'logs · metrics', 'recordings'] },
   { id: 'maint', icon: 'lambda', x: X[7], y: Y.maint, label: ['Maintenance', 'every 15 min'], badge: 'eventbridge' },
   { id: 'dsql', icon: 'aurora', x: X[7], y: Y.low, label: ['Aurora DSQL', 'projects · settings', 'hourly rollups'] },
 
   { id: 'ws', icon: 'apigw', x: X[8], y: Y.live, label: ['WebSocket API', 'live · DynamoDB'], badge: 'dynamodb' },
   { id: 'query', icon: 'lambda', x: X[8], y: Y.mid, label: ['API · MCP', 'widget · kiosk', 'in-process DuckDB'] },
   { id: 'cognito', icon: 'cognito', x: X[8], y: Y.low, label: ['Cognito', 'accounts'] },
+  { id: 'httpapi', icon: 'apigw', x: X[9], y: Y.mid, label: ['HTTP API', 'API Gateway'] },
+
+  { id: 'monitor', icon: 'lambda', x: X[3], y: Y.band, label: ['Monitor', 'every minute'], badge: 'eventbridge' },
+  { id: 'uptime', icon: 'lambda', x: X[4], y: Y.band, label: ['Uptime checks', 'every minute'], badge: 'eventbridge' },
+  { id: 'bedrock', icon: 'bedrock', x: X[5], y: Y.band, label: ['Bedrock', 'Claude'] },
+  { id: 'agents', icon: 'lambda', x: X[6], y: Y.band, label: ['AI agents', 'GitHub Agent', 'site reviews', 'Google Ads plans'] },
 ];
 const N = Object.fromEntries(nodes.map((n) => [n.id, n]));
 const half = S / 2;
 const labelBottom = (n) => n.y + half + 10 + LINE * n.label.length;
 
-// edges point from caller to callee; label: [text, x, y]; dashed for async side paths
+// edges point from caller to callee; label: [text, x, y]; dashed for async side paths;
+// gap: [x, y] masks the line this edge crosses there, so the crossing reads as a bridge
 const G = 7; // gap between an arrow and the icon it touches
 const L = (n, dy = 0) => [n.x - half - G, n.y + dy];
 const R = (n, dy = 0) => [n.x + half + G, n.y + dy];
@@ -109,10 +122,13 @@ const edges = [
   { pts: [R(N.sdk), [178, Y.web], [178, Y.mid - 10], L(N.cf, -10)] },
   { pts: [R(N.otel), [178, Y.otlp], [178, Y.mid + 10], L(N.cf, 10)] },
   { pts: [T(N.cf), B(N.static)] },
-  { pts: [R(N.cf), L(N.rest)] },
+  { pts: [R(N.cf, 8), L(N.intake, 8)] },
+  // session replay and survey config, source map uploads, the privacy API and MCP go to the HTTP API
+  { pts: [R(N.cf, -12), [LANE.toApi, Y.mid - 12], [LANE.toApi, Y.top], [N.httpapi.x, Y.top], T(N.httpapi)],
+    label: ['replay · surveys · source maps · MCP', 820, Y.top] },
 
-  { pts: [R(N.rest, -10), [LANE.toQueues, Y.mid - 10], [LANE.toQueues, Y.web], L(N.ingestq)] },
-  { pts: [R(N.rest, 10), [LANE.toQueues, Y.mid + 10], [LANE.toQueues, Y.otlp], L(N.otlpq)] },
+  { pts: [R(N.intake, -10), [LANE.toQueues, Y.mid - 10], [LANE.toQueues, Y.web], L(N.ingestq)] },
+  { pts: [R(N.intake, 10), [LANE.toQueues, Y.mid + 10], [LANE.toQueues, Y.otlp], L(N.otlpq)] },
   { pts: [R(N.ingestq), L(N.ingest)] },
   { pts: [R(N.ingest), L(N.eventsq)] },
   { pts: [R(N.eventsq), L(N.writer)] },
@@ -123,16 +139,26 @@ const edges = [
   { pts: [T(N.ingest), [N.ingest.x, Y.live], L(N.ws)], label: ['matching events, pushed live', (N.ingest.x + N.ws.x) / 2, Y.live - 13] },
   { pts: [B(N.ingest), T(N.trigger)], dashed: true },
   { pts: [B(N.otlp), [N.otlp.x, Y.low], R(N.trigger)], dashed: true },
-  { pts: [L(N.trigger), R(N.notify)], dashed: true },
+  { pts: [L(N.trigger), [N.notify.x, Y.low], T(N.notify)], dashed: true },
 
   { pts: [T(N.maint), B(N.data)], inGroup: true, label: ['compact · expire', N.maint.x, (labelBottom(N.data) + N.maint.y - half) / 2 - 2] },
   { pts: [B(N.maint), T(N.dsql)], inGroup: true, label: ['roll up', N.maint.x, (labelBottom(N.maint) + N.dsql.y - half) / 2 - 2] },
   { pts: [L(N.query, -10), R(N.data, -10)] },
-  { pts: [L(N.query, 10), [LANE.toQuery, Y.mid + 10], [LANE.toQuery, Y.low], R(N.dsql)] },
+  { pts: [L(N.query, 10), [LANE.toDsql, Y.mid + 10], [LANE.toDsql, Y.low], R(N.dsql)] },
+  { pts: [L(N.query, 22), [LANE.toAgents, Y.mid + 22], [LANE.toAgents, AGENTS_ROW], [N.agents.x, AGENTS_ROW], T(N.agents)],
+    label: ['start runs', 1040, AGENTS_ROW] },
+  { pts: [L(N.httpapi), R(N.query)] },
 
-  { pts: [T(N.readers), [X[9], Y.live], R(N.ws)] },
-  { pts: [L(N.readers), R(N.query)] },
-  { pts: [B(N.readers), [X[9], Y.low], R(N.cognito)], label: ['sign in', X[9], (labelBottom(N.readers) + Y.low) / 2] },
+  { pts: [T(N.readers), [X[10], Y.live], R(N.ws)], gap: [N.httpapi.x, Y.live] },
+  { pts: [L(N.readers), R(N.httpapi)] },
+  { pts: [B(N.readers), [X[10], Y.low], R(N.cognito)], label: ['sign in', X[10], (labelBottom(N.readers) + Y.low) / 2] },
+
+  { pts: [L(N.monitor), R(N.notify)], dashed: true, label: ['threshold · anomaly alerts', 318, Y.band] },
+  { pts: [T(N.uptime), B(N.trigger)], dashed: true },
+  { pts: [B(N.monitor), [N.monitor.x, Y.bottom], [N.agents.x, Y.bottom], B(N.agents)], inGroup: true,
+    label: ['automatic runs, scheduled reviews', (N.monitor.x + N.agents.x) / 2, Y.bottom] },
+  { pts: [L(N.agents), R(N.bedrock)] },
+  { pts: [R(N.agents), L(N.github)] },
 ];
 
 // ------------------------------------------------------------------ rendering
@@ -166,7 +192,7 @@ function render(themeName) {
 <style>
   .title { font-size: 15px; font-weight: 600; fill: ${t.text}; }
   .sub { font-size: 13px; fill: ${t.sub}; }
-  .group { font-size: 12px; font-weight: 600; fill: ${t.groupText}; letter-spacing: .02em; }
+  .group { font-size: 13px; font-weight: 600; fill: ${t.groupText}; }
   .edge { fill: none; stroke: ${t.edge}; stroke-width: 1.6; }
   .dashed { stroke-dasharray: 5 4; }
   .elabel { font-size: 12.5px; fill: ${t.sub}; font-style: italic; }
@@ -176,17 +202,19 @@ function render(themeName) {
 <rect width="${W}" height="${H}" rx="14" fill="${t.bg}"/>`);
 
   // AWS account boundary (AWS Cloud group style: logo in the corner, solid outline)
-  const ax = 184, ay = 28, aw = 1142, ah = H - 50;
+  const ax = 184, ay = 28, aw = 1306, ah = H - 50;
   out.push(`<rect x="${ax}" y="${ay}" width="${aw}" height="${ah}" fill="none" stroke="${t.cloud}" stroke-width="1.4"/>`);
   out.push(icon('cloudLogo', ax, ay, 30, t));
   out.push(`<text x="${ax + 40}" y="${ay + 20}" class="title">Your AWS account</text>`);
 
-  const gBottom = H - 32;
-  out.push(group(t, 342, 196, 634, 318, 'INTAKE'));
-  out.push(group(t, 998, 276, 144, gBottom - 276, 'STORAGE'));
-  out.push(group(t, 1160, 62, 148, gBottom - 62, 'SERVE'));
+  const gBottom = 780;
+  out.push(group(t, 342, 224, 634, 318, 'Intake'));
+  out.push(group(t, 998, 304, 144, gBottom - 304, 'Storage'));
+  out.push(group(t, 1176, 100, 294, gBottom - 100, 'Serve'));
+  out.push(group(t, 452, 808, 538, H - 34 - 808, 'Schedules and AI agents'));
 
   for (const e of edges) {
+    if (e.gap) out.push(`<rect x="${e.gap[0] - 3}" y="${e.gap[1] - 6}" width="6" height="12" fill="${t.groupFill}"/>`);
     out.push(`<path d="${roundedPath(e.pts)}" class="edge${e.dashed ? ' dashed' : ''}" marker-end="url(#arrow)"/>`);
   }
   for (const e of edges) {

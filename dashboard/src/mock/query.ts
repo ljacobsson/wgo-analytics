@@ -19,6 +19,7 @@ const GROUPS: Record<string, string[]> = {
   browser: ['Chrome', 'Safari', 'Firefox', 'Edge', 'Samsung Internet'],
   os: ['Windows', 'macOS', 'iOS', 'Android', 'Linux'],
   device: ['desktop', 'mobile', 'tablet'],
+  formFactor: ['mobile', 'desktop'],
   referrer: ['(direct)', 'google.com', 'news.ycombinator.com', 't.co', 'github.com'],
   utmSource: ['google', 'newsletter', 'facebook', 'bing'],
   utmMedium: ['cpc', 'email', 'paid_social'],
@@ -40,12 +41,15 @@ const groupsFor = (field: string, checks: string[]) =>
 const COUNT = { count: 1, sessions: 0.32, users: 0.24, sum: 1 } as Record<string, number>;
 /** Level of a non-additive measure, by field. */
 function level(m: MeasureQuery): number {
-  const f = m.field ?? (m.source === 'checks' ? (m.agg === 'rate' ? 'ok' : 'durationMs') : 'value');
+  const f = m.field ?? (m.source === 'checks' ? (m.agg === 'rate' ? 'ok' : 'durationMs') : m.source === 'lighthouse' ? 'performance' : 'value');
+  // Lighthouse scores are 0-100 whatever the aggregation
+  const score: Record<string, number> = { performance: 74, accessibility: 91, bestPractices: 95, seo: 93 };
+  if (m.source === 'lighthouse' && f in score) return score[f];
   if (m.agg === 'session_rate') return 0.04 + 0.1 * rnd(strHash(JSON.stringify(m.filters ?? [])));
   if (m.agg === 'rate') return 0.996;
   const q = m.agg === 'p99' ? 2.4 : m.agg === 'p95' ? 1.8 : m.agg === 'p75' ? 1.25 : m.agg === 'p50' ? 0.85 : m.agg === 'max' ? 3 : m.agg === 'min' ? 0.2 : 1;
   if (m.source === 'metrics') return (metricList(Date.now()).find((x) => x.name === m.metric) ? 1 : 0.5) * (m.metric?.includes('cpu') ? 0.3 : m.metric?.includes('memory') ? 400 : 80) * q;
-  const base: Record<string, number> = { 'props.lcp': 2100, 'props.inp': 170, 'props.cls': 0.07, 'props.fcp': 1200, 'props.ttfb': 380, durationMs: m.source === 'checks' ? 190 : m.source === 'spans' ? 85 : 640, severityNumber: 11, httpStatus: 470 };
+  const base: Record<string, number> = { 'props.lcp': 2100, 'props.inp': 170, 'props.cls': 0.07, 'props.fcp': 1200, 'props.ttfb': 380, lcp: 2900, fcp: 1500, cls: 0.06, tbt: 240, si: 3100, ttfb: 320, durationMs: m.source === 'checks' ? 190 : m.source === 'spans' ? 85 : 640, severityNumber: 11, httpStatus: 470 };
   return (base[f] ?? 50) * q;
 }
 

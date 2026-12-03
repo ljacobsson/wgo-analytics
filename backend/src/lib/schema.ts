@@ -847,4 +847,48 @@ export const SCHEMA_STATEMENTS: string[] = [
      PRIMARY KEY (project_id, id)
    )`,
   `CREATE INDEX ASYNC IF NOT EXISTS google_ads_changes_plan_idx ON google_ads_changes (project_id, plan_id)`,
+
+  // Lighthouse (lib/lighthouse.ts): per-project settings, the pages to audit and each page's latest report per device.
+  // Every run is also a row of the `lighthouse` raw table (the history). targets_at: when the top pages were last picked.
+  `CREATE TABLE IF NOT EXISTS lighthouse_settings (
+     project_id uuid PRIMARY KEY,
+     enabled boolean NOT NULL DEFAULT false,
+     top_pages int NOT NULL DEFAULT 5,
+     schedule text NOT NULL DEFAULT 'daily',
+     form_factors jsonb,
+     exclude jsonb,
+     targets_at timestamptz,
+     updated_by text,
+     updated_at timestamptz NOT NULL DEFAULT now()
+   )`,
+  // source 'top' (picked from traffic, replaced as traffic changes) or 'pinned' (added by an owner). redirect_to: a top
+  // page that redirected to another path when audited (a sign-in page, say); it's skipped from then on.
+  // started_at after last_run_at: being audited, or the run died with its Lambda (reported as failed, not retried).
+  `CREATE TABLE IF NOT EXISTS lighthouse_pages (
+     project_id uuid NOT NULL,
+     id uuid NOT NULL,
+     url text NOT NULL,
+     path text NOT NULL,
+     source text NOT NULL,
+     views int,
+     redirect_to text,
+     requested_at timestamptz,
+     started_at timestamptz,
+     last_run_at timestamptz,
+     created_by text,
+     created_at timestamptz NOT NULL DEFAULT now(),
+     PRIMARY KEY (project_id, id)
+   )`,
+  `CREATE TABLE IF NOT EXISTS lighthouse_reports (
+     project_id uuid NOT NULL,
+     page_id uuid NOT NULL,
+     form_factor text NOT NULL,
+     ran_at timestamptz NOT NULL,
+     final_url text,
+     scores jsonb NOT NULL,
+     metrics jsonb NOT NULL,
+     audits jsonb NOT NULL,
+     error text,
+     PRIMARY KEY (project_id, page_id, form_factor)
+   )`,
 ];

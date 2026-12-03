@@ -25,6 +25,7 @@ const SOURCES: Record<QuerySource, { table: RawTable; time: string }> = {
   spans: { table: 'spans', time: 'start_time' },
   metrics: { table: 'metric_points', time: 'ts' },
   checks: { table: 'checks', time: 'ts' },
+  lighthouse: { table: 'lighthouse', time: 'ts' },
 };
 const AGGS: readonly QueryAgg[] = ['count', 'sessions', 'users', 'session_rate', 'sum', 'avg', 'min', 'max', 'p50', 'p75', 'p95', 'p99', 'rate'];
 const EVENTS_ONLY: readonly QueryAgg[] = ['sessions', 'users', 'session_rate'];
@@ -45,6 +46,7 @@ function valueField(m: MeasureQuery): string | null {
   if (m.field) return m.field;
   if (m.source === 'metrics') return 'value';
   if (m.source === 'checks') return m.agg === 'rate' ? 'ok' : 'durationMs';
+  if (m.source === 'lighthouse') return 'performance';
   return null;
 }
 

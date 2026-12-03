@@ -15,7 +15,7 @@ import { Popover } from './Popover';
 import { newTriggerHref } from './RowActions';
 
 /** Prefixes that address JSON properties/attributes, per scope (typed paths are accepted as-is). */
-const JSON_PREFIX: Record<FieldScope, string[]> = { events: ['props.'], logs: ['attributes.', 'resource.'], spans: ['attributes.', 'resource.'], metrics: ['attributes.'], checks: [] };
+const JSON_PREFIX: Record<FieldScope, string[]> = { events: ['props.'], logs: ['attributes.', 'resource.'], spans: ['attributes.', 'resource.'], metrics: ['attributes.'], checks: [], lighthouse: [] };
 
 function FilterEditor({ scope, metric, fields: only, initial, onSave, onCancel }: { scope: FieldScope; metric?: string; fields?: readonly string[]; initial?: Filter; onSave: (f: Filter) => void; onCancel: () => void }) {
   const { project } = useProject(); const { range } = useTime();

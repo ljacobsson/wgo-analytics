@@ -572,6 +572,7 @@ Resources:
           FIX_AGENT_FUNCTION: !Sub '${AWS::StackName}-FixAgentFunction-run'
           SITE_REVIEW_FUNCTION: !Sub '${AWS::StackName}-SiteReviewFunction-run'
           GOOGLE_ADS_FUNCTION: !Sub '${AWS::StackName}-GoogleAdsFunction-run'
+          LIGHTHOUSE_FUNCTION: !Sub '${AWS::StackName}-LighthouseFunction-run'
           MCP_AUTH_FUNCTION: !Ref McpAuthFunction
       Policies:
         - S3ReadPolicy: { BucketName: !Ref DataBucket }
@@ -596,6 +597,10 @@ Resources:
             - Effect: Allow
               Action: lambda:InvokeFunction
               Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-GoogleAdsFunction-run'
+            # Lighthouse "Run now" (named, like site reviews)
+            - Effect: Allow
+              Action: lambda:InvokeFunction
+              Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-LighthouseFunction-run'
             # secrets admins save in the dashboard: the GitHub Agent's Claude API key, the Slack app's client secret
             - Effect: Allow
               Action: [secretsmanager:CreateSecret, secretsmanager:PutSecretValue, secretsmanager:DeleteSecret, secretsmanager:GetSecretValue]
@@ -1324,6 +1329,58 @@ Resources:
         External: [pg-native, '@duckdb/node-api', '@sparticuz/chromium', puppeteer-core]
         EntryPoints: [src/handlers/screenshot.ts]
 
+  # Google Lighthouse for LighthouseFunction (layers/lighthouse/Makefile): the lighthouse package and its own
+  # dependencies under /opt/lighthouse, off NODE_PATH, so its puppeteer-core never shadows the Chromium layer's.
+  # About 100 MB unpacked.
+  LighthouseLayer:
+    Type: AWS::Serverless::LayerVersion
+    Properties:
+      ContentUri: layers/lighthouse
+      CompatibleRuntimes: [nodejs22.x]
+      CompatibleArchitectures: [arm64]
+    Metadata:
+      BuildMethod: makefile
+      BuildArchitecture: arm64
+
+  # Lighthouse audits (lib/lighthouse.ts): every 15 minutes, and when someone presses Run now, it audits the pages that
+  # are due in headless Chromium, one at a time. With nothing due a run is two queries and never starts the browser.
+  # No DuckDB: the Chromium and Lighthouse layers take about 200 of the 250 MB (the maintenance job picks the pages).
+  # Named like SiteReviewFunction, so the API can start it without depending on it. One run at a time, no retries.
+  LighthouseFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-LighthouseFunction-run'
+      CodeUri: ./
+      Handler: lighthouse.handler
+      MemorySize: 3008
+      Timeout: 900
+      EphemeralStorage: { Size: 2048 }
+      ReservedConcurrentExecutions: 1
+      Layers: [!Ref ChromiumLayer, !Ref LighthouseLayer]
+      EventInvokeConfig:
+        MaximumRetryAttempts: 0
+        MaximumEventAgeInSeconds: 300
+      Policies:
+        - S3WritePolicy: { BucketName: !Ref DataBucket }
+        - Statement:
+            - Effect: Allow
+              Action: dsql:DbConnectAdmin
+              Resource: !GetAtt DsqlCluster.ResourceArn
+      Events:
+        Schedule:
+          Type: ScheduleV2
+          Properties:
+            ScheduleExpression: rate(15 minutes)
+            RetryPolicy: { MaximumRetryAttempts: 0 }
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: es2022
+        Sourcemap: true
+        External: [pg-native, '@duckdb/node-api', '@sparticuz/chromium', puppeteer-core]
+        EntryPoints: [src/handlers/lighthouse.ts]
+
   # Site reviews (lib/siteReview/run.ts): one crawl or review per invocation. Renders the project's site in headless
   # Chromium, runs fixed checks over the pages and the project's traffic, then a Strands agent on the GitHub Agent's
   # model reports findings. It stops itself after 13.5 minutes; never retried. The Chromium and DuckDB layers together
@@ -1440,7 +1497,7 @@ Resources:
     Properties:
       ServiceToken: !GetAtt MigrateFunction.Arn
       SchemaVersion: !Ref SchemaVersion
-      SchemaHash: '2026-12-02-4' # bump when src/lib/schema.ts changes
+      SchemaHash: '2026-12-03-1' # bump when src/lib/schema.ts changes
 
   # ---------------------------------------------------------------- dashboard + SDK hosting
   WebBucket:

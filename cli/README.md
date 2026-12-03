@@ -2,7 +2,7 @@
 
 Command line for [WGO](https://github.com/ljacobsson/wgo-analytics), the self-hosted product analytics and
 observability backend on AWS. The CLI covers everything WGO's MCP server offers: traffic, errors, failed requests,
-session recordings, goals, retention, releases, traces, logs, metrics, uptime and triggers. Each MCP tool is a
+session recordings, goals, retention, releases, traces, logs, metrics, uptime, Lighthouse audits and triggers. Each MCP tool is a
 command.
 
 It's built for AI agents that can run shell commands (Claude Code, Codex, Cursor…). An MCP client loads every

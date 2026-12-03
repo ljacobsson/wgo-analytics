@@ -15,7 +15,7 @@ const HOST = 'https://wgo.example.com';
 const GROUPS: Array<{ title: string; items: Array<[id: string, label: string]> }> = [
   { title: 'Getting started', items: [['install', 'Installation'], ['first-steps', 'First steps'], ['configuration', 'Configuration'], ['updating', 'Updating and removing']] },
   { title: 'Sending data', items: [['web', 'Web apps'], ['sourcemaps', 'Source maps'], ['otel', 'Backends (OpenTelemetry)'], ['trace-linking', 'Browser requests and traces']] },
-  { title: 'Features', items: [['campaigns', 'Campaigns'], ['search-console', 'Google Search Console'], ['flows', 'User flows'], ['retention', 'Retention and cohorts'], ['mcp', 'AI assistants (MCP)'], ['triggers', 'Filters and triggers'], ['suppress', 'Suppressing errors'], ['releases', 'Releases and deploys'], ['why', 'Why did this change?'], ['uptime', 'Uptime checks'], ['costs', 'What the install costs'], ['kiosks', 'Kiosk screens'], ['android', 'Android widget'], ['teams', 'Teams and access']] },
+  { title: 'Features', items: [['campaigns', 'Campaigns'], ['search-console', 'Google Search Console'], ['flows', 'User flows'], ['retention', 'Retention and cohorts'], ['mcp', 'AI assistants (MCP)'], ['triggers', 'Filters and triggers'], ['suppress', 'Suppressing errors'], ['releases', 'Releases and deploys'], ['why', 'Why did this change?'], ['uptime', 'Uptime checks'], ['lighthouse', 'Lighthouse audits'], ['costs', 'What the install costs'], ['kiosks', 'Kiosk screens'], ['android', 'Android widget'], ['teams', 'Teams and access']] },
   { title: 'Operating WGO', items: [['privacy', 'Cookies and privacy'], ['cost', 'Cost awareness'], ['architecture', 'How it works'], ['local-dev', 'Local development'], ['limits', 'Known limits']] },
 ];
 const IDS = GROUPS.flatMap((g) => g.items.map(([id]) => id));
@@ -303,7 +303,7 @@ sam delete --stack-name wgo-certificate --region us-east-1   # only if a certifi
             <Code lang="sh" title="Claude Code" code={`claude mcp add --transport http wgo ${HOST}/mcp`} />
             <P>There is no key to copy. The client registers itself, opens a browser, and you sign in with your WGO account. It then sees exactly the projects you're a member of, read-only. Use the dashboard's host (the <C>McpUrl</C> stack output): the raw API Gateway URL has no OAuth resource of its own.</P>
             <Table rows={[
-              ['Product analytics', <span className="font-mono text-[12.5px]">list_projects, get_overview, top_clicks, top_pages, goal_conversions, goal_funnel, get_retention, list_frustration, list_errors, list_failed_requests, explain_change, list_releases, breakdown, web_vitals, visitor_locations, search_events, find_recordings, list_uptime_checks, list_surveys, survey_results</span>],
+              ['Product analytics', <span className="font-mono text-[12.5px]">list_projects, get_overview, top_clicks, top_pages, goal_conversions, goal_funnel, get_retention, list_frustration, list_errors, list_failed_requests, explain_change, list_releases, breakdown, web_vitals, visitor_locations, search_events, find_recordings, list_uptime_checks, get_lighthouse, list_surveys, survey_results</span>],
               ['OpenTelemetry', <span className="font-mono text-[12.5px]">list_services, list_traces, get_trace, search_logs, list_metrics, get_metric_series</span>],
             ]} />
             <H3>How sign-in works</H3>
@@ -374,6 +374,17 @@ sam delete --stack-name wgo-certificate --region us-east-1   # only if a certifi
               <><B>Down after two failures in a row,</B> up again after one success, so a single dropped request never pages anyone.</>,
               <><B>Get notified:</B> every change of state is recorded as a <C>wgo.uptime</C> event with <C>props.check</C>, <C>props.state</C> (<C>up</C> or <C>down</C>), <C>props.status</C> and <C>props.error</C>. <B>Notify me</B> in a check opens a trigger on <C>name = wgo.uptime</C>, <C>props.check</C> and <C>props.state = down</C>, to send to Slack or a webhook.</>,
               <><B>Stored like other raw data,</B> and removed with the project's retention. Checks are made by the <C>UptimeFunction</C> Lambda, once a minute, and cost almost nothing when none are due.</>,
+            ]} />
+          </Section>
+
+          <Section id="lighthouse" title="Lighthouse audits">
+            <P>An owner turns audits on with one click on the <B>Lighthouse</B> page. WGO then runs Google Lighthouse on the project's most-viewed pages and on pinned URLs, in its own Lambda with headless Chromium: nothing is sent to Google or PageSpeed Insights. Each page shows its Performance, Accessibility, Best practices and SEO scores, a 30-day trend and when it was last audited. Open a page for its history, its lab metrics next to your visitors' real Web Vitals (p75 over 28 days), and the audits it fails, with what each one would save.</P>
+            <List items={[
+              <><B>Which pages:</B> the 5 most-viewed pages of the last 14 days (up to 20, chosen again every day), plus up to 10 pinned URLs, such as a landing page with little traffic yet. Patterns in <B>Leave out</B> skip pages, and a page that redirects elsewhere (a login wall, say) is skipped and marked as such. Every address must be public.</>,
+              <><B>When:</B> every day or every week, on mobile, desktop or both. <B>Run now</B> audits a page straight away; any member can use it, once every 5 minutes per page. An audit takes about half a minute per page and device.</>,
+              <><B>Lab numbers:</B> runs use Lighthouse's simulated throttling, so scores can differ a little from PageSpeed Insights. Audit traffic is marked as a bot and never counts as visitors.</>,
+              <><B>In site reviews:</B> the failing accessibility, SEO and (when the performance score is below 90) performance audits of a reviewed page become findings, at most 3 per page and category. Checks the review already makes itself are left out.</>,
+              <><B>Elsewhere:</B> scores and lab metrics are the <C>lighthouse</C> source of custom dashboards and <C>query_measures</C>, kept for 400 days. AI assistants get the <C>get_lighthouse</C> tool. Audits are run by the <C>LighthouseFunction</C> Lambda every 15 minutes when any are due.</>,
             ]} />
           </Section>
 
@@ -474,8 +485,8 @@ curl ${HOST}/privacy/erasures/<id> -H 'x-wgo-server-key: sk_…'
 
           <Section id="architecture" title="How it works">
             <div className="glass overflow-hidden p-3 sm:p-5">
-              <ThemedImg dark="docs/architecture-dark.svg" light="docs/architecture-light.svg" w={1530} h={770}
-                alt="WGO architecture: web apps and OpenTelemetry services send data through CloudFront to an intake Lambda, which queues it in SQS; Lambdas write Parquet to S3; a maintenance Lambda compacts it and rolls it up into Aurora DSQL; the dashboard, widget, kiosks and MCP clients query it through Lambdas running DuckDB, and get live events over a WebSocket API" />
+              <ThemedImg dark="docs/architecture-dark.svg" light="docs/architecture-light.svg" w={1710} h={1056}
+                alt="WGO architecture: web apps and OpenTelemetry services send data through CloudFront to an intake Lambda, which queues it in SQS; Lambdas write Parquet to S3; a maintenance Lambda compacts it and rolls it up into Aurora DSQL; the dashboard, widget, kiosks and MCP clients query it through an HTTP API and Lambdas running DuckDB, and get live events over a WebSocket API; scheduled Lambdas send alerts and run uptime checks, and AI agents on Bedrock fix errors with pull requests on GitHub, review the site and plan Google Ads campaigns" />
             </div>
             <List items={[
               <><B>Ingest.</B> A small Lambda behind CloudFront writes SDK batches and OTLP requests to SQS and answers straight away. Lambdas behind the queue write each batch to S3 as Parquet and, in parallel, push matching events to live watches over a WebSocket.</>,

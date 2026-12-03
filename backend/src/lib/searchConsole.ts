@@ -373,7 +373,7 @@ export async function runSearchSync(deadline: number, now = Date.now()): Promise
 type Params = Record<string, string | undefined>;
 
 /** Organic Google Search: a google.* referrer on the landing pageview, and no paid campaign medium (ad clicks). */
-const GOOGLE_SQL = `regexp_matches(source, '(^|\\.)google\\.[a-z.]+$') AND (medium IS NULL OR lower(medium) NOT IN ('cpc', 'ppc', 'paid', 'paidsearch', 'paid_search', 'paid-search', 'cpm', 'display'))`;
+export const GOOGLE_SQL = `regexp_matches(source, '(^|\\.)google\\.[a-z.]+$') AND (medium IS NULL OR lower(medium) NOT IN ('cpc', 'ppc', 'paid', 'paidsearch', 'paid_search', 'paid-search', 'cpm', 'display'))`;
 
 interface Window { fromDay: string; toDay: string; searchThrough: string | null; visitsFrom: string | null; compareFrom: string | null; compareTo: string | null }
 

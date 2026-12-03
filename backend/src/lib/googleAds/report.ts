@@ -108,8 +108,8 @@ export function adsData(c: ConnRow, fromDay: string, toDay: string, monthStart: 
 // ---------------------------------------------------------------- WGO's side
 
 /** utm_source / utm_medium values that mean a Google Ads click (a gclid alone is stored as google / cpc). */
-const AD_SOURCES = ['google', 'adwords', 'googleads', 'google_ads', 'google-ads'];
-const AD_MEDIUMS = ['cpc', 'ppc', 'paid', 'paidsearch', 'paid_search', 'paid-search', 'sem'];
+export const AD_SOURCES = ['google', 'adwords', 'googleads', 'google_ads', 'google-ads'];
+export const AD_MEDIUMS = ['cpc', 'ppc', 'paid', 'paidsearch', 'paid_search', 'paid-search', 'sem'];
 
 export interface AttributionRow { k: 'v' | 'c'; camp: string; h: number; n: number }
 

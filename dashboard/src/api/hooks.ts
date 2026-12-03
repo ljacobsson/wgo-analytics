@@ -15,6 +15,7 @@ import type {
 import type { SqlExport, SqlExportRequest, SqlRequest, SqlResult, SqlSchema } from './contract';
 import type { Survey, SurveyInput, SurveyResponse, SurveyResponsesPage, SurveyResults } from './contract';
 import type { DevTrafficSettings } from './contract';
+import type { LighthouseFormFactor, LighthouseOverview, LighthousePage, LighthousePageDetail, LighthouseSettings, LighthouseSettingsInput } from './contract';
 import type { ErasureInput, ErasureRequest, ServerKey } from './contract';
 import type { GoogleAppSettings, SearchQueryRow, SearchReport, SearchSetup, SearchSite } from './contract';
 import type { AdsAccount, AdsAppSettings, AdsChange, AdsPlan, AdsPlanStatus, AdsReport, AdsSettingsInput, AdsSetup } from './contract';
@@ -630,6 +631,65 @@ export function useRunUptime(pid: string) {
     onSettled: () => { void qc.invalidateQueries({ queryKey: uptimeKey(pid) }); void qc.invalidateQueries({ queryKey: ['uptime-results', pid] }); },
   });
 }
+
+// ---------- Lighthouse ----------
+const lighthouseKey = (pid: string) => ['lighthouse', pid] as const;
+const anyPending = (o: LighthouseOverview | undefined) => !!o?.pages.some((p) => p.pending);
+
+/** The audited pages and settings; polls while audits are queued or running. */
+export const useLighthouse = (pid: string, formFactor: LighthouseFormFactor) =>
+  useQuery({
+    queryKey: [...lighthouseKey(pid), formFactor] as const,
+    queryFn: ({ signal }) => api<LighthouseOverview>(`${base(pid)}/lighthouse`, { params: { formFactor }, signal }),
+    staleTime: 15_000, placeholderData: keepPreviousData,
+    refetchInterval: (q) => (anyPending(q.state.data) ? 5_000 : 120_000),
+  });
+export const useLighthousePage = (pid: string, id: string | null, formFactor: LighthouseFormFactor, pending = false) =>
+  useQuery({
+    queryKey: ['lighthouse-page', pid, id, formFactor] as const,
+    queryFn: ({ signal }) => api<LighthousePageDetail>(`${base(pid)}/lighthouse/pages/${id}`, { params: { formFactor }, signal }),
+    enabled: !!id, staleTime: 15_000, placeholderData: keepPreviousData,
+    refetchInterval: pending ? 5_000 : false,
+  });
+function useLighthouseInvalidate(pid: string) {
+  const qc = useQueryClient();
+  return () => { void qc.invalidateQueries({ queryKey: lighthouseKey(pid) }); void qc.invalidateQueries({ queryKey: ['lighthouse-page', pid] }); };
+}
+export function useSaveLighthouseSettings(pid: string) {
+  const done = useLighthouseInvalidate(pid);
+  return useMutation({
+    mutationFn: (input: Partial<LighthouseSettingsInput>) => api<LighthouseSettings>(`${base(pid)}/lighthouse/settings`, { method: 'PATCH', body: input }),
+    onSettled: done,
+  });
+}
+export function usePinLighthousePage(pid: string) {
+  const done = useLighthouseInvalidate(pid);
+  return useMutation({
+    mutationFn: (url: string) => api<LighthousePage>(`${base(pid)}/lighthouse/pages`, { method: 'POST', body: { url } }),
+    onSettled: done,
+  });
+}
+export function useUnpinLighthousePage(pid: string) {
+  const done = useLighthouseInvalidate(pid);
+  return useMutation({
+    mutationFn: (id: string) => api<{ ok: true }>(`${base(pid)}/lighthouse/pages/${id}`, { method: 'DELETE' }),
+    onSettled: done,
+  });
+}
+export function useRunLighthouse(pid: string) {
+  const done = useLighthouseInvalidate(pid);
+  return useMutation({
+    mutationFn: (pageId?: string) => api<{ queued: number }>(`${base(pid)}/lighthouse/run`, { method: 'POST', body: pageId ? { pageId } : {} }),
+    onSettled: done,
+  });
+}
+/** Real-visitor Web Vitals of one page (p75), next to its lab numbers. */
+export const usePageVitals = (pid: string, r: TimeRange, path: string | null) =>
+  useQuery({
+    queryKey: ['page-vitals', pid, r.from, r.to, path] as const,
+    queryFn: ({ signal }) => api<VitalsResponse>(`${base(pid)}/vitals`, { params: { ...rp(r), filters: JSON.stringify([{ field: 'path', op: 'eq', value: path }]) }, signal }),
+    enabled: !!path, staleTime: 60_000, placeholderData: keepPreviousData,
+  });
 
 // ---------- budgets ----------
 const budgetsKey = ['budgets'] as const;

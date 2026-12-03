@@ -10,8 +10,8 @@ import type { TimeRange } from '../lib/time';
  * whole job for most tiles; the source/aggregation/field underneath only shows up under "Customize".
  */
 
-export type Category = 'Traffic' | 'Engagement' | 'Goals' | 'Reliability' | 'Web Vitals' | 'Backend' | 'Metrics' | 'Uptime';
-export const CATEGORIES: Category[] = ['Traffic', 'Engagement', 'Goals', 'Reliability', 'Web Vitals', 'Backend', 'Metrics', 'Uptime'];
+export type Category = 'Traffic' | 'Engagement' | 'Goals' | 'Reliability' | 'Web Vitals' | 'Backend' | 'Metrics' | 'Uptime' | 'Lighthouse';
+export const CATEGORIES: Category[] = ['Traffic', 'Engagement', 'Goals', 'Reliability', 'Web Vitals', 'Backend', 'Metrics', 'Uptime', 'Lighthouse'];
 
 export interface MeasureDef {
   id: string;
@@ -34,6 +34,9 @@ const def = (id: string, category: Category, label: string, description: string,
 const vital = (k: string, name: string, unit: TileUnit) =>
   def(`vital:${k}`, 'Web Vitals', `${k.toUpperCase()} p75`, `${name}, 75th percentile of real page loads`,
     { source: 'events', agg: 'p75', field: `props.${k}`, filters: type('vitals') }, unit, 'down', 'line', ['path', 'device', 'country', 'browser']);
+
+const lighthouse = (field: string, label: string, description: string) =>
+  def(`lh:${field}`, 'Lighthouse', label, `${description} (mobile)`, { source: 'lighthouse', agg: 'avg', field, filters: [f('formFactor', 'mobile')] }, 'none', 'up', 'line', ['path', 'formFactor']);
 
 export const BUILTIN: MeasureDef[] = [
   def('pageviews', 'Traffic', 'Pageviews', 'Page loads and SPA navigations', { source: 'events', agg: 'count', filters: type('pageview') }, 'count', 'up', 'area', WEB_SPLITS),
@@ -59,6 +62,12 @@ export const BUILTIN: MeasureDef[] = [
   def('error-logs', 'Backend', 'Error logs', 'Log records at ERROR or above', { source: 'logs', agg: 'count', filters: [f('severityNumber', '17', 'gte')] }, 'count', 'down', 'bars', ['service', 'severityText']),
   def('uptime', 'Uptime', 'Uptime (all checks)', 'Share of check runs that succeeded', { source: 'checks', agg: 'rate', field: 'ok' }, 'percent', 'up', 'number', ['checkId', 'region']),
   def('uptime-p95', 'Uptime', 'Response time p95 (all checks)', 'Check response time, 95th percentile', { source: 'checks', agg: 'p95', field: 'durationMs' }, 'ms', 'down', 'line', ['checkId', 'region']),
+  lighthouse('performance', 'Performance score', 'Lighthouse performance score of the audited pages, 0-100'),
+  lighthouse('accessibility', 'Accessibility score', 'Lighthouse accessibility score of the audited pages, 0-100'),
+  lighthouse('bestPractices', 'Best practices score', 'Lighthouse best practices score of the audited pages, 0-100'),
+  lighthouse('seo', 'SEO score', 'Lighthouse SEO score of the audited pages, 0-100'),
+  def('lh-lcp', 'Lighthouse', 'Lab LCP', 'Largest Contentful Paint in Lighthouse runs (mobile)', { source: 'lighthouse', agg: 'avg', field: 'lcp', filters: [f('formFactor', 'mobile')] }, 'ms', 'down', 'line', ['path']),
+  def('lh-tbt', 'Lighthouse', 'Lab TBT', 'Total Blocking Time in Lighthouse runs (mobile), the lab stand-in for INP', { source: 'lighthouse', agg: 'avg', field: 'tbt', filters: [f('formFactor', 'mobile')] }, 'ms', 'down', 'line', ['path']),
 ];
 
 /** OpenTelemetry unit → how to show it. */
@@ -117,16 +126,18 @@ export const SOURCES: Array<{ value: QuerySource; label: string; hint: string }>
   { value: 'logs', label: 'Logs', hint: 'OpenTelemetry logs' },
   { value: 'metrics', label: 'Metric', hint: 'one OpenTelemetry metric' },
   { value: 'checks', label: 'Uptime checks', hint: 'check runs' },
+  { value: 'lighthouse', label: 'Lighthouse', hint: 'audits of your pages' },
 ];
 export const AGG_LABEL: Record<QueryAgg, string> = {
   count: 'Count', sessions: 'Sessions', users: 'Visitors', session_rate: 'Share of sessions', sum: 'Sum', avg: 'Average',
   min: 'Minimum', max: 'Maximum', p50: 'Median (p50)', p75: 'p75', p95: 'p95', p99: 'p99', rate: 'Rate (of a 1/0 field)',
 };
 export const NEEDS_FIELD = (agg: QueryAgg, source: QuerySource) =>
-  !['count', 'sessions', 'users', 'session_rate'].includes(agg) && source !== 'metrics' && !(source === 'checks');
+  !['count', 'sessions', 'users', 'session_rate'].includes(agg) && source !== 'metrics' && source !== 'checks' && source !== 'lighthouse';
 export const aggsFor = (source: QuerySource): QueryAgg[] =>
   source === 'events' ? ['count', 'sessions', 'users', 'session_rate', 'sum', 'avg', 'min', 'max', 'p50', 'p75', 'p95', 'p99']
     : source === 'checks' ? ['count', 'rate', 'avg', 'min', 'max', 'p50', 'p95', 'p99']
+      : source === 'lighthouse' ? ['avg', 'min', 'max', 'p50', 'p75', 'count']
       : ['count', 'sum', 'avg', 'min', 'max', 'p50', 'p75', 'p95', 'p99'];
 /** Numeric fields to aggregate, per source (JSON properties can be typed). */
 export const NUMERIC_FIELDS: Record<QuerySource, string[]> = {
@@ -135,6 +146,7 @@ export const NUMERIC_FIELDS: Record<QuerySource, string[]> = {
   logs: ['severityNumber'],
   metrics: ['value'],
   checks: ['durationMs', 'ok', 'status'],
+  lighthouse: ['performance', 'accessibility', 'bestPractices', 'seo', 'lcp', 'fcp', 'cls', 'tbt', 'si', 'ttfb'],
 };
 /** What the split-by picker offers when the catalog entry has no suggestions. */
 export const DEFAULT_SPLITS: Record<QuerySource, string[]> = {
@@ -143,6 +155,7 @@ export const DEFAULT_SPLITS: Record<QuerySource, string[]> = {
   logs: ['service', 'severityText'],
   metrics: ['service'],
   checks: ['checkId', 'region'],
+  lighthouse: ['path', 'formFactor', 'url'],
 };
 
 /** A readable name for a measure that isn't (or is no longer) a catalog entry. */

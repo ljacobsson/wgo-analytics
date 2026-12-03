@@ -22,6 +22,7 @@ import { HttpError } from '../http';
 import * as P from '../projects';
 import { BEHAVIOR_ACTIONS, findRecordings } from '../recordingSearch';
 import * as U from '../uptime';
+import * as LH from '../lighthouse';
 import * as QRY from '../query';
 import * as D from '../dashboards';
 import * as FX from '../fixes';
@@ -77,7 +78,12 @@ Triggers (alerts) notify a webhook or a connected Slack channel: on every new ma
 day ("anomaly"), or when a site review finishes ("site_review"). list_triggers shows them and the Slack channels you can send to; preview_trigger shows what a
 threshold/anomaly trigger would see right now; create_trigger saves one; test_trigger sends a sample notification.
 A trigger can design its own Slack message (slackTemplate: Block Kit blocks with {{variables}}).
-Any number across all of it (web events, Web Vitals, goals, spans, logs, OpenTelemetry metrics, uptime checks), as a
+Lighthouse (when a project owner turned it on): WGO audits the project's most viewed pages and pinned URLs with
+Google Lighthouse daily or weekly, in its own AWS account. get_lighthouse gives each page's performance, accessibility,
+best practices and SEO scores (0-100) and lab metrics; with a path, the failing audits with the elements or files
+behind them and estimated savings. Lab data complements web_vitals (real visitors). Failing audits also become site
+review findings.
+Any number across all of it (web events, Web Vitals, goals, spans, logs, OpenTelemetry metrics, uptime checks, Lighthouse scores), as a
 total, over time or split by a field: query_measures. To keep a set of them in view, build a custom dashboard:
 create_dashboard with tiles (each tile is a query_measures measure plus how to show it), add_dashboard_tile to an
 existing one (list_dashboards). Dashboards are shared with every project member.
@@ -249,9 +255,9 @@ const sourceFilter = z.object({
   value: z.union([z.string().max(500), z.number()]).optional(),
 });
 const measureQuery = z.object({
-  source: z.enum(['events', 'logs', 'spans', 'metrics', 'checks']),
+  source: z.enum(['events', 'logs', 'spans', 'metrics', 'checks', 'lighthouse']),
   agg: z.enum(['count', 'sessions', 'users', 'session_rate', 'sum', 'avg', 'min', 'max', 'p50', 'p75', 'p95', 'p99', 'rate']),
-  field: z.string().max(200).optional().describe('Numeric field for sum/avg/min/max/p50-p99 and rate (metrics default to value, checks to durationMs / ok)'),
+  field: z.string().max(200).optional().describe('Numeric field for sum/avg/min/max/p50-p99 and rate (metrics default to value, checks to durationMs / ok, lighthouse to performance)'),
   metric: z.string().max(200).optional().describe('Metrics source: the OpenTelemetry metric name (required), see list_measure_names'),
   filters: z.array(sourceFilter).max(20).optional().describe('ANDed, in the fields of the source'),
 });
@@ -270,7 +276,7 @@ const tileInput = z.object({
   range: tileRange.optional().describe('The tile\'s own range; otherwise the dashboard\'s'),
   text: z.string().max(2000).optional().describe('Content of a text tile'),
   sql: z.object({
-    query: z.string().max(20000).describe('One DuckDB statement over the tables events, logs, spans, metric_points, checks, visitor_days, identities; they hold the rows of the tile\'s range'),
+    query: z.string().max(20000).describe('One DuckDB statement over the tables events, logs, spans, metric_points, checks, lighthouse, visitor_days, identities; they hold the rows of the tile\'s range'),
     x: z.string().max(128).optional().describe('line/area/bars: the TIMESTAMP or DATE column; top: the label column (default: picked from the result)'),
     y: z.array(z.string().max(128)).max(8).optional().describe('Numeric columns to show (default: all numeric columns)'),
     series: z.string().max(128).optional().describe('line/area/bars with one y column: the column whose values become the series'),
@@ -283,10 +289,10 @@ const tileInput = z.object({
 type TileIn = z.infer<typeof tileInput>;
 
 const QUERY_DOC = `Runs a generic query over a time range (from/to ISO-8601 or range; default last 24 hours, max 92 days) and returns per measure a total, and with shape series the points over time, with groupBy the groups (biggest first), with compare the previous window's total. The same queries power custom dashboards, so use it to try a tile before saving it.
-A measure is {source, agg, field?, metric?, filters?}. Sources: events (pageviews, clicks, errors, vitals, custom events; fields type, path, country, device, browser, trackName, name, durationMs, props.<path>...), logs (service, severityNumber, severityText, body, attributes.<key>), spans (service, name, durationMs, statusCode, attributes.<key>), metrics (OpenTelemetry points: service, name, value, attributes.<key>; \`metric\` = metric name is required, see list_measure_names), checks (uptime check runs: checkId, ok, status, durationMs, region).
-Aggs: count (rows), sessions / users / session_rate (events only; session_rate = share of sessions with a matching event, 0..1), sum/avg/min/max/p50/p75/p95/p99 over a numeric \`field\` (metrics default to value, checks to durationMs; other sources need field), rate = average of a 1/0 field (checks default ok, so uptime, 0..1).
+A measure is {source, agg, field?, metric?, filters?}. Sources: events (pageviews, clicks, errors, vitals, custom events; fields type, path, country, device, browser, trackName, name, durationMs, props.<path>...), logs (service, severityNumber, severityText, body, attributes.<key>), spans (service, name, durationMs, statusCode, attributes.<key>), metrics (OpenTelemetry points: service, name, value, attributes.<key>; \`metric\` = metric name is required, see list_measure_names), checks (uptime check runs: checkId, ok, status, durationMs, region), lighthouse (one row per Lighthouse audit of a page on one device: url, path, formFactor mobile|desktop, error, scores performance accessibility bestPractices seo 0-100, lab metrics lcp fcp tbt si ttfb in ms and cls).
+Aggs: count (rows), sessions / users / session_rate (events only; session_rate = share of sessions with a matching event, 0..1), sum/avg/min/max/p50/p75/p95/p99 over a numeric \`field\` (metrics default to value, checks to durationMs, lighthouse to performance; other sources need field), rate = average of a 1/0 field (checks default ok, so uptime, 0..1).
 Filters: {field, op, value}, ops eq neq contains not_contains starts_with ends_with gt gte lt lte set not_set.
-Examples: pageviews = {source: events, agg: count, filters: [type eq pageview]}; LCP p75 = {source: events, agg: p75, field: props.lcp, filters: [type eq vitals]}; error logs = {source: logs, agg: count, filters: [severityNumber gte 17]}; span latency p95 by service = shape top (or series), groupBy service, {source: spans, agg: p95, field: durationMs}; uptime = {source: checks, agg: rate}; a metric = {source: metrics, agg: avg, metric: "process.cpu.utilization"}.
+Examples: pageviews = {source: events, agg: count, filters: [type eq pageview]}; LCP p75 = {source: events, agg: p75, field: props.lcp, filters: [type eq vitals]}; error logs = {source: logs, agg: count, filters: [severityNumber gte 17]}; span latency p95 by service = shape top (or series), groupBy service, {source: spans, agg: p95, field: durationMs}; uptime = {source: checks, agg: rate}; Lighthouse performance per page = shape series, groupBy path, {source: lighthouse, agg: avg, filters: [formFactor eq mobile]}; a metric = {source: metrics, agg: avg, metric: "process.cpu.utilization"}.
 Shapes: total (one number per measure), series (over time; groupBy gives up to 10 series), top (needs groupBy: the biggest values). groupBy works with one measure. Optional dashboard-wide \`filters\` (event filters) apply to events measures only.`;
 
 const TILE_DOC = `A tile is {viz, measures, groupBy?, limit?, title?, range?, layout?} (viz number|line|area|bars|top|table|text; measures as in query_measures plus optional label, unit count|ms|s|bytes|percent|score|none and better up|down; a text tile has \`text\` and no measures; top and table need groupBy). Tiles without layout are stacked below the others (6 columns wide, 4 rows high; 2 for number) on a 12-column grid, so w 6 at x 0 and x 6 puts two side by side. Put numbers on top, then charts, and set unit (ms for latencies, percent for rates).`;
@@ -1187,6 +1193,32 @@ export function buildMcpServer(email: string, origin?: string, ingestOrigin?: st
     (pid, a) => {
       const q = windowParams(a);
       return U.summary(pid, U.parseWindow({ from: q.from, to: q.to }));
+    },
+  );
+
+  projectTool(
+    'get_lighthouse',
+    'Lighthouse scores',
+    'Google Lighthouse results of the project\'s audited pages (its most viewed pages and pinned URLs; audits run daily or weekly when a project owner turned Lighthouse on): per page the performance, accessibility, best practices and SEO scores (0-100), lab metrics (lcp, fcp, tbt, si, ttfb in ms; cls) and when it ran. With path (or a full URL), also that page\'s failing audits, heaviest first, with the elements or files behind each and estimated savings; their descriptions link to Lighthouse\'s documentation. For real-visitor numbers use web_vitals.',
+    {
+      path: z.string().max(2000).optional().describe('A page path such as /pricing, or a full URL: include its failing audits'),
+      formFactor: z.enum(['mobile', 'desktop']).optional().describe('Device the audits emulated (default mobile)'),
+    },
+    async (pid, a) => {
+      const formFactor = a.formFactor ?? 'mobile';
+      const settings = await LH.getSettings(pid);
+      if (!settings.enabled) return { enabled: false, message: 'Lighthouse is off for this project: a project owner turns it on on the Lighthouse page of the dashboard.' };
+      const reports = await LH.latestReports(pid, formFactor);
+      const want = a.path?.trim();
+      const matches = (r: { url: string; path: string }) => !!want && (r.url === want || r.path === (want.replace(/\/+$/, '') || '/') || r.path === want);
+      return {
+        enabled: true, origin: settings.origin, schedule: settings.schedule, formFactors: settings.formFactors, formFactor,
+        pages: reports.map((r) => ({
+          url: r.url, path: r.path, source: r.source, ranAt: r.ranAt, finalUrl: r.finalUrl, scores: r.scores, metrics: r.metrics, error: r.error,
+          failingAudits: matches(r) ? r.audits : r.audits.length,
+        })),
+        ...(want && !reports.some(matches) ? { note: `No audited page matches ${want}. The audited pages are listed; an owner can pin a URL on the Lighthouse page.` } : {}),
+      };
     },
   );
 

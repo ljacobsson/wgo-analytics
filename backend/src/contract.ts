@@ -1448,6 +1448,127 @@ export interface UptimeResults {
   p95: number | null;
 }
 
+// ---------- Lighthouse ----------
+// Google Lighthouse audits of the project's pages, run by WGO in its own AWS account (LighthouseFunction, headless
+// Chromium; nothing goes to Google). Off until a project owner turns it on. It audits the most viewed pages of the
+// last 14 days on the project's public site (ProjectSite.origin) plus up to 10 pinned URLs, daily or weekly, on mobile
+// and/or desktop, with simulated throttling. Public hosts only. A top page that redirects to another path (a sign-in
+// page, say) is skipped and the next one is audited instead.
+// Every run is a row of the `lighthouse` raw table (kept 400 days; query_measures source 'lighthouse'); the latest
+// report of each page and device keeps the failing audits.
+//
+// GET    /api/projects/{pid}/lighthouse?formFactor           -> LighthouseOverview   (any member)
+// PATCH  /api/projects/{pid}/lighthouse/settings  Partial<LighthouseSettingsInput> -> LighthouseSettings (owner)
+// POST   /api/projects/{pid}/lighthouse/pages     { url }     -> LighthousePage   (owner; pins a URL, max 10)
+// DELETE /api/projects/{pid}/lighthouse/pages/{id}            -> { ok: true }     (owner; pinned pages only)
+// POST   /api/projects/{pid}/lighthouse/run       { pageId? } -> { queued: number } (any member; one page or all; a
+//                                                                page audited in the last 5 minutes isn't queued again)
+// GET    /api/projects/{pid}/lighthouse/pages/{id}?formFactor&from&to -> LighthousePageDetail (history default 90 days)
+export type LighthouseFormFactor = 'mobile' | 'desktop';
+export const LIGHTHOUSE_FORM_FACTORS: LighthouseFormFactor[] = ['mobile', 'desktop'];
+export type LighthouseCategory = 'performance' | 'accessibility' | 'best-practices' | 'seo';
+export const LIGHTHOUSE_CATEGORIES: LighthouseCategory[] = ['performance', 'accessibility', 'best-practices', 'seo'];
+export type LighthouseSchedule = 'daily' | 'weekly';
+
+export interface LighthouseSettingsInput {
+  enabled: boolean; // default false
+  topPages: number; // the most viewed pages to audit, 0-20, default 5
+  schedule: LighthouseSchedule; // default daily
+  formFactors: LighthouseFormFactor[]; // one or both, default ['mobile']
+  exclude: string[]; // path patterns left out of the top pages (`*` within a segment, `**` across), as site review
+}
+
+export interface LighthouseSettings extends LighthouseSettingsInput {
+  origin: string | null; // the project's public site, where top pages are audited; null until one is seen
+  maxPinned: number;
+  updatedBy: string | null;
+  updatedAt: string | null;
+}
+
+/** Category scores 0-100 (Lighthouse's 0-1 times 100); null when the run failed */
+export interface LighthouseScores {
+  performance: number | null;
+  accessibility: number | null;
+  bestPractices: number | null;
+  seo: number | null;
+}
+
+/** Lab metrics of the run: milliseconds, except CLS */
+export interface LighthouseMetrics {
+  lcp: number | null;
+  fcp: number | null;
+  cls: number | null;
+  tbt: number | null; // total blocking time, the lab stand-in for INP
+  si: number | null; // speed index
+  ttfb: number | null; // the document's server response time
+}
+
+export interface LighthouseResult {
+  formFactor: LighthouseFormFactor;
+  ranAt: string;
+  finalUrl: string | null;
+  scores: LighthouseScores;
+  metrics: LighthouseMetrics;
+  error: string | null; // the page didn't load or Lighthouse failed; scores and metrics are null
+}
+
+export interface LighthousePage {
+  id: string;
+  url: string;
+  path: string;
+  source: 'top' | 'pinned';
+  views: number | null; // pageviews in the last 14 days (top pages)
+  redirectTo: string | null; // a top page that redirected here when audited: skipped from then on
+  requestedAt: string | null; // Run now
+  lastRunAt: string | null;
+  pending: boolean; // requested and not audited since
+  results: LighthouseResult[]; // the latest per form factor
+  trend: Array<number | null>; // performance score per day, the last 30 days, oldest first (the requested form factor)
+}
+
+export interface LighthouseOverview {
+  settings: LighthouseSettings;
+  pages: LighthousePage[]; // pinned first, then top pages by views
+  nextRunAt: string | null; // when audits are due next, when enabled
+}
+
+export interface LighthouseAuditItem {
+  label: string | null; // the element (its selector or text) or resource
+  url: string | null;
+  snippet: string | null; // HTML of the element
+  value: string | null; // e.g. "120 KiB", "450 ms"
+}
+
+export interface LighthouseAudit {
+  id: string; // Lighthouse's audit id, e.g. render-blocking-insight
+  category: LighthouseCategory;
+  title: string;
+  description: string; // markdown, with links to Lighthouse's docs
+  score: number | null; // 0-1
+  displayValue: string | null;
+  weight: number; // the audit's weight in its category's score (0 for diagnostics)
+  savingsMs: number | null; // estimated, the largest of its metric savings
+  savingsBytes: number | null;
+  items: LighthouseAuditItem[]; // the worst few
+}
+
+export interface LighthouseReport extends LighthouseResult {
+  audits: LighthouseAudit[]; // failing audits (score below 0.9), heaviest first within each category
+}
+
+export interface LighthouseRun {
+  t: string;
+  scores: LighthouseScores;
+  metrics: LighthouseMetrics;
+  error: string | null;
+}
+
+export interface LighthousePageDetail {
+  page: LighthousePage;
+  report: LighthouseReport | null; // latest of the requested form factor
+  history: LighthouseRun[]; // oldest first
+}
+
 // ---------- what the install costs ----------
 // GET /api/costs?pid={pid}  -> CostsResponse
 // Admins only (Me.admin; others get 403). `pid` must be one of the admin's projects. Amounts come from AWS Cost Explorer for the
@@ -1609,9 +1730,12 @@ export interface Budget extends Omit<BudgetInput, 'acknowledged'> {
 
 // ---------- generic query (custom dashboards) ----------
 // One measure over any source: events (web analytics), logs, spans, metrics (OpenTelemetry metric points) and
-// checks (uptime check runs). Fields are the filter fields of the source (see GET /fields?scope=…): for metrics
-// name, service, type, unit, value and attributes.<key>; for checks checkId, ok (1/0), status, durationMs, error, region.
-export type QuerySource = 'events' | 'logs' | 'spans' | 'metrics' | 'checks';
+// checks (uptime check runs) and lighthouse (Lighthouse audits, one row per page, device and run). Fields are the
+// filter fields of the source (see GET /fields?scope=…): for metrics name, service, type, unit, value and
+// attributes.<key>; for checks checkId, ok (1/0), status, durationMs, error, region; for lighthouse url, path,
+// formFactor, pageId, error, the scores performance, accessibility, bestPractices, seo (0-100) and the lab metrics
+// lcp, fcp, tbt, si, ttfb (ms) and cls (lighthouse defaults to performance).
+export type QuerySource = 'events' | 'logs' | 'spans' | 'metrics' | 'checks' | 'lighthouse';
 export type QueryAgg =
   | 'count' // matching rows
   | 'sessions' | 'users' // distinct sessions / visitors (events)

@@ -17,6 +17,7 @@ const GeoMap = lazy(() => import('../charts/GeoMap'));
 import { useProject } from '../lib/project';
 import { navigate, pageHref, useRoute, useSetParams } from '../lib/router';
 import { useTime } from '../lib/time';
+import { fmtThreshold, fmtVital, rate, RATINGS, toneOf, VITAL_INFO, VitalBar } from '../lib/vitals';
 import { Card, CardHeader, CountUp, Delta, EmptyState, ErrorState, Segmented, Skeleton, TYPE_COLOR, TypeBadge, Button } from '../ui/kit';
 import { Sparkline } from '../charts/Sparkline';
 import { TimeChart } from '../charts/TimeChart';
@@ -51,20 +52,6 @@ function Kpi({ label, icon, cur, prev, spark, color, invert, note, onWhy }: { la
   );
 }
 
-// What each Web Vital measures; thresholds are added from RATINGS so the text always matches the bars.
-const VITAL_INFO: Record<string, { name: string; what: string }> = {
-  lcp: { name: 'Largest Contentful Paint', what: 'How long until the main content (the largest image or text block) has rendered. The best single measure of perceived load speed.' },
-  fcp: { name: 'First Contentful Paint', what: 'How long until anything (text, an image) first appears, so the visitor sees the page is loading.' },
-  cls: { name: 'Cumulative Layout Shift', what: 'How much the content jumps around while it loads, as a score (lower is better). Unexpected shifts make people click the wrong thing.' },
-  inp: { name: 'Interaction to Next Paint', what: 'How quickly the page visibly responds to clicks, taps and key presses, measured over the visit.' },
-  ttfb: { name: 'Time to First Byte', what: 'How long until the first byte of the page arrives from the server: network plus server time.' },
-};
-const fmtThreshold = (v: number, unit: string) => (unit === 'ms' ? (v >= 1000 ? `${v / 1000} s` : `${v} ms`) : String(v));
-
-const RATINGS: Record<string, { good: number; poor: number; unit: string; label: string }> = {
-  lcp: { good: 2500, poor: 4000, unit: 'ms', label: 'LCP' }, fcp: { good: 1800, poor: 3000, unit: 'ms', label: 'FCP' },
-  cls: { good: 0.1, poor: 0.25, unit: '', label: 'CLS' }, inp: { good: 200, poor: 500, unit: 'ms', label: 'INP' }, ttfb: { good: 800, poor: 1800, unit: 'ms', label: 'TTFB' },
-};
 function VitalsCard() {
   const { project } = useProject(); const { range } = useTime();
   const v = useVitals(project.id, range);
@@ -82,9 +69,8 @@ function VitalsCard() {
         {v.isPending && Array.from({ length: 5 }, (_, i) => <Skeleton key={i} className="h-9" />)}
         {v.data && Object.entries(RATINGS).map(([k, r]) => {
           const val = v.data.p75[k as keyof typeof v.data.p75];
-          const rating = val == null ? null : val <= r.good ? 'good' : val <= r.poor ? 'needs improvement' : 'poor';
-          const tone = rating === 'good' ? 'var(--good)' : rating === 'poor' ? 'var(--bad)' : 'var(--warn)';
-          const pos = val == null ? 0 : Math.min(1, val / (r.poor * 1.5));
+          const rating = rate(val, r);
+          const tone = toneOf(rating);
           return (
             <div key={k}>
               <div className="flex items-baseline justify-between">
@@ -96,15 +82,10 @@ function VitalsCard() {
                     </span>
                   </InfoTip>
                 </span>
-                <span className="flex items-center gap-2"><span className="tnum text-[15px] font-semibold">{val == null ? '–' : k === 'cls' ? val.toFixed(3) : Math.round(val)}<span className="ml-0.5 text-[11px] font-normal text-faint">{r.unit}</span></span>
+                <span className="flex items-center gap-2"><span className="tnum text-[15px] font-semibold">{fmtVital(k, val)}<span className="ml-0.5 text-[11px] font-normal text-faint">{r.unit}</span></span>
                   {rating && <span className="rounded-md px-1.5 text-[10.5px] font-medium leading-5" style={{ color: tone, background: `color-mix(in srgb, ${tone} 14%, transparent)` }}>{rating}</span>}</span>
               </div>
-              <div className="relative mt-1.5 flex h-1.5 gap-[2px] overflow-visible">
-                <i className="rounded-l-full" style={{ flex: `${r.good * 1000} 1 0`, background: 'color-mix(in srgb, var(--good) 45%, transparent)' }} />
-                <i style={{ flex: `${(r.poor - r.good) * 1000} 1 0`, background: 'color-mix(in srgb, var(--warn) 45%, transparent)' }} />
-                <i className="rounded-r-full" style={{ flex: `${r.poor * 500} 1 0`, background: 'color-mix(in srgb, var(--bad) 45%, transparent)' }} />
-                {val != null && <b className="absolute -top-[3px] h-3 w-[3px] rounded bg-fg shadow transition-all duration-500" style={{ left: `calc(${pos * 100}% - 1.5px)` }} />}
-              </div>
+              <VitalBar r={r} values={[{ value: val }]} />
             </div>
           );
         })}

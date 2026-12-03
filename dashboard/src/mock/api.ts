@@ -24,6 +24,7 @@ import { mockSite, mockSiteImage } from './site';
 import * as SV from './surveys';
 import * as GSC from './search';
 import * as ADS from './googleAds';
+import * as LH from './lighthouse';
 
 interface Db { budgets?: Budget[]; suppressions?: Record<string, ErrorSuppression[]>; projects: Project[]; members: Record<string, Member[]>; devices?: Device[]; triggers?: Record<string, Trigger[]>; integrations?: Record<string, SlackIntegration[]>; kiosks?: Record<string, Kiosk[]>; views?: Record<string, SavedView[]>; goals?: Record<string, Goal[]>; clickAliases?: Record<string, ClickAlias[]>; uptime?: Record<string, UP.MockCheck[]>; recordingSettings?: Record<string, RecordingSettings>; destinations?: MockDestination[] }
 /** A saved destination: a project's (projectId) or an account's (owner). Slack channels note their workspace. */
@@ -33,6 +34,7 @@ interface MockWorkspace { id: string; projectId: string | null; owner: string | 
 interface Db { slackWorkspaces?: MockWorkspace[] }
 interface Db { dashboards?: Record<string, Dashboard[]> }
 interface Db { surveys?: Record<string, SV.StoredSurvey[]> }
+interface Db { lighthouse?: Record<string, LH.MockLighthouse> }
 const MOCK_CHANNELS = [
   { id: 'C01ALERTS', name: '#alerts', private: false }, { id: 'C02CHECK', name: '#checkout', private: false }, { id: 'C03GROW', name: '#growth', private: false },
   { id: 'G04ONCALL', name: '#oncall', private: true }, { id: 'C05RANDOM', name: '#random', private: false },
@@ -538,6 +540,16 @@ export function handleApi(method: string, url: URL, body: unknown, email: string
         return FIX.fixApi(pid, project.role === 'owner', email, method, sub, parts, body, qp);
       } catch (e) {
         if (e instanceof FIX.FixMockError) throw new MockHttpError(e.status, e.message);
+        throw e;
+      }
+    case 'lighthouse':
+      try {
+        const state = ((db.lighthouse ??= {})[pid] ??= LH.seed(pid, now));
+        const out = LH.lighthouseApi(state, project.role === 'owner', email, method, parts, body, qp, now);
+        if (method !== 'GET') save(db);
+        return out;
+      } catch (e) {
+        if (e instanceof LH.LighthouseMockError) throw new MockHttpError(e.status, e.message);
         throw e;
       }
     case 'site-review':

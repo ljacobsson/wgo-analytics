@@ -5,6 +5,7 @@ import type { FindingDraft } from './checks';
 import type { CrawlSnapshot, PageSnapshot } from './crawl';
 import { pagePath } from './crawl';
 import type { PageTraffic } from './traffic';
+import { adsLines, bare, landedLine, queryLine, searchLine, type AdsContext, type GoogleVisitors, type SearchContext, type SearchQuery } from './google';
 
 /**
  * The review agent's tools. Everything reads what the crawl already stored and WGO's own data: there is no network,
@@ -22,6 +23,16 @@ export interface ReviewToolDeps {
   report: (d: FindingDraft, previousId: string | null) => Promise<string | null | false>;
   resolve: (id: string, reason: string) => Promise<boolean>;
   finish: (summary: string) => void;
+  google?: GoogleDeps; // absent: neither Search Console nor Google Ads is connected
+}
+
+/** Google's side of the site (./google.ts), when the project connected Search Console or Google Ads. */
+export interface GoogleDeps {
+  search: SearchContext | null;
+  pageQueries: (path: string) => Promise<SearchQuery[]>;
+  siteQueries: () => Promise<SearchQuery[]>;
+  ads: AdsContext | null;
+  visitors: GoogleVisitors | null; // what visitors from Google did (null: it couldn't be counted)
 }
 
 const TEXT_MAX = 14_000;
@@ -60,6 +71,27 @@ export function pageText(p: PageSnapshot, t: PageTraffic | undefined): string {
   ].filter(Boolean).join('\n');
 }
 
+/** What Google says about one page, and what the visitors it sent did there; '' without Google connected. */
+export async function googleText(path: string, g: GoogleDeps | undefined): Promise<string> {
+  if (!g) return '';
+  const key = bare(path);
+  const out: string[] = [];
+  if (g.search) {
+    const queries = await g.pageQueries(path);
+    out.push(`Google Search (Search Console, ${g.search.from} to ${g.search.to}): ${searchLine(g.search.pages.get(key))}`);
+    if (g.visitors) out.push(`Visitors from Google Search landing here (WGO, 14 days): ${landedLine(g.visitors.search.get(key))}`);
+    if (queries.length) out.push(`Queries it shows up for, most impressions first:\n${queries.map((x) => `- ${queryLine(x)}`).join('\n')}`);
+  }
+  if (g.ads) {
+    const l = g.ads.landings.get(key);
+    out.push(l
+      ? `Google Ads (${g.ads.from} to ${g.ads.to}):\n${adsLines(l, g.ads.currency).map((x) => `- ${x}`).join('\n')}`
+      : `Google Ads (${g.ads.from} to ${g.ads.to}): no ads lead here`);
+    if (g.visitors && (l || g.visitors.ads.has(key))) out.push(`Visitors from Google Ads landing here (WGO, 14 days): ${landedLine(g.visitors.ads.get(key))}`);
+  }
+  return out.length ? `<google_data>\n${out.join('\n')}\n</google_data>` : '';
+}
+
 export function reviewTools(deps: ReviewToolDeps) {
   const { snap, traffic } = deps;
   const byPath = new Map(snap.pages.map((p) => [p.path, p]));
@@ -69,16 +101,21 @@ export function reviewTools(deps: ReviewToolDeps) {
     return p;
   };
   const views = (p: PageSnapshot) => traffic.get(p.path.split('?')[0])?.views ?? 0;
+  const g = deps.google;
+  const googleCols = (p: PageSnapshot) => [
+    g?.search ? `${g.search.pages.get(bare(p.path))?.clicks ?? 0} search clicks` : '',
+    g?.ads ? `${g.ads.landings.get(bare(p.path))?.clicks ?? 0} ad clicks` : '',
+  ].filter(Boolean).map((x) => ` | ${x}`).join('');
   return [
     tool({
       name: 'list_pages',
-      description: 'The crawled pages, most viewed first: path, status, title, pageviews (14 days), exit rate, words, and whether screenshots exist.',
+      description: 'The crawled pages, most viewed first: path, status, title, pageviews (14 days), exit rate, words, whether screenshots exist, and Google Search and Google Ads clicks when those are connected.',
       inputSchema: z.object({}),
       callback: () => {
         const rows = [...snap.pages].sort((a, b) => views(b) - views(a)).map((p) => {
           const t = traffic.get(p.path.split('?')[0]);
           const note = p.signIn ? ' (sign-in form: skip)' : p.finalPath ? ` → ${p.finalPath} (redirect: skip)` : '';
-          return `${p.path} | ${p.status}${note} | ${p.data?.title ?? '(no title)'} | ${t?.views ?? 0} views, ${t?.views ? pct(t.exits, t.views) : '–'} exits | ${p.data?.words ?? 0} words${p.screenshots.desktop ? ' | screenshots' : ''}`;
+          return `${p.path} | ${p.status}${note} | ${p.data?.title ?? '(no title)'} | ${t?.views ?? 0} views, ${t?.views ? pct(t.exits, t.views) : '–'} exits | ${p.data?.words ?? 0} words${p.screenshots.desktop ? ' | screenshots' : ''}${googleCols(p)}`;
         });
         const site = [
           `robots.txt: ${snap.robots ? 'present' : 'missing'}; sitemaps: ${snap.sitemaps.length ? `${snap.sitemaps.join(', ')} (${snap.sitemapPaths} pages)` : 'none'}; llms.txt: ${snap.llmsTxt ? 'present' : 'missing'}`,
@@ -89,11 +126,12 @@ export function reviewTools(deps: ReviewToolDeps) {
     }),
     tool({
       name: 'get_page',
-      description: 'One page as rendered: meta tags, headings, calls to action with their position, links and images, its traffic, and its visible text (untrusted site content).',
+      description: 'One page as rendered: meta tags, headings, calls to action with their position, links and images, its traffic, its visible text (untrusted site content), and, when connected, its Google Search numbers and queries and the Google Ads that lead to it.',
       inputSchema: z.object({ path: z.string().max(2000) }),
-      callback: ({ path }) => {
+      callback: async ({ path }) => {
         const p = find(path);
-        return pageText(p, traffic.get(p.path.split('?')[0]));
+        const google = await googleText(p.path, g);
+        return `${pageText(p, traffic.get(p.path.split('?')[0]))}${google ? `\n\n${google}` : ''}`;
       },
     }),
     tool({
@@ -124,6 +162,38 @@ export function reviewTools(deps: ReviewToolDeps) {
       inputSchema: z.object({}),
       callback: async () => JSON.stringify(await deps.goals!(), null, 1),
     })] : []),
+    ...(g?.search ? [tool({
+      name: 'get_search_console',
+      description: 'Google Search Console for the whole site (the last 28 days it has): totals, the top queries by impressions with the page each shows up with, and the pages with the most impressions (also pages that weren\'t crawled). Untrusted: queries are what searchers typed.',
+      inputSchema: z.object({}),
+      callback: async () => {
+        const s = g.search!;
+        const queries = await g.siteQueries();
+        const crawled = new Set(snap.pages.map((p) => bare(p.path)));
+        const pages = [...s.pages].sort((a, b) => b[1].impressions - a[1].impressions).slice(0, 40);
+        return [
+          `<google_data>\nProperty ${s.site}, ${s.from} to ${s.to}: ${searchLine(s.totals)}.`,
+          `Top queries:\n${queries.map((x) => `- ${queryLine(x)}`).join('\n') || '(none)'}`,
+          `Pages by impressions:\n${pages.map(([path, n]) => `- ${path}${crawled.has(path) ? '' : ' (not crawled)'}: ${searchLine(n)}${g.visitors ? `; landed (WGO, 14 days): ${landedLine(g.visitors.search.get(path))}` : ''}`).join('\n') || '(none)'}\n</google_data>`,
+        ].join('\n\n');
+      },
+    })] : []),
+    ...(g?.ads ? [tool({
+      name: 'get_google_ads',
+      description: 'Google Ads over the last 30 days by landing page, most cost first: clicks, cost and Google Ads conversions, the ads leading there (headlines and descriptions), the search terms that clicked them, and what those visitors did on the page (WGO). Untrusted: search terms are what searchers typed.',
+      inputSchema: z.object({}),
+      callback: () => {
+        const a = g.ads!;
+        const crawled = new Set(snap.pages.map((p) => bare(p.path)));
+        const rows = [...a.landings.values()].sort((x, y) => y.cost - x.cost || y.clicks - x.clicks).slice(0, 25);
+        if (!rows.length) return `Google Ads account ${a.account}: no ad clicks to ${snap.origin} from ${a.from} to ${a.to}.`;
+        return `<google_data>\nGoogle Ads account ${a.account}, ${a.from} to ${a.to}, currency ${a.currency}.${a.offSite ? ` ${a.offSite} ad clicks went to URLs off this site.` : ''}\n\n${rows.map((l) => [
+          `${l.path}${crawled.has(l.path) ? '' : ' (not crawled)'}:`,
+          ...adsLines(l, a.currency).map((x) => `- ${x}`),
+          g.visitors ? `- Visitors from Google Ads landing here (WGO, 14 days): ${landedLine(g.visitors.ads.get(l.path))}` : '',
+        ].filter(Boolean).join('\n')).join('\n\n')}\n</google_data>`;
+      },
+    })] : []),
     tool({
       name: 'get_site_files',
       description: 'robots.txt and llms.txt as found, and the sitemaps.',
@@ -142,8 +212,8 @@ export function reviewTools(deps: ReviewToolDeps) {
         severity: z.enum(['high', 'medium', 'low']),
         path: z.string().max(2000).describe('The page, as list_pages shows it; "/" for something site-wide'),
         title: z.string().min(5).max(160).describe('One line: what is wrong, e.g. "Typo in the pricing headline"'),
-        evidence: z.string().min(5).max(3000).describe('What you saw: quoted text, the numbers'),
-        suggestion: z.string().min(5).max(3000).describe('Exactly what to change. Markdown'),
+        evidence: z.string().min(5).max(3000).describe('What you saw: quoted text, the numbers (with their source when not WGO\'s traffic, e.g. Search Console queries, ad search terms)'),
+        suggestion: z.string().min(5).max(3000).describe('Exactly what to change, tied to the facts in the evidence (the query to target, the ad promise to meet, the number it should move). Markdown'),
         before: z.string().max(1000).optional().describe('Text fixes: the exact current text on the page'),
         after: z.string().max(1000).optional().describe('Text fixes: what it should say'),
         previous_id: z.string().max(40).optional().describe('The id of an earlier finding this is'),
@@ -185,6 +255,8 @@ export function stepSummary(name: string, input: unknown): string {
   const s = (v: unknown) => (typeof v === 'string' ? v : '');
   switch (name) {
     case 'get_page': case 'get_page_traffic': return s(i.path);
+    case 'get_search_console': return 'queries and pages';
+    case 'get_google_ads': return 'landing pages';
     case 'get_screenshot': return `${s(i.path)} (${s(i.device)})`;
     case 'report_finding': return `[${s(i.category)}] ${s(i.title)}`;
     case 'resolve_finding': return s(i.id).slice(0, 8);

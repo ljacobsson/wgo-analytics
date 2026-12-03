@@ -509,12 +509,14 @@ export async function recordFinding(pid: string, reviewId: string, d: FindingDra
  * After the checks ran: earlier open check findings on pages this review looked at, in categories it checked, that
  * weren't found again are fixed.
  */
-export async function resolveMissingChecks(pid: string, reviewId: string, paths: string[], categories: SiteFindingCategory[], tally: Tally): Promise<void> {
+export async function resolveMissingChecks(pid: string, reviewId: string, paths: string[], categories: SiteFindingCategory[], tally: Tally, lighthousePaths: string[] = []): Promise<void> {
   if (!paths.length || !categories.length) return;
+  // Lighthouse findings (siteReview/lighthouse.ts) only where this review had a recent Lighthouse report to check
   const n = await execute(
     `UPDATE site_findings SET status = 'resolved', status_by = NULL, status_note = 'Not found by a later review', status_at = now()
-      WHERE project_id = $1 AND status = 'open' AND source = 'check' AND last_review_id <> $2 AND path = ANY($3::text[]) AND category = ANY($4::text[])`,
-    [pid, reviewId, paths, categories]);
+      WHERE project_id = $1 AND status = 'open' AND source = 'check' AND last_review_id <> $2 AND path = ANY($3::text[]) AND category = ANY($4::text[])
+        AND (key NOT LIKE 'lh:%' OR path = ANY($5::text[]))`,
+    [pid, reviewId, paths, categories, lighthousePaths]);
   tally.resolved += n;
 }
 

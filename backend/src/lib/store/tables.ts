@@ -21,7 +21,7 @@ export interface TableDef {
   parquetOnly?: string[];
 }
 
-export type RawTable = 'events' | 'logs' | 'spans' | 'metric_points' | 'replays' | 'checks' | 'visitor_days';
+export type RawTable = 'events' | 'logs' | 'spans' | 'metric_points' | 'replays' | 'checks' | 'visitor_days' | 'lighthouse';
 
 const s = 'string' as const, j = 'json' as const, ts = 'timestamp' as const, i = 'int' as const, d = 'double' as const;
 
@@ -72,6 +72,16 @@ export const TABLES: Record<RawTable, TableDef> = {
   checks: {
     name: 'checks', time: 'ts', key: ['id'], sort: ['ts'],
     columns: [['ts', ts], ['id', s], ['check_id', s], ['ok', i], ['status', i], ['duration_ms', d], ['error', s], ['region', s]],
+  },
+  // one row per Lighthouse audit of a page on one device (lib/lighthouse.ts), kept ROLLUP_RETENTION_DAYS (score trends
+  // need more than raw retention). Scores 0-100, metrics in ms (cls unitless); all null when the run failed (error).
+  lighthouse: {
+    name: 'lighthouse', time: 'ts', key: ['id'], sort: ['ts'],
+    columns: [
+      ['ts', ts], ['id', s], ['page_id', s], ['url', s], ['path', s], ['form_factor', s],
+      ['performance', d], ['accessibility', d], ['best_practices', d], ['seo', d],
+      ['lcp', d], ['fcp', d], ['cls', d], ['tbt', d], ['si', d], ['ttfb', d], ['error', s],
+    ],
   },
   // one row per visitor and UTC day (lib/visitors.ts), kept ROLLUP_RETENTION_DAYS: retention cohorts need more history
   // than raw events. The time column is `day`, not `dt`: `dt` is the hive partition column every view adds.

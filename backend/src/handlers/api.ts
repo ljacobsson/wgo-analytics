@@ -8,6 +8,7 @@ import * as ER from '../lib/erasures';
 import * as B from '../lib/budgets';
 import * as C from '../lib/costs';
 import * as U from '../lib/uptime';
+import * as LH from '../lib/lighthouse';
 import * as D from '../lib/devices';
 import * as FX from '../lib/fixes';
 import * as FXC from '../lib/fixConfig';
@@ -199,6 +200,18 @@ async function route(method: string, parts: string[], q: Q, email: string, event
     if (id && action === 'results' && method === 'GET') return U.results(pid, id, U.parseWindow(q));
     if (id && !action && method === 'PATCH') return U.updateCheck(pid, id, jsonBody(event));
     if (id && !action && method === 'DELETE') { await U.deleteCheck(pid, id); return { ok: true }; }
+    throw new HttpError(405, 'Method not allowed');
+  }
+
+  if (sub === 'lighthouse') {
+    // members read and ask for runs; owners change settings and pins
+    const [what, id] = rest;
+    if (!what && method === 'GET') { await P.getProject(email, pid); return LH.overview(pid, LH.parseFormFactor(q.formFactor)); }
+    if (what === 'settings' && !id && method === 'PATCH') { await P.requireOwner(email, pid); return LH.saveSettings(pid, email, jsonBody(event)); }
+    if (what === 'pages' && !id && method === 'POST') { await P.requireOwner(email, pid); return LH.addPin(pid, email, jsonBody(event)); }
+    if (what === 'pages' && id && method === 'DELETE') { await P.requireOwner(email, pid); await LH.deletePin(pid, id); return { ok: true }; }
+    if (what === 'pages' && id && method === 'GET') { await P.getProject(email, pid); return LH.pageDetail(pid, id, q); }
+    if (what === 'run' && !id && method === 'POST') { await P.getProject(email, pid); return LH.requestRun(pid, jsonBody(event)); }
     throw new HttpError(405, 'Method not allowed');
   }
 

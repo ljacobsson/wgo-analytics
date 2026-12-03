@@ -28,10 +28,10 @@ export const CAMPAIGN_FIELDS = [
 ] as const;
 
 /**
- * Scopes the generic query (lib/query.ts) can read: the filterable ones, plus OpenTelemetry metric points and uptime
- * check runs. The public FilterScope (triggers, the filter bar) stays the first three.
+ * Scopes the generic query (lib/query.ts) can read: the filterable ones, plus OpenTelemetry metric points, uptime
+ * check runs and Lighthouse audits. The public FilterScope (triggers, the filter bar) stays the first three.
  */
-export type QueryScope = FilterScope | 'metrics' | 'checks';
+export type QueryScope = FilterScope | 'metrics' | 'checks' | 'lighthouse';
 
 /** Built-in fields per scope, keyed by their API (camelCase) name. */
 export const COLUMNS: Record<QueryScope, Record<string, Column>> = {
@@ -68,6 +68,12 @@ export const COLUMNS: Record<QueryScope, Record<string, Column>> = {
     checkId: col('check_id'), ok: col('ok', 'number'), status: col('status', 'number'), durationMs: col('duration_ms', 'number'),
     error: col('error'), region: col('region'),
   },
+  lighthouse: {
+    pageId: col('page_id'), url: col('url'), path: col('path'), formFactor: col('form_factor'), error: col('error'),
+    performance: col('performance', 'number'), accessibility: col('accessibility', 'number'), bestPractices: col('best_practices', 'number'),
+    seo: col('seo', 'number'), lcp: col('lcp', 'number'), fcp: col('fcp', 'number'), cls: col('cls', 'number'), tbt: col('tbt', 'number'),
+    si: col('si', 'number'), ttfb: col('ttfb', 'number'),
+  },
 };
 
 /**
@@ -81,6 +87,7 @@ const JSON_PREFIXES: Record<QueryScope, Record<string, { column: string; nested:
   spans: { attributes: { column: 'attributes', nested: false }, resource: { column: 'resource', nested: false } },
   metrics: { attributes: { column: 'attributes', nested: false } },
   checks: {},
+  lighthouse: {},
 };
 
 export const OPS: FilterOp[] = ['eq', 'neq', 'contains', 'not_contains', 'starts_with', 'ends_with', 'gt', 'gte', 'lt', 'lte', 'set', 'not_set'];

@@ -111,6 +111,8 @@ The dashboard has a setup guide for Node.js and Python, on servers and AWS Lambd
   unusual for the time of day, in Slack or by webhook. Save destinations once, for a project or for yourself
   across all your projects, and reuse them in any trigger.
 - 💓 Uptime checks fetch your URLs every 1, 5 or 15 minutes. A check goes down after two failures in a row.
+- 🔦 Lighthouse audits your most-viewed pages and pinned URLs every day, in your own AWS account: scores, a trend,
+  lab metrics next to real-visitor Web Vitals, and the failing audits, which also become site review findings.
 
 ---
 
@@ -138,6 +140,10 @@ outdated content, calls to action nobody scrolls to, missing alt text, slow page
 
 - 📈 Findings are ranked by severity and by the page's traffic, with the evidence (quoted text, scroll depth, rage
   clicks) and exactly what to change. Text fixes come with the current and the corrected text.
+- 🔎 With Google Search Console or Google Ads connected, the review uses them too: the queries a page shows up for
+  and how often it's clicked, and the ads and search terms that send paid visitors to it. Findings cite those numbers,
+  for example a query with 1,900 impressions at position 8 that the title doesn't mention, or an ad promising free
+  shipping that leads to a page that never says so.
 - 🧭 Setup crawls the site once and keeps it for 3 hours, so you can try patterns like `/blog/**` and see which pages
   they leave out before saving.
 - 🛠️ Hand findings to your AI coding assistant with one copied prompt (it reads them over MCP and marks them done), or
@@ -220,7 +226,7 @@ chat.
   filled in, into your code.
 - 🧰 Twenty-eight tools cover project setup, the overview, top pages and clicks, click names, frustration,
   conversion goals and funnels, user flows, retention, errors, failed requests, releases, explanations of a change, Web Vitals,
-  visitor locations, recordings, uptime, traces, logs and metrics. Ask for "sessions that hovered the buy button but never clicked it".
+  visitor locations, recordings, uptime, Lighthouse, traces, logs and metrics. Ask for "sessions that hovered the buy button but never clicked it".
 
 ```sh
 claude mcp add --transport http wgo https://wgo.example.com/mcp

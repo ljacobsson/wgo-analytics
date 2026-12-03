@@ -72,6 +72,7 @@ export const FUNCTIONS: Record<string, { category: CostCategory; memoryMb: numbe
   PreSignUpFunction: { category: 'other', memoryMb: 256 },
   UptimeFunction: { category: 'other', memoryMb: 256 },
   ScreenshotFunction: { category: 'other', memoryMb: 2048 },
+  LighthouseFunction: { category: 'other', memoryMb: 3008 },
   MigrateFunction: { category: 'other', memoryMb: 1024 },
   // named `${stack}-FixAgentFunction-run` (see template.yaml), so it matches like the generated names
   FixAgentFunction: { category: 'other', memoryMb: 2048 },

@@ -315,9 +315,9 @@ function Customize({ m: cur, range, catalogLabel, onChange: set }: { m: TileMeas
           {aggsFor(m.source).map((a) => <option key={a} value={a}>{AGG_LABEL[a]}</option>)}
         </select>
       </label>
-      {(needsField || (m.source === 'checks' && m.agg !== 'count')) && (
+      {(needsField || ((m.source === 'checks' || m.source === 'lighthouse') && m.agg !== 'count')) && (
         <label className="block"><span className="mb-1 block text-[11.5px] font-medium text-muted">Of the field</span>
-          <input className="field font-mono" list="dash-numeric-fields" value={m.field ?? ''} placeholder={m.source === 'checks' ? 'durationMs' : 'durationMs, props.amount…'}
+          <input className="field font-mono" list="dash-numeric-fields" value={m.field ?? ''} placeholder={m.source === 'checks' ? 'durationMs' : m.source === 'lighthouse' ? 'performance' : 'durationMs, props.amount…'}
             onChange={(e) => onChange({ ...m, field: e.target.value.trim() || undefined })} />
           <datalist id="dash-numeric-fields">{numeric.map((f) => <option key={f} value={f}>{fieldLabel(f)}</option>)}</datalist>
         </label>)}

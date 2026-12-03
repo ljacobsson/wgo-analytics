@@ -8,11 +8,15 @@ import * as SR from '../siteReviews';
 import { location } from '../store/files';
 import { fetchText, openSiteBrowser, type FetchText, type SiteBrowser } from './browser';
 import { runChecks } from './checks';
+import { lighthouseChecks } from './lighthouse';
+import { latestReports } from '../lighthouse';
 import { byViews, crawlPage, crawlSite, reviewable, type CrawlSnapshot, type PageSnapshot } from './crawl';
 import { notifySiteReview } from '../triggers';
 import type { FindingDraft } from './checks';
 import { firstMessage, SYSTEM_PROMPT } from './prompt';
-import { reviewTools, stepSummary } from './tools';
+import { reviewTools, stepSummary, type GoogleDeps } from './tools';
+import { adsContext, googleVisitors, pageQueries, searchContext, searchLine, siteQueries } from './google';
+import { money } from '../googleAds/report';
 import { goalsSummary, pageDetail, pageTraffic, topPaths } from './traffic';
 
 /**
@@ -125,6 +129,46 @@ async function notifyEnd(pid: string, id: string, fresh: string[]): Promise<void
   }
 }
 
+type Step = (tool: string, summary: string, error?: boolean) => void;
+
+/**
+ * Search Console and Google Ads, when the project connected them. A source that fails is left out of the review (the
+ * step list and the agent's brief say so); it never fails the review.
+ */
+async function googleSide(pid: string, origin: string, step: Step): Promise<{ deps?: GoogleDeps; brief: { search: string | null; ads: string | null; unavailable: string[] } }> {
+  const unavailable: string[] = [];
+  const failed = (what: string) => (err: unknown) => {
+    console.warn(JSON.stringify({ msg: `site review: ${what} failed`, project: pid, error: String(err) }));
+    const why = err instanceof HttpError ? err.message : 'it couldn’t be read';
+    step('google', `${what}: ${why}`.slice(0, 200), true);
+    unavailable.push(`${what} is connected but couldn't be read for this review: review without it.`);
+    return null;
+  };
+  const [search, ads] = await Promise.all([searchContext(pid).catch(failed('Search Console')), adsContext(pid, origin).catch(failed('Google Ads'))]);
+  if (!search && !ads) return { brief: { search: null, ads: null, unavailable } };
+  const visitors = await googleVisitors(pid).catch((err) => {
+    console.warn(JSON.stringify({ msg: 'site review: counting visitors from Google failed', project: pid, error: String(err) }));
+    return null;
+  });
+  let searchBrief: string | null = null, adsBrief: string | null = null;
+  if (search) {
+    const shown = [...search.pages.values()].filter((n) => n.impressions).length;
+    searchBrief = `property ${search.site}, ${search.from} to ${search.to}: ${searchLine(search.totals)}; ${shown} pages shown in search`;
+    step('google', `Search Console: ${search.totals.clicks} clicks, ${search.totals.impressions} impressions on ${shown} pages (${search.from} to ${search.to})`);
+  }
+  if (ads) {
+    const all = [...ads.landings.values()];
+    const clicks = all.reduce((a, l) => a + l.clicks, 0), cost = all.reduce((a, l) => a + l.cost, 0);
+    const pages = all.filter((l) => l.clicks).length;
+    adsBrief = `account ${ads.account}, ${ads.from} to ${ads.to}: ${clicks} ad clicks to this site for ${money(cost, ads.currency)}, on ${pages} landing page${pages === 1 ? '' : 's'}`;
+    step('google', `Google Ads: ${clicks} clicks on ${pages} landing pages (${ads.from} to ${ads.to})`);
+  }
+  return {
+    deps: { search, ads, visitors, pageQueries: (path) => (search ? pageQueries(pid, search, path) : Promise.resolve([])), siteQueries: () => (search ? siteQueries(pid, search) : Promise.resolve([])) },
+    brief: { search: searchBrief, ads: adsBrief, unavailable },
+  };
+}
+
 export async function runReview(pid: string, id: string, deps: Deps = DEFAULT_DEPS): Promise<void> {
   const started = await execute(`UPDATE site_reviews SET status = 'running', started_at = now() WHERE project_id = $1 AND id = $2 AND status = 'queued'`, [pid, id]);
   if (!started) return;
@@ -210,14 +254,18 @@ export async function runReview(pid: string, id: string, deps: Deps = DEFAULT_DE
     //    back may fill what the agent leaves unused. Earlier findings seen again are always recorded.
     const traffic = await pageTraffic(pid, snap.pages.map((p) => p.path));
     const views = (path: string) => traffic.get(path.split('?')[0])?.views ?? 0;
-    const checks = runChecks(snap, traffic, s.categories).sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity] || views(b.path) - views(a.path));
+    // Lighthouse's failing audits of the crawled pages, from their latest reports (when the project audits them)
+    const reviewed = snap.pages.filter(reviewable).map((p) => p.path);
+    const lighthouse = lighthouseChecks(await latestReports(pid).catch(() => []), origin, reviewed, s.categories);
+    const checks = [...runChecks(snap, traffic, s.categories), ...lighthouse.findings]
+      .sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity] || views(b.path) - views(a.path));
     const checkShare = max === null ? Infinity : Math.floor(max / 2);
     const held: FindingDraft[] = [];
     for (const c of checks) {
       if ((await record(c, views(c.path), null, tally.found < checkShare)) === SR.OVER_LIMIT) held.push(c);
     }
     // only pages the checks could look at: one that didn't load this time says nothing about its old findings
-    await SR.resolveMissingChecks(pid, id, snap.pages.filter(reviewable).map((p) => p.path), s.categories, tally);
+    await SR.resolveMissingChecks(pid, id, reviewed, s.categories, tally, lighthouse.paths);
     step('checks', `${checks.length} found by the fixed checks`);
     await flush(true);
     if (cancel.signal.aborted) return;
@@ -226,6 +274,9 @@ export async function runReview(pid: string, id: string, deps: Deps = DEFAULT_DE
     let summary: string | null = null;
     const previous = (await SR.previousFindings(pid)).filter((f) => f.source === 'agent');
     const [hasGoals] = await query('SELECT 1 FROM goals WHERE project_id = $1 LIMIT 1', [pid]);
+    const google = await googleSide(pid, origin, step);
+    await flush(true);
+    if (cancel.signal.aborted) return;
     const agent = new Agent({
       model: await deps.model(cfg),
       systemPrompt: SYSTEM_PROMPT,
@@ -240,6 +291,7 @@ export async function runReview(pid: string, id: string, deps: Deps = DEFAULT_DE
         },
         resolve: (fid, reason) => SR.resolveFinding(pid, id, fid, reason, tally),
         finish: (text) => { summary = text; },
+        google: google.deps,
       }),
       conversationManager: new NullConversationManager(),
       printer: false,
@@ -256,6 +308,7 @@ export async function runReview(pid: string, id: string, deps: Deps = DEFAULT_DE
       checks: checks.map((c) => ({ category: c.category, path: c.path, title: c.title })),
       budget: max === null ? null : Math.max(0, max - tally.found),
       previous: previous.map((p) => ({ id: p.id, category: p.category, path: p.path, title: p.title, status: p.status })),
+      google: google.brief,
     });
     const first = await agent.invoke(brief, { limits, cancelSignal: signal });
     addUsage(first.metrics?.accumulatedUsage);

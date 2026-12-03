@@ -366,6 +366,92 @@ d('Site reviews (PostgreSQL)', async () => {
     expect(sum.funnels[0].steps.length).toBe(2);
   });
 
+  it('gives the agent Search Console and Google Ads when they are connected, and asks for findings that cite them', async () => {
+    const conn = await import('../src/lib/googleAds/connection');
+    const { forgetAds } = await import('../src/lib/googleAds/cache');
+    // Search Console: /pricing shows up a lot for "cheap shop plans" but is rarely clicked
+    const day = new Date(Date.now() - 3 * 86400e3).toISOString().slice(0, 10);
+    await query(`INSERT INTO search_console (project_id, auth, account, credential, site_url, connected_by) VALUES ($1, 'oauth', 'seo@shop.test', 'x', 'sc-domain:shop.test', $2)`, [pid, OWNER]);
+    await query('INSERT INTO search_days (project_id, day, clicks, impressions, position, synced_at) VALUES ($1, $2, 14, 2600, 9.1, now())', [pid, day]);
+    await query(`INSERT INTO search_pages (project_id, day, path, clicks, impressions, position, synced_at) VALUES ($1, $2, '/pricing/', 9, 2100, 8.4, now()), ($1, $2, '/', 5, 500, 3, now())`, [pid, day]);
+    await query(`INSERT INTO search_queries (project_id, day, query, path, clicks, impressions, position, synced_at) VALUES ($1, $2, 'cheap shop plans', '/pricing/', 6, 1900, 8.4, now()), ($1, $2, 'shop', '/', 5, 500, 3, now())`, [pid, day]);
+    // Google Ads: an ad promising free shipping sends paid clicks to /pricing
+    await query(`INSERT INTO google_ads_connections (project_id, account, credential, customer_id, account_name, currency, time_zone, connected_by) VALUES ($1, 'ads@shop.test', 'x', '1234567890', 'Shop Ads', 'EUR', 'UTC', $2)`, [pid, OWNER]);
+    const gaql: string[] = [];
+    conn.seam.api = () => ({
+      async accessible() { return []; },
+      async search<T>(_t: unknown, q: string): Promise<T[]> {
+        gaql.push(q);
+        if (q.includes('FROM landing_page_view')) return [{ landingPageView: { unexpandedFinalUrl: 'https://shop.test/pricing?src=ads' }, metrics: { clicks: '420', costMicros: '310000000', conversions: 2 } }, { landingPageView: { unexpandedFinalUrl: 'https://elsewhere.test/' }, metrics: { clicks: '5', costMicros: '1000000', conversions: 0 } }] as T[];
+        if (q.includes('FROM ad_group_ad')) return [{ campaign: { name: 'Generic' }, adGroup: { id: '77', name: 'Plans' }, adGroupAd: { ad: { finalUrls: ['https://shop.test/pricing'], responsiveSearchAd: { headlines: [{ text: 'Free shipping on every plan' }], descriptions: [{ text: 'Plans from 5 €' }] } } }, metrics: { clicks: '400' } }] as T[];
+        if (q.includes('FROM search_term_view')) return [{ searchTermView: { searchTerm: 'shop plans free shipping' }, adGroup: { id: '77' }, metrics: { clicks: '120', costMicros: '90000000', conversions: 0 } }] as T[];
+        throw new Error(`unexpected GAQL ${q}`);
+      },
+      async setBudget() {}, async setCampaignStatus() {}, async setFinalUrlSuffix() {},
+    });
+    forgetAds(pid);
+    // visits: one from an ad that bounced, one from Google Search that reached the goal
+    const now = Date.now();
+    for (const [s, url, ref] of [['g1', 'https://shop.test/pricing?utm_source=google&utm_medium=cpc&utm_campaign=1', undefined], ['g2', 'https://shop.test/pricing', 'https://www.google.com/']] as const) {
+      const batch = { k: writeKey, a: `anon-${s}`, sentAt: now, ctx: { sdk: 'wgo-js/0.1.0', ua: 'Mozilla/5.0 (Windows NT 10.0) Chrome/131 Safari/537.36' },
+        e: [{ id: crypto.randomUUID(), t: 'pageview', ts: now - 300_000, s, url, path: '/pricing', d: {}, ...(ref ? { ref } : {}) }] };
+      expect(((await ingest(ev('POST', '/ingest', JSON.stringify(batch)))) as APIGatewayProxyStructuredResultV2).statusCode).toBe(202);
+    }
+
+    const started = await call('POST', sr('reviews'), { force: true });
+    let brief = '';
+    const model = new ScriptedModel([
+      (m) => { brief = JSON.stringify(m[0].content); return { tools: [{ name: 'list_pages', input: {} }, { name: 'get_search_console', input: {} }, { name: 'get_google_ads', input: {} }] }; },
+      (m) => {
+        const [pages, search, ads] = lastResults(m);
+        expect(pages.text).toMatch(/\/pricing \|.*\| 9 search clicks \| 420 ad clicks/);
+        expect(search.text).toContain('"cheap shop plans": 6 clicks, 1900 impressions, CTR 0.3%, position 8.4, mostly /pricing');
+        expect(search.text).toContain('/pricing: 9 clicks, 2100 impressions');
+        expect(ads.text).toContain('420 ad clicks, €310 cost');
+        expect(ads.text).toContain('"Free shipping on every plan"');
+        expect(ads.text).toContain('"shop plans free shipping" (120 clicks');
+        expect(ads.text).toContain('5 ad clicks went to URLs off this site');
+        expect(ads.text).toMatch(/Visitors from Google Ads landing here \(WGO, 14 days\): 1 sessions, 100% bounced/);
+        return { tools: [{ name: 'get_page', input: { path: '/pricing' } }] };
+      },
+      (m) => {
+        const [p] = lastResults(m);
+        expect(p.text).toContain('<google_data>');
+        expect(p.text).toContain('Google Search (Search Console');
+        expect(p.text).toMatch(/Visitors from Google Search landing here \(WGO, 14 days\): 1 sessions, 100% bounced, 1 reached a goal/);
+        expect(p.text).toContain('- "cheap shop plans": 6 clicks');
+        expect(p.text).toContain('Search terms that clicked an ad to this page: "shop plans free shipping"');
+        return { tools: [{ name: 'finish', input: { summary: 'Search and ads point at /pricing.' } }] };
+      },
+    ]);
+    await runReview(pid, started.body.id, { model: () => model, browser, fetchText });
+    const review = (await call('GET', sr(`reviews/${started.body.id}`))).body;
+    expect(review).toMatchObject({ status: 'done', summary: 'Search and ads point at /pricing.' });
+    expect(brief).toContain('Google Search Console is connected: property sc-domain:shop.test');
+    expect(brief).toContain('Google Ads is connected: account Shop Ads (1234567890)');
+    expect(brief).toContain('420 ad clicks to this site for €310, on 1 landing page');
+    expect((await import('../src/lib/siteReview/prompt')).SYSTEM_PROMPT).toContain('ties the change to those facts');
+    expect(gaql.every((q) => /segments\.date BETWEEN '\d{4}-\d\d-\d\d' AND '\d{4}-\d\d-\d\d'/.test(q))).toBe(true);
+    expect(review.steps.filter((s: { tool: string }) => s.tool === 'google').map((s: { summary: string }) => s.summary)).toEqual([
+      expect.stringContaining('Search Console: 14 clicks, 2600 impressions on 2 pages'),
+      expect.stringContaining('Google Ads: 420 clicks on 1 landing pages'),
+    ]);
+
+    // a failing Ads account leaves Google Ads out, and the review goes on
+    conn.seam.api = () => ({ async accessible() { return []; }, async search() { throw new Error('boom'); }, async setBudget() {}, async setCampaignStatus() {}, async setFinalUrlSuffix() {} });
+    forgetAds(pid);
+    const again = await call('POST', sr('reviews'), { force: true });
+    let brief2 = '';
+    await runReview(pid, again.body.id, { model: () => new ScriptedModel([(m) => { brief2 = JSON.stringify(m[0].content); return { tools: [{ name: 'finish', input: { summary: 'Without ads.' } }] }; }]), browser, fetchText });
+    const r2 = (await call('GET', sr(`reviews/${again.body.id}`))).body;
+    expect(r2.status).toBe('done');
+    expect(brief2).toContain("Google Ads is connected but couldn't be read");
+    expect(brief2).toContain('Google Search Console is connected');
+    expect(r2.steps.find((s: { tool: string; error?: boolean }) => s.tool === 'google' && s.error)).toBeTruthy();
+    await query('DELETE FROM google_ads_connections WHERE project_id = $1', [pid]);
+    await query('DELETE FROM search_console WHERE project_id = $1', [pid]);
+  });
+
   it('removes everything when the project is purged', async () => {
     await SR.purgeSiteReviews(pid);
     for (const t of ['site_findings', 'site_reviews', 'site_crawls', 'site_review_settings']) {

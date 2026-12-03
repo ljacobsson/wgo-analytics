@@ -98,6 +98,14 @@ const TABLE_DOCS: Record<RawTable, { description: string; columns?: Record<strin
     description: 'Uptime check runs.',
     columns: { ts: 'When the check ran (UTC)', check_id: 'Uptime check', ok: '1 when the check passed, else 0', status: 'HTTP status', dt: 'UTC day of the file' },
   },
+  lighthouse: {
+    description: 'Lighthouse audits: one row per page, device and run (kept 400 days). Scores 0-100, metrics in ms; null when the run failed.',
+    columns: {
+      ts: 'When the page was audited (UTC)', page_id: 'Audited page', form_factor: 'mobile or desktop', best_practices: 'Best practices score',
+      lcp: 'Largest contentful paint (ms)', fcp: 'First contentful paint (ms)', cls: 'Cumulative layout shift', tbt: 'Total blocking time (ms)',
+      si: 'Speed index (ms)', ttfb: 'Server response time (ms)', error: 'Why the run failed', dt: 'UTC day of the file',
+    },
+  },
   visitor_days: {
     description: 'One row per visitor and UTC day, kept for retention cohorts.',
     columns: { day: 'UTC day', person: 'user_id when identified, else anon_id', goals: 'Goals reached that day (JSON)', dt: 'UTC day of the file' },
