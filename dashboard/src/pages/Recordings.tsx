@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { MonitorPlay, Plus, Search, Settings2, Trash2, X } from 'lucide-react';
+import { AI_SOURCES, type AiSourceId } from '../api/contract';
 import type { RecordingFilters, RecordingSettings, RecordingSettingsResponse, RecordingSummary, RecordingTrigger, RecordingTriggerType } from '../api/contract';
 import { useRecordings, useRecordingSettings, useSaveRecordingSettings } from '../api/hooks';
+import { aiSourceLabel } from '../lib/aiSources';
 import { cn, fmtNum, fmtTime, relTime } from '../lib/format';
 import { useProject } from '../lib/project';
 import { navigate, pageHref, useRoute, useSetParams, type Route } from '../lib/router';
@@ -144,17 +146,19 @@ function SettingsDialog({ open, onClose, data }: { open: boolean; onClose: () =>
 // ---------------------------------------------------------------- filters
 
 /** URL parameter of each filter (the page's own; time range and project filters are separate). */
-const P = { len: 'len', page: 'page', device: 'device', why: 'why', errors: 'errors', rage: 'rage', users: 'users', inactive: 'inactive', q: 'q' } as const;
+const P = { len: 'len', page: 'page', device: 'device', why: 'why', ai: 'ai', errors: 'errors', rage: 'rage', users: 'users', inactive: 'inactive', q: 'q' } as const;
 const LENGTHS = [['', 'Any length'], ['10', '10 s or longer'], ['30', '30 s or longer'], ['60', '1 min or longer'], ['300', '5 min or longer']] as const;
 
 function filtersFrom(params: Route['params']): RecordingFilters {
   const get = (k: string) => params.get(k) || undefined;
   const why = get(P.why);
+  const ai = get(P.ai);
   return {
     minDuration: get(P.len) ? Number(get(P.len)) : undefined,
     page: get(P.page),
     device: get(P.device),
     reason: why === 'sample' || why === 'trigger' ? why : undefined,
+    aiSource: ai === 'any' || AI_SOURCES.some((s) => s.id === ai) ? (ai as AiSourceId | 'any') : undefined,
     errors: get(P.errors) === '1' || undefined,
     rage: get(P.rage) === '1' || undefined,
     identified: get(P.users) === '1' || undefined,
@@ -198,6 +202,11 @@ function FilterBar({ params }: { params: Route['params'] }) {
       </select>
       <select className={select} value={params.get(P.why) ?? ''} onChange={(e) => set({ [P.why]: e.target.value || null })} aria-label="Recorded because">
         <option value="">Any reason</option><option value="sample">Sampled</option><option value="trigger">Started by a trigger</option>
+      </select>
+      <select className={select} value={params.get(P.ai) ?? ''} onChange={(e) => set({ [P.ai]: e.target.value || null })} aria-label="Came from"
+        title="Visits that arrived from an AI assistant, by the referrer or utm_source of their first page. AI answers on Google or Bing count as search.">
+        <option value="">Any source</option><option value="any">From an AI assistant</option>
+        {AI_SOURCES.map((s) => <option key={s.id} value={s.id}>From {s.label}</option>)}
       </select>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         {toggle(P.errors, 'With errors')}
@@ -275,7 +284,7 @@ export function RecordingsPage() {
                 <span className="tnum" title={new Date(r.startedAt).toLocaleString()}>{fmtTime(r.startedAt, range.ms > 86_400_000)}<span className="block text-[11px] text-faint">{relTime(r.startedAt)}</span></span>
                 <span className="text-right font-mono tnum">{r.endedAt ? fmtClock(r.durationMs) : <span className="text-faint">…</span>}</span>
                 <span className="min-w-0 truncate" title={r.userId ?? r.anonId ?? ''}>{visitorName(r)}<span className="block truncate text-[11px] text-faint">{[r.city, r.country].filter(Boolean).join(', ') || 'Unknown location'}</span></span>
-                <span className="min-w-0 truncate font-mono text-[12px] text-muted">{r.entryPath ?? '–'}</span>
+                <span className="min-w-0 truncate font-mono text-[12px] text-muted">{r.entryPath ?? '–'}{r.aiSource && <span className="block truncate font-sans text-[11px] text-faint">from {aiSourceLabel(r.aiSource)}</span>}</span>
                 <span className="text-right tnum">{r.pages}</span>
                 <span className="text-right tnum">{r.clicks}{r.rageClicks > 0 && <span className="block text-[11px] text-warn" title="Clicks in rage-click bursts">{r.rageClicks} rage</span>}</span>
                 <span className={cn('text-right tnum', r.errors ? 'text-bad' : 'text-faint')}>{r.errors}</span>

@@ -55,7 +55,7 @@ export const HTTP_ERRORS = [
 export const BROWSERS = [{ k: 'Chrome', w: 56 }, { k: 'Safari', w: 22 }, { k: 'Firefox', w: 9 }, { k: 'Edge', w: 8 }, { k: 'Samsung Internet', w: 3 }, { k: 'Opera', w: 2 }];
 export const OSES = [{ k: 'Windows', w: 34 }, { k: 'macOS', w: 24 }, { k: 'iOS', w: 17 }, { k: 'Android', w: 16 }, { k: 'Linux', w: 8 }, { k: 'ChromeOS', w: 1 }];
 export const DEVICES = [{ k: 'desktop', w: 58 }, { k: 'mobile', w: 37 }, { k: 'tablet', w: 5 }];
-export const REFERRERS = [{ k: '(direct)', w: 38 }, { k: 'google.com', w: 29 }, { k: 'news.ycombinator.com', w: 11 }, { k: 't.co', w: 8 }, { k: 'github.com', w: 6 }, { k: 'reddit.com', w: 5 }, { k: 'linkedin.com', w: 3 }];
+export const REFERRERS = [{ k: '(direct)', w: 38 }, { k: 'google.com', w: 29 }, { k: 'news.ycombinator.com', w: 11 }, { k: 't.co', w: 8 }, { k: 'github.com', w: 6 }, { k: 'reddit.com', w: 5 }, { k: 'linkedin.com', w: 3 }, { k: 'chatgpt.com', w: 3 }, { k: 'www.perplexity.ai', w: 1 }, { k: 'gemini.google.com', w: 1 }];
 /** Landing-page campaigns; null: a visit without one (most of them). */
 export const CAMPAIGNS: Array<{ k: { source: string; medium: string; campaign: string | null; term: string | null; content: string | null } | null; w: number }> = [
   { k: null, w: 70 },

@@ -1,7 +1,9 @@
+import { AI_SOURCES, type AiSourceId } from '../contract';
 import type {
   RecordingChunk, RecordingFilters, RecordingResponse, RecordingSettings, RecordingSettingsResponse, RecordingsResponse, RecordingSummary, RecordingTrigger,
   RecordingTriggerType,
 } from '../contract';
+import { PAGEVIEW_AI_SOURCE_SQL } from './aiSources';
 import { DEV_REASON, DEV_URL, REASON_SQL } from './bots';
 import { query } from './db';
 import { eventTime, clockSkew, type WireBatch } from './events';
@@ -307,7 +309,8 @@ export async function summarize(pid: string, recs: RecordingRow[]): Promise<Reco
               bool_and(${DEV_URL}) FILTER (WHERE url IS NOT NULL) AS dev
          FROM replays WHERE project_id = $1 AND ts >= $2 AND ts < $3 AND session_id IN ${ids} GROUP BY session_id`, params),
     rawQuery<{ session_id: string; pages: number; clicks: number; rage: number; errors: number; other: number; user_id: string | null; entry: string | null;
-      paths: string[] | null; browser: string | null; os: string | null; device: string | null; country: string | null; city: string | null; bot: string | null }>(pid, w,
+      paths: string[] | null; browser: string | null; os: string | null; device: string | null; country: string | null; city: string | null; bot: string | null;
+      ai_source: AiSourceId | null }>(pid, w,
       `SELECT session_id,
               count(*) FILTER (WHERE type = 'pageview') AS pages,
               count(*) FILTER (WHERE type = 'click') AS clicks,
@@ -320,8 +323,10 @@ export async function summarize(pid: string, recs: RecordingRow[]): Promise<Reco
               any_value(browser) AS browser, any_value(os) AS os, any_value(device) AS device,
               any_value(country) AS country, any_value(city) AS city,
               -- flagged only when all of it is: one stray flagged batch doesn't hide a person's recording
-              CASE WHEN bool_and(${REASON_SQL} IS NOT NULL) THEN max(${REASON_SQL}) END AS bot
-         FROM events WHERE project_id = $1 AND ts >= $2 AND ts < $3 AND session_id IN ${ids} GROUP BY session_id`, params),
+              CASE WHEN bool_and(${REASON_SQL} IS NOT NULL) THEN max(${REASON_SQL}) END AS bot,
+              -- the first AI source a landing pageview came from (lib/aiSources.ts)
+              arg_min(ai, ts) FILTER (WHERE ai IS NOT NULL) AS ai_source
+         FROM (SELECT *, ${PAGEVIEW_AI_SOURCE_SQL} AS ai FROM events WHERE project_id = $1 AND ts >= $2 AND ts < $3 AND session_id IN ${ids}) GROUP BY session_id`, params),
   ]);
   const rep = new Map(replays.map((r) => [r.session_id, r]));
   const ev = new Map(events.map((r) => [r.session_id, r]));
@@ -352,6 +357,7 @@ export async function summarize(pid: string, recs: RecordingRow[]): Promise<Reco
       country: e?.country ?? null,
       city: e?.city ?? null,
       bot: e?.bot ?? (x?.dev ? DEV_REASON : null),
+      aiSource: e?.ai_source ?? null,
     };
   });
   await backfillActive(pid, recs, out);
@@ -396,6 +402,7 @@ export function parseFilters(q: Record<string, string | undefined>): RecordingFi
     q: q.q?.trim().toLowerCase() || undefined,
     bots: flag(q.bots),
     dev: flag(q.dev),
+    aiSource: q.aiSource === 'any' || AI_SOURCES.some((s) => s.id === q.aiSource) ? (q.aiSource as AiSourceId | 'any') : undefined,
   };
 }
 
@@ -435,6 +442,7 @@ export function matchesFilters(r: RecordingSummary, f: RecordingFilters): boolea
   if (f.device && r.device?.toLowerCase() !== f.device) return false;
   if (f.reason === 'sample' && r.reason !== 'sample') return false;
   if (f.reason === 'trigger' && !r.reason.startsWith('trigger:')) return false;
+  if (f.aiSource && (!r.aiSource || (f.aiSource !== 'any' && r.aiSource !== f.aiSource))) return false;
   if (f.page) {
     const m = pageMatcher(f.page);
     if (![r.entryPath, ...r.paths].some((p) => p && m(p))) return false;

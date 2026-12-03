@@ -1,4 +1,5 @@
 import type { AnalyticsEvent, Filter, FilterScope } from '../api/contract';
+import { pageviewAiSource } from './aiSources';
 
 /**
  * Filters applied in memory, with the semantics of backend/src/lib/filters.ts: mock mode answers queries with it,
@@ -9,7 +10,7 @@ export const NUMBER_FIELDS = new Set(['httpStatus', 'durationMs', 'lat', 'lon', 
 export const BUILTIN: Record<FilterScope, string[]> = {
   events: ['type', 'path', 'url', 'title', 'referrer', 'referrerHost', 'visitReferrer', 'selector', 'elementText', 'elementTag', 'trackName', 'errorMessage', 'errorSource', 'fingerprint',
     'httpMethod', 'httpUrl', 'httpRoute', 'httpStatus', 'durationMs', 'name', 'sessionId', 'anonId', 'userId', 'browser', 'os', 'device', 'country', 'region', 'city', 'lat', 'lon',
-    'utmSource', 'utmMedium', 'utmCampaign', 'utmTerm', 'utmContent'],
+    'utmSource', 'utmMedium', 'utmCampaign', 'utmTerm', 'utmContent', 'aiSource', 'pageviewAiSource'],
   logs: ['body', 'service', 'severityText', 'severityNumber', 'traceId', 'spanId'],
   spans: ['name', 'service', 'durationMs', 'statusCode', 'statusMessage', 'kind', 'traceId', 'spanId'],
 };
@@ -17,7 +18,7 @@ export const BUILTIN: Record<FilterScope, string[]> = {
 /** The campaign fields: the utm_* parameters of a visit's landing pageview (backend lib/events.ts campaignOf). */
 export const CAMPAIGN_FIELDS = ['utmSource', 'utmMedium', 'utmCampaign', 'utmTerm', 'utmContent'] as const;
 /** Visit-level fields: a filter on one keeps every event of the visits (sessions) where some event matches. */
-export const VISIT_FIELDS = new Set<string>(['visitReferrer', ...CAMPAIGN_FIELDS]);
+export const VISIT_FIELDS = new Set<string>(['visitReferrer', ...CAMPAIGN_FIELDS, 'aiSource']);
 export const isVisitField = (field: string) => VISIT_FIELDS.has(field);
 
 const hostOf = (u: string) => u.split('/')[2] ?? '';
@@ -46,6 +47,8 @@ export function valueOf(scope: FilterScope, row: Record<string, unknown>, field:
   if (field.startsWith('props.')) return get(row.props, field.slice(6).split('.'));
   if (field.startsWith('attributes.')) return (row.attributes as Record<string, unknown> | undefined)?.[field.slice(11)];
   if (scope === 'events' && field === 'visitReferrer') return eventVisitReferrer(row);
+  // the AI assistant a visit came from, on its landing pageview (backend lib/aiSources.ts)
+  if (scope === 'events' && (field === 'aiSource' || field === 'pageviewAiSource')) return pageviewAiSource(row);
   // split_part(referrer, '/', 3), as the backend computes it
   if (scope === 'events' && field === 'referrerHost') return typeof row.referrer === 'string' ? row.referrer.split('/')[2] || null : null;
   if (field.startsWith('resource.')) return (row.resource as Record<string, unknown> | undefined)?.[field.slice(9)];

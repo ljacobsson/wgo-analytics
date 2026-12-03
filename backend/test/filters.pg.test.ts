@@ -148,6 +148,47 @@ d('rich filters (PostgreSQL)', async () => {
     expect(funnel).toMatchObject({ sessions: 1, converted: 1 });
   });
 
+  it('filters whole visits on the AI source they came from, by referrer or utm_source', async () => {
+    const ai = randomUUID();
+    const ua = 'Mozilla/5.0 (Windows NT 10.0) Chrome/131 Safari/537.36';
+    const ev = (s: string, t: string, extra: object = {}) =>
+      ({ id: randomUUID(), t, ts: now - 60_000, s, url: 'https://pingis.net/ranking', path: '/ranking', d: {}, ...extra });
+    await writeRows('events', [
+      // from ChatGPT by referrer, then a click and an in-app pageview
+      ...normalizeBatch(ai, { k: 'k', a: 'v1', sentAt: now, ctx: { ua }, e: [
+        ev('s1', 'pageview', { ref: 'https://chatgpt.com/', d: { utm: { source: 'chatgpt.com' } } }), ev('s1', 'click', { d: { sel: 'a' } }),
+        ev('s1', 'pageview', { ref: 'https://pingis.net/ranking', url: 'https://pingis.net/players', path: '/players' }),
+      ] } as never, now),
+      // from ChatGPT without a referrer (the app dropped it), utm_source only
+      ...normalizeBatch(ai, { k: 'k', a: 'v2', sentAt: now, ctx: { ua }, e: [ev('s2', 'pageview', { url: 'https://pingis.net/?utm_source=chatgpt.com', path: '/' })] } as never, now),
+      ...normalizeBatch(ai, { k: 'k', a: 'v3', sentAt: now, ctx: { ua }, e: [ev('s3', 'pageview', { ref: 'https://www.perplexity.ai/search/abc' })] } as never, now),
+      ...normalizeBatch(ai, { k: 'k', a: 'v4', sentAt: now, ctx: { ua }, e: [ev('s4', 'pageview', { ref: 'https://www.google.com/' }), ev('s4', 'click', { d: { sel: 'a' } })] } as never, now),
+    ]);
+    const sessions = async (f: Filter[]) => [...new Set((await A.events(ai, q(f))).events.map((e) => e.sessionId))].sort();
+    expect(await sessions([{ field: 'aiSource', op: 'eq', value: 'chatgpt' }])).toEqual(['s1', 's2']);
+    expect(await sessions([{ field: 'aiSource', op: 'set' }])).toEqual(['s1', 's2', 's3']);
+    expect(await sessions([{ field: 'aiSource', op: 'not_set' }])).toEqual(['s4']);
+    expect(await sessions([{ field: 'aiSource', op: 'neq', value: 'chatgpt' }])).toEqual(['s3', 's4']);
+    // every event of the visit, not only the landing pageview; pageviewAiSource is only that pageview
+    expect((await A.events(ai, q([{ field: 'aiSource', op: 'eq', value: 'chatgpt' }]))).events).toHaveLength(4);
+    expect((await A.events(ai, q([{ field: 'pageviewAiSource', op: 'eq', value: 'chatgpt' }]))).events.map((e) => e.sessionId).sort()).toEqual(['s1', 's2']);
+    const stats = await A.stats(ai, q([{ field: 'aiSource', op: 'set' }]));
+    expect(stats.totals).toMatchObject({ sessions: 3, pageviews: 4, clicks: 1 });
+    // value suggestions offer the source ids
+    const values = await A.fieldValues(ai, { ...range, scope: 'events', field: 'aiSource' });
+    expect(values.values.map((v) => v.value).sort()).toEqual(['chatgpt', 'perplexity']);
+
+    // the SQL agrees with the in-memory matching triggers use, event by event
+    const { matchesFilter } = await import('../src/lib/filterMatch');
+    for (const e of (await A.events(ai, q([]))).events) {
+      for (const value of ['chatgpt', 'perplexity']) {
+        const f = { field: 'pageviewAiSource', op: 'eq', value } as const;
+        const inSql = (await A.events(ai, q([f, { field: 'sessionId', op: 'eq', value: e.sessionId! }]))).events.some((x) => x.id === e.id);
+        expect(matchesFilter(e, f), `${e.sessionId} ${e.type} ${value}`).toBe(inSql);
+      }
+    }
+  });
+
   it('filters logs and traces on OpenTelemetry attributes and resource', async () => {
     const lg = await A.logs(pid, q([{ field: 'attributes.http.route', op: 'eq', value: '/orders' }]));
     expect(lg.logs.map((l) => l.body)).toEqual(['payment failed']);

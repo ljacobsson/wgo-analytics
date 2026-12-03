@@ -871,6 +871,38 @@ export interface BreakdownRow {
   count: number;
 }
 
+// ---------- AI traffic ----------
+// Visits that arrived from an AI assistant or AI search service, recognised from the landing pageview's referrer host
+// or, failing that, its utm_source (backend lib/aiSources.ts). Filter fields: aiSource (visit-level: every event of
+// visits from that source; set = any AI source) and pageviewAiSource (the landing pageview itself, for match triggers).
+// WGO can't tell which prompt or answer sent a visit. AI answers on google.com or bing.com, and links copied out of an
+// assistant, look like search or direct traffic.
+export type AiSourceId =
+  | 'chatgpt' | 'claude' | 'perplexity' | 'gemini' | 'copilot' | 'grok' | 'deepseek' | 'mistral' | 'meta' | 'you' | 'phind' | 'poe';
+export interface AiSource {
+  id: AiSourceId;
+  label: string;
+  hosts: string[]; // referrer hosts (lower case), each also matching its subdomains; Android apps send their package name
+  utmSources: string[]; // utm_source values (lower case), matched exactly after trimming
+  verified: boolean; // seen in real traffic or documented by the vendor; the others are expected but not yet confirmed
+}
+// Left out on purpose (ambiguous): www.google.com (AI Overviews / AI Mode), bing.com (Copilot answers on Bing), x.com
+// (Grok inside X), kagi.com (search and assistant share the host), edgeservices.bing.com (also other Edge features).
+export const AI_SOURCES: AiSource[] = [
+  { id: 'chatgpt', label: 'ChatGPT', hosts: ['chatgpt.com', 'chat.openai.com', 'com.openai.chatgpt'], utmSources: ['chatgpt.com', 'chatgpt', 'chat.openai.com'], verified: true },
+  { id: 'claude', label: 'Claude', hosts: ['claude.ai', 'com.anthropic.claude'], utmSources: ['claude.ai', 'claude'], verified: false },
+  { id: 'perplexity', label: 'Perplexity', hosts: ['perplexity.ai', 'ai.perplexity.app.android'], utmSources: ['perplexity.ai', 'perplexity'], verified: false },
+  { id: 'gemini', label: 'Gemini', hosts: ['gemini.google.com', 'bard.google.com', 'com.google.android.apps.bard'], utmSources: ['gemini.google.com', 'gemini'], verified: true },
+  { id: 'copilot', label: 'Microsoft Copilot', hosts: ['copilot.microsoft.com', 'copilot.cloud.microsoft'], utmSources: ['copilot.microsoft.com', 'copilot.com', 'copilot'], verified: false },
+  { id: 'grok', label: 'Grok', hosts: ['grok.com'], utmSources: ['grok.com', 'grok'], verified: false },
+  { id: 'deepseek', label: 'DeepSeek', hosts: ['chat.deepseek.com'], utmSources: ['chat.deepseek.com', 'deepseek'], verified: false },
+  { id: 'mistral', label: 'Le Chat (Mistral)', hosts: ['chat.mistral.ai'], utmSources: ['chat.mistral.ai'], verified: false },
+  { id: 'meta', label: 'Meta AI', hosts: ['meta.ai'], utmSources: ['meta.ai'], verified: false },
+  { id: 'you', label: 'You.com', hosts: ['you.com'], utmSources: ['you.com'], verified: false },
+  { id: 'phind', label: 'Phind', hosts: ['phind.com'], utmSources: ['phind.com', 'phind'], verified: false },
+  { id: 'poe', label: 'Poe', hosts: ['poe.com'], utmSources: ['poe.com'], verified: false },
+];
+
 // GET /api/projects/{pid}/geo?from&to
 //   points: distinct ~11 km cells with traffic (top 1000 by sessions); countries: all, by sessions
 export interface GeoPoint {
@@ -1240,6 +1272,8 @@ export interface RecordingSummary {
   city: string | null;
   /** flagged traffic: 'development' (localhost, development hosts) or the bot reason, when all its events are; null = a person */
   bot: string | null;
+  /** the AI assistant the visit came from (see AI_SOURCES), read from the session's events around the recording */
+  aiSource: AiSourceId | null;
 }
 
 /**
@@ -1253,6 +1287,7 @@ export interface RecordingSummary {
  * - q: text in the user, visitor id, pages, location, browser, OS or reason
  * - bots=1, dev=1: also list bot / development recordings (RecordingSummary.bot), as the analytics endpoints' traffic
  *   switches; hidden otherwise
+ * - aiSource: only visits from that AI source (an AI_SOURCES id), or `any` for visits from any of them
  */
 export interface RecordingFilters {
   minDuration?: number;
@@ -1267,6 +1302,7 @@ export interface RecordingFilters {
   q?: string;
   bots?: boolean;
   dev?: boolean;
+  aiSource?: AiSourceId | 'any';
 }
 
 export interface RecordingsResponse {

@@ -179,6 +179,11 @@ describe('MCP bearer auth', () => {
     const find = msg.result.tools.find((t: { name: string }) => t.name === 'find_recordings');
     expect(find.inputSchema.properties.did.items.properties.action.enum).toEqual(['hover', 'click', 'rage_click', 'pageview', 'event', 'error']);
     expect(find.inputSchema.properties.did.items.properties).toHaveProperty('notClicked');
+    expect(find.inputSchema.properties.aiSource.enum).toEqual(expect.arrayContaining(['any', 'chatgpt', 'perplexity', 'claude']));
+    // the AI source filter fields are documented wherever event fields are
+    const search = msg.result.tools.find((t: { name: string }) => t.name === 'query_measures');
+    expect(JSON.stringify(search.inputSchema)).toMatch(/aiSource \(visit-level: the AI assistant.*chatgpt, claude/);
+    expect(JSON.stringify(search.inputSchema)).toContain('pageviewAiSource');
     // the only tools that write create a project, name a click target, define goals, surveys, triggers and destinations, upload source maps, start agents, mark site findings or file GDPR requests, and they're marked as such
     const writes = msg.result.tools.filter((t: { annotations?: { readOnlyHint?: boolean } }) => !t.annotations?.readOnlyHint);
     expect(writes.map((t: { name: string }) => t.name).sort()).toEqual([

@@ -10,7 +10,7 @@ import * as G from '../goals';
 import * as GF from '../funnel';
 import * as SV from '../surveys';
 import * as FL from '../flows';
-import { SITE_FINDING_CATEGORIES, SLACK_TEMPLATE_VARIABLES, SURVEY_TRIGGER_FIELDS, TRIGGER_WINDOWS, type Dashboard, type Project, type Trigger } from '../../contract';
+import { AI_SOURCES, SITE_FINDING_CATEGORIES, SLACK_TEMPLATE_VARIABLES, SURVEY_TRIGGER_FIELDS, TRIGGER_WINDOWS, type Dashboard, type Project, type Trigger } from '../../contract';
 import { OPS } from '../filters';
 import { BREAKDOWN_DIMS } from '../rollups';
 import * as M from '../monitor';
@@ -181,7 +181,7 @@ const TRIGGER_WRITE = { ...LABEL_WRITE, openWorldHint: true } as const;
 const SEND = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true } as const;
 type Hints = { readOnlyHint: boolean; destructiveHint: boolean; idempotentHint: boolean; openWorldHint: boolean };
 
-const EVENT_FIELDS = 'A built-in event field: type (pageview, click, error, http_error, custom, vitals, identify), path, url, title, referrer (full URL), referrerHost (e.g. www.google.com, on the pageview that carries it), visitReferrer (visit-level: the referrer host or "(direct)" a visit came from, as the referrer breakdown groups it; keeps every event of matching visits), utmSource, utmMedium, utmCampaign, utmTerm, utmContent (visit-level, like visitReferrer: the campaign of the visit\'s landing page; set/not_set for visits with or without one), selector, elementText, elementTag, trackName (data-track), name (custom event name), errorMessage, httpRoute, httpStatus, userId, browser, os, device, country…; or props.<path> for event properties, e.g. props.props.plan for a custom event\'s `plan`';
+const EVENT_FIELDS = 'A built-in event field: type (pageview, click, error, http_error, custom, vitals, identify), path, url, title, referrer (full URL), referrerHost (e.g. www.google.com, on the pageview that carries it), visitReferrer (visit-level: the referrer host or "(direct)" a visit came from, as the referrer breakdown groups it; keeps every event of matching visits), utmSource, utmMedium, utmCampaign, utmTerm, utmContent (visit-level, like visitReferrer: the campaign of the visit\'s landing page; set/not_set for visits with or without one), aiSource (visit-level: the AI assistant the visit came from, by its landing page\'s referrer or utm_source: ' + AI_SOURCES.map((s) => s.id).join(', ') + '; set = from any of them; WGO can\'t tell which prompt sent a visit, and AI answers on google.com or bing.com count as search), pageviewAiSource (the same on the landing pageview alone, for match triggers), selector, elementText, elementTag, trackName (data-track), name (custom event name), errorMessage, httpRoute, httpStatus, userId, browser, os, device, country…; or props.<path> for event properties, e.g. props.props.plan for a custom event\'s `plan`';
 /** A filter as in the dashboard's filter bar and the API; `field` describes the fields of its scope. */
 const filterOf = (field: string) => z.object({
   field: z.string().min(1).max(200).describe(field),
@@ -1075,6 +1075,7 @@ export function buildMcpServer(email: string, origin?: string, ingestOrigin?: st
       device: z.enum(['desktop', 'mobile', 'tablet']).optional(),
       minDurationSeconds: z.number().min(0).optional(),
       identifiedOnly: z.boolean().optional().describe('Only visitors with a user id'),
+      aiSource: z.enum(['any', ...AI_SOURCES.map((s) => s.id)] as [string, ...string[]]).optional().describe('Only visits that came from this AI assistant (by referrer or utm_source), or "any" of them'),
       before: z.string().optional().describe('Pagination cursor: nextBefore of the previous call'),
       limit: limit(20, 100),
     },
@@ -1082,7 +1083,7 @@ export function buildMcpServer(email: string, origin?: string, ingestOrigin?: st
       const w = a.range || a.from || a.to ? windowParams(a) : {};
       const res = await findRecordings(pid, {
         did: a.did as never, didNot: a.didNot as never, from: w.from, to: w.to, before: a.before, limit: a.limit,
-        filters: { device: a.device, minDuration: str(a.minDurationSeconds), identified: a.identifiedOnly ? '1' : undefined },
+        filters: { device: a.device, minDuration: str(a.minDurationSeconds), identified: a.identifiedOnly ? '1' : undefined, aiSource: a.aiSource },
       });
       return {
         ...res,

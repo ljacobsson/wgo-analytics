@@ -1,4 +1,5 @@
 import type { AnalyticsEvent, FieldsResponse, FieldValuesResponse, Filter, FilterScope, LogRecord } from '../api/contract';
+import { pageviewAiSource } from '../lib/aiSources';
 import { BUILTIN, NUMBER_FIELDS, eventVisitReferrer, matches as matchRow, valueOf, type VisitKeys } from '../lib/filterMatch';
 
 /** Mock-mode mirror of backend/src/lib/filters.ts semantics (applied in memory). */
@@ -7,6 +8,7 @@ import { BUILTIN, NUMBER_FIELDS, eventVisitReferrer, matches as matchRow, valueO
 const mockVisit: VisitKeys = (row, field) => {
   if (field === 'visitReferrer' && 'referrer' in row) return [eventVisitReferrer({ ...row, type: 'pageview' })];
   if (field.startsWith('utm') && field in row) return [(row as Record<string, string | null>)[field]];
+  if (field === 'aiSource' && 'referrer' in row) return [pageviewAiSource({ ...row, type: 'pageview', url: 'https://acme.example/' })];
   return undefined;
 };
 export const matches = (scope: FilterScope, row: object, filters: Filter[]) => matchRow(scope, row, filters, mockVisit);
