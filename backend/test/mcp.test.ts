@@ -180,6 +180,10 @@ describe('MCP bearer auth', () => {
     expect(find.inputSchema.properties.did.items.properties.action.enum).toEqual(['hover', 'click', 'rage_click', 'pageview', 'event', 'error']);
     expect(find.inputSchema.properties.did.items.properties).toHaveProperty('notClicked');
     expect(find.inputSchema.properties.aiSource.enum).toEqual(expect.arrayContaining(['any', 'chatgpt', 'perplexity', 'claude']));
+    const aiTraffic = msg.result.tools.find((t: { name: string }) => t.name === 'get_ai_traffic');
+    expect(aiTraffic.annotations.readOnlyHint).toBe(true);
+    expect(Object.keys(aiTraffic.inputSchema.properties)).toEqual(expect.arrayContaining(['projectId', 'range', 'goalId', 'filters']));
+    expect(aiTraffic.description).toContain('limitations');
     // the AI source filter fields are documented wherever event fields are
     const search = msg.result.tools.find((t: { name: string }) => t.name === 'query_measures');
     expect(JSON.stringify(search.inputSchema)).toMatch(/aiSource \(visit-level: the AI assistant.*chatgpt, claude/);

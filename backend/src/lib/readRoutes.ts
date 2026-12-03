@@ -6,6 +6,7 @@ import * as FL from './flows';
 import * as REL from './releases';
 import * as EX from './explain';
 import * as QY from './query';
+import * as AIT from './aiTraffic';
 
 type Q = Record<string, string | undefined>;
 export type ProjectRoute = (pid: string, q: Q, rest: string[]) => Promise<unknown>;
@@ -26,6 +27,7 @@ export const READ_ROUTES: Record<string, ProjectRoute> = {
   errors: (pid, q) => A.errors(pid, q),
   'http-errors': (pid, q) => A.httpErrors(pid, q),
   breakdown: (pid, q) => A.breakdown(pid, q),
+  'ai-traffic': (pid, q) => AIT.aiTraffic(pid, q),
   vitals: (pid, q) => A.vitals(pid, q),
   geo: (pid, q) => A.geo(pid, q),
   fields: (pid, q, rest) => (rest[0] === 'values' ? A.fieldValues(pid, q) : A.fields(pid, q)),

@@ -8,6 +8,7 @@ import * as FR from '../frustration';
 import * as C from '../cohorts';
 import * as G from '../goals';
 import * as GF from '../funnel';
+import * as AIT from '../aiTraffic';
 import * as SV from '../surveys';
 import * as FL from '../flows';
 import { AI_SOURCES, SITE_FINDING_CATEGORIES, SLACK_TEMPLATE_VARIABLES, SURVEY_TRIGGER_FIELDS, TRIGGER_WINDOWS, type Dashboard, type Project, type Trigger } from '../../contract';
@@ -1023,6 +1024,22 @@ export function buildMcpServer(email: string, origin?: string, ingestOrigin?: st
     'Top 12 values of one dimension by distinct sessions. utm_source, utm_medium, utm_campaign, utm_term and utm_content are the campaign of each visit\'s landing page (an ad click ID without utm_source counts as google or bing / cpc); "(none)" is visits without one. ai_source is the AI assistant each visit came from (by its landing page\'s referrer or utm_source); only visits from one are counted, and long ranges (hourly aggregates) only have it from when it was introduced plus the raw retention before that. WGO can\'t tell which prompt sent a visit; AI answers on google.com or bing.com count as search. For one campaign\'s goals, pages or devices, filter on utmCampaign in query_measures, goal_funnel or search_events.',
     { ...windowShape, dim: z.enum(BREAKDOWN_DIMS).describe('Dimension to group by') },
     (pid, a) => A.breakdown(pid, { ...windowParams(a), dim: a.dim }),
+  );
+
+  projectTool(
+    'get_ai_traffic',
+    'Traffic from AI assistants',
+    'Visits that came from AI assistants (ChatGPT, Claude, Perplexity, Gemini, Copilot…, recognised by the landing page\'s referrer or utm_source) next to organic search and all traffic: per source and in total, sessions, visitors, pageviews per session, average duration, bounces (one pageview, no clicks) and, with `goalId`, conversions and conversion rate. `series`: AI sessions per source over time. `landingPages`: the pages AI visits landed on, with the source that sent most of them. `limitations`: what these numbers can\'t show; pass them on when you report the numbers. Only covers raw data (the project\'s retention, `rawFrom` when the window starts earlier). For visits from one assistant elsewhere, filter on aiSource (e.g. in goal_funnel, user_flows or find_recordings).',
+    {
+      ...windowShape,
+      goalId: z.string().optional().describe('Goal id (list_goals) to count conversions for'),
+      filters: z.array(eventFilter).max(20).optional().describe('Event filters narrowing the events counted'),
+    },
+    (pid, a) => AIT.aiTraffic(pid, {
+      ...windowParams(a),
+      goalId: a.goalId ? String(a.goalId) : undefined,
+      filters: (a.filters as unknown[] | undefined)?.length ? JSON.stringify(a.filters) : undefined,
+    }),
   );
 
   projectTool(

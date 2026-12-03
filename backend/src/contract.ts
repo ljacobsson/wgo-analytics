@@ -905,6 +905,43 @@ export const AI_SOURCES: AiSource[] = [
   { id: 'poe', label: 'Poe', hosts: ['poe.com'], utmSources: ['poe.com'], verified: false },
 ];
 
+// GET /api/projects/{pid}/ai-traffic?from&to&goalId&filters&bots&dev  (members; kiosk-readable)
+//   Visits from AI assistants next to organic search and all traffic, from raw events: sessions with events in the
+//   range, each counted once. A visit's AI source is that of its first landing pageview with one; organic search is a
+//   landing referrer from a search engine (Google, Bing, DuckDuckGo, Ecosia, Brave, Yahoo, Yandex, Baidu) without a
+//   paid campaign medium, on visits from no AI source. Bounce: one pageview and no clicks. With goalId, conversions are
+//   sessions with an event matching the goal's filters (its steps aren't required).
+//   - rawFrom: null when raw events cover the whole range, else where the counts start (the project's retention or
+//     the first stored events); the Overview's ai_source breakdown covers longer ranges from hourly rollups.
+//   - series: AI sessions per source by the bucket their visit started in, over [rawFrom ?? from, to).
+//   - landingPages: the pages AI visits landed on (top 50 by sessions), with the source that sent most of them.
+//   - limitations: what the numbers can't show, as sentences to show as they are.
+export interface AiTrafficRow {
+  key: AiSourceId | 'ai' | 'organic' | 'all';
+  label: string;
+  sessions: number;
+  visitors: number;
+  pageviewsPerSession: number | null;
+  avgDurationMs: number | null; // first to last event of the session in the range
+  bounces: number;
+  bounceRate: number | null;
+  conversions: number | null; // with a goal
+  conversionRate: number | null;
+}
+export interface AiTrafficReport {
+  range: { from: string; to: string };
+  rawFrom: string | null;
+  goal: { id: string; name: string } | null;
+  bucketSeconds: number;
+  sources: AiTrafficRow[]; // AI sources with any sessions, most first
+  ai: AiTrafficRow; // all AI sources together
+  organic: AiTrafficRow;
+  all: AiTrafficRow;
+  series: Array<{ t: string; sessions: Partial<Record<AiSourceId, number>> }>;
+  landingPages: Array<{ path: string; sessions: number; bounces: number; conversions: number | null; source: AiSourceId }>;
+  limitations: string[];
+}
+
 // GET /api/projects/{pid}/geo?from&to
 //   points: distinct ~11 km cells with traffic (top 1000 by sessions); countries: all, by sessions
 export interface GeoPoint {
