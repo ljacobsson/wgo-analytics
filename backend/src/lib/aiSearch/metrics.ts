@@ -171,6 +171,26 @@ export async function citations(pid: string, q: Q, now = Date.now()): Promise<Ai
   };
 }
 
+// ---------------------------------------------------------------- latest per question
+
+export interface LatestAnswer {
+  promptId: string; provider: AiProviderId; model: string; at: string; status: AiResponseStatus;
+  facts: { brandMentioned: boolean; brandCited: boolean; brandRank: number | null } | null;
+}
+
+/** Each question's latest answer from each model in the window (MCP list_ai_prompts). */
+export async function latestByPrompt(pid: string, q: Q, now = Date.now()): Promise<LatestAnswer[]> {
+  const s = scope(q, now);
+  const rows = await rawQuery<Pick<ResponseRow, 'prompt_id' | 'provider' | 'model' | 'ts' | 'status' | 'analysis_version' | 'brand_mentioned' | 'brand_cited' | 'brand_rank'>>(pid, s, `
+    SELECT prompt_id, provider, model, ts, status, analysis_version, brand_mentioned, brand_cited, brand_rank FROM (${latest(s.where)})
+    QUALIFY row_number() OVER (PARTITION BY prompt_id, provider, model ORDER BY ts DESC, id) = 1
+    ORDER BY prompt_id, provider, model`, s.params);
+  return rows.map((r) => ({
+    promptId: r.prompt_id, provider: r.provider as AiProviderId, model: r.model, at: new Date(r.ts).toISOString(), status: r.status,
+    facts: r.analysis_version == null ? null : { brandMentioned: r.brand_mentioned === 1, brandCited: r.brand_cited === 1, brandRank: r.brand_rank },
+  }));
+}
+
 // ---------------------------------------------------------------- answers
 
 interface ResponseRow {
