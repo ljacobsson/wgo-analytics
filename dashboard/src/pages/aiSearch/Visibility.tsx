@@ -9,6 +9,7 @@ import { useRoute, useSetParams } from '../../lib/router';
 import { useTime } from '../../lib/time';
 import { Button, Card, CardHeader, EmptyState, ErrorState, Skeleton } from '../../ui/kit';
 import { fmtRate } from '../Goals';
+import { CompetitorsCard } from './Competitors';
 import { RateCell, RateTile } from './shared';
 
 /**
@@ -59,6 +60,7 @@ export function Visibility() {
           <CardHeader title="Mentions and citations per day" sub="The share of each day’s answers that mention the brand, and that cite your site in the text." />
           <div className="px-4 pb-4"><Trend data={data} /></div>
         </Card>
+        <CompetitorsCard f={f} />
         <Breakdown title="By model" sub="Each model, asked the same questions." rows={data.byModel.map((r) => ({ key: `${r.provider}:${r.model}`, label: <span className="font-mono text-[12px]">{r.model}</span>, m: r, onClick: () => set({ model: f.model === r.model ? null : r.model }) }))} />
         {data.byTopic.some((t) => t.topic) && (
           <Breakdown title="By topic" sub="Questions grouped by the topic they were given." rows={data.byTopic.map((r) => ({ key: r.topic ?? '-', label: r.topic ?? <span className="text-faint">No topic</span>, m: r, onClick: r.topic ? () => set({ topic: f.topic === r.topic ? null : r.topic }) : undefined }))} />

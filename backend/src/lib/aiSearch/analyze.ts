@@ -2,9 +2,10 @@ import type { AiCompetitor } from '../../contract';
 import type { SearchCitation } from './providers';
 
 /**
- * Deterministic facts about one answer (analysis_version 1): whether it mentions the brand, cites the project's
- * domains, and where it ranks the brand in an ordered list; and which citations are the project's own or a
- * competitor's. Observed, not interpreted: whether the answer recommends the brand comes with model-assisted analysis.
+ * Deterministic facts about one answer: whether it mentions the brand, cites the project's domains, and where it
+ * ranks the brand in an ordered list; the same for each competitor (from analysis_version 2); and which citations are
+ * the project's own or a competitor's. Observed, not interpreted: whether the answer recommends the brand comes with
+ * model-assisted analysis.
  *
  * - **Mentioned**: the brand or an alias as a whole word or phrase (any letters or digits on either side break it,
  *   so "Pingis" isn't found in "Pingisbord"), or one of the project's domains, case-insensitive, anywhere in the text
@@ -16,7 +17,8 @@ import type { SearchCitation } from './providers';
  *   ordered list does, since a bulleted list or prose has no order to speak of.
  */
 
-export const ANALYSIS_VERSION = 1;
+/** 1: the brand's facts; 2: also each competitor's (`entities`). */
+export const ANALYSIS_VERSION = 2;
 
 export interface Subject {
   brand: string;
@@ -29,6 +31,12 @@ export interface Facts {
   mentioned: boolean;
   cited: boolean;
   rank: number | null;
+}
+
+/** One entity's facts in an answer, as stored in ai_responses.entities: the brand ('brand') or a competitor (its id). */
+export interface EntityFacts extends Facts {
+  id: string;
+  method: 'match';
 }
 
 export interface CitationFacts {
@@ -110,7 +118,10 @@ export function orderedLists(text: string): string[][] {
   return lists.filter((l) => l.length >= 2);
 }
 
-export function analyze(text: string, citations: Pick<SearchCitation, 'url' | 'inline'>[], s: Subject): Facts {
+type Named = Pick<Subject, 'brand' | 'aliases' | 'domains'>;
+
+/** The brand's facts (`s` may be a competitor named as a brand). */
+export function analyze(text: string, citations: Pick<SearchCitation, 'url' | 'inline'>[], s: Named): Facts {
   const mentioned = mentions(text, s);
   const cited = citations.some((c) => c.inline && onDomain(hostOf(c.url), s.domains));
   let rank: number | null = null;
@@ -121,6 +132,14 @@ export function analyze(text: string, citations: Pick<SearchCitation, 'url' | 'i
     }
   }
   return { mentioned, cited, rank };
+}
+
+/** The brand's facts and every competitor's, the brand first. */
+export function analyzeEntities(text: string, citations: Pick<SearchCitation, 'url' | 'inline'>[], s: Subject): EntityFacts[] {
+  return [
+    { id: 'brand', ...analyze(text, citations, s), method: 'match' },
+    ...s.competitors.map((c): EntityFacts => ({ id: c.id, ...analyze(text, citations, { brand: c.name, aliases: c.aliases, domains: c.domains }), method: 'match' })),
+  ];
 }
 
 /** Whose a cited URL is: the project's own domains, else the first competitor with a matching domain. */

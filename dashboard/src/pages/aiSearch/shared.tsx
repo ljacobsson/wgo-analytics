@@ -137,6 +137,12 @@ export function FactsLine({ a, className }: { a: AiResponse; className?: string 
       {f.brandRank != null && <span className="text-muted">, {ordinal(f.brandRank)} in a numbered list</span>}
       <span className="text-faint">{' · '}</span>
       {f.brandCited ? <span className="text-good">Your site cited</span> : <span className="text-muted">Your site not cited</span>}
+      {f.competitors?.some((c) => c.mentioned) && (
+        <span className="text-muted">
+          {' · Also: '}
+          {f.competitors.filter((c) => c.mentioned).map((c) => `${c.name ?? 'a deleted competitor'}${c.rank != null ? ` (${ordinal(c.rank)})` : ''}`).join(', ')}
+        </span>
+      )}
     </span>
   );
 }

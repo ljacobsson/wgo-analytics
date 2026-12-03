@@ -1076,24 +1076,32 @@ export function buildMcpServer(email: string, origin?: string, ingestOrigin?: st
     projectTool(
       'get_ai_visibility',
       'AI search visibility',
-      'How visible the brand is in AI assistants\' answers to the project\'s questions (asked through the providers\' APIs with web search, on a schedule or with start_ai_visibility_check). Over a window (default the last 30 days): `mentioned` (answers with the brand\'s name, another name or a domain in the text), `cited` (answers citing the project\'s domains in the text), `sourced` (answers that cited or consulted one of its pages), `searched` (the model searched the web), each {numerator, denominator, rate}: the denominator is the answered and analysed answers, and rate is null under 5 answers (say "too few answers"); `rank`: the brand\'s average place in numbered lists and over how many; `failed`: questions not answered (not in any rate). Split by provider, model, topic and question; `series: true` adds answers, mentions and citations per day. `limitations`: what these numbers can\'t show; pass them on when you report the numbers. API answers can differ from what the assistants\' apps show a person, and no question can be tied to a visit (get_ai_traffic has the visits).',
+      'How visible the brand is in AI assistants\' answers to the project\'s questions (asked through the providers\' APIs with web search, on a schedule or with start_ai_visibility_check). Over a window (default the last 30 days): `mentioned` (answers with the brand\'s name, another name or a domain in the text), `cited` (answers citing the project\'s domains in the text), `sourced` (answers that cited or consulted one of its pages), `searched` (the model searched the web), each {numerator, denominator, rate}: the denominator is the answered and analysed answers, and rate is null under 5 answers (say "too few answers"); `rank`: the brand\'s average place in numbered lists and over how many; `failed`: questions not answered (not in any rate). Split by provider, model, topic and question; `series: true` adds answers, mentions and citations per day. `competitors` (when the project names competitors): the brand next to each competitor, each over the answers analysed while it was set up: mention and citation rates, average place in lists, share of voice (its share of all their mentions) and answers mentioning a competitor but not the brand, also per topic. `limitations`: what these numbers can\'t show; pass them on when you report the numbers. API answers can differ from what the assistants\' apps show a person, and no question can be tied to a visit (get_ai_traffic has the visits).',
       { ...windowShape, ...aiFilters, series: z.boolean().optional().describe('Add the per-day series (default false)') },
       async (pid, a) => {
-        const [v, state] = await Promise.all([AIM.visibility(pid, aiQuery(a)), aiState(pid)]);
+        const q = aiQuery(a);
+        const [v, c, state] = await Promise.all([AIM.visibility(pid, q), AIM.competitors(pid, q), aiState(pid)]);
         const { series, ...rest } = v;
-        return { ...state, ...rest, ...(a.series ? { series } : {}) };
+        const competitors = c.entities.length > 1
+          ? { responses: c.responses, unanalysed: c.unanalysed, entities: c.entities, byTopic: c.byTopic, limitations: c.limitations, ...(a.series ? { series: c.series } : {}) }
+          : null;
+        return { ...state, ...rest, ...(a.series ? { series } : {}), competitors };
       },
     );
 
     projectTool(
       'list_ai_prompts',
       'AI search questions',
-      'The questions the project asks AI assistants: text, topic, market (the country asked from), whether it\'s asked every run, and over a window (default the last 30 days) its answers, mention and citation rates (as in get_ai_visibility) and the latest answer from each model with what was found in it (mentioned, cited, place in a numbered list). Owners add and change questions in the dashboard.',
+      'The questions the project asks AI assistants: text, topic, market (the country asked from), whether it\'s asked every run, and over a window (default the last 30 days) its answers, mention and citation rates (as in get_ai_visibility) and the latest answer from each model with what was found in it (mentioned, cited, place in a numbered list, the competitors it mentioned). Owners add and change questions in the dashboard.',
       { ...windowShape },
       async (pid, a) => {
         const q = aiQuery(a);
-        const [prompts, v, latest, state] = await Promise.all([AIP.listPrompts(pid), AIM.visibility(pid, q), AIM.latestByPrompt(pid, q), aiState(pid)]);
+        const [prompts, v, latest, state, settings] = await Promise.all([AIP.listPrompts(pid), AIM.visibility(pid, q), AIM.latestByPrompt(pid, q), aiState(pid), AISS.getSettings(pid)]);
         const stats = new Map(v.byPrompt.map((p) => [p.promptId, p]));
+        const names = new Map(settings.competitors.map((c) => [c.id, c.name]));
+        const named = ({ promptId: _, facts, ...l }: AIM.LatestAnswer) => ({
+          ...l, facts: facts && { ...facts, competitorsMentioned: facts.competitorsMentioned?.map((id) => names.get(id) ?? 'a deleted competitor') ?? null },
+        });
         return {
           ...state,
           from: v.from, to: v.to,
@@ -1102,7 +1110,7 @@ export function buildMcpServer(email: string, origin?: string, ingestOrigin?: st
             return {
               id: p.id, text: p.text, topic: p.topic, market: p.market, language: p.language, enabled: p.enabled,
               answers: m?.responses ?? 0, mentioned: m?.mentioned ?? null, cited: m?.cited ?? null, rank: m?.rank ?? null,
-              latest: latest.filter((l) => l.promptId === p.id).map(({ promptId: _, ...l }) => l),
+              latest: latest.filter((l) => l.promptId === p.id).map(named),
             };
           }),
         };

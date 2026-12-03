@@ -6,7 +6,7 @@ import { aiSearchOn, forgetSettings, getSecret } from '../installSettings';
 import { location as store } from '../store/files';
 import { dayOf } from '../store/tables';
 import { writeRows } from '../store/write';
-import { analyze, ANALYSIS_VERSION, classifyCitation, type Subject } from './analyze';
+import { analyzeEntities, ANALYSIS_VERSION, classifyCitation, type Subject } from './analyze';
 import { chargeOf, checkAlerts, reserve, settleProject, settleProvider, suspendProvider, type Charge, type Refusal } from './budget';
 import { MAX_OUTPUT_TOKENS, MAX_SEARCHES, reservation } from './cost';
 import { monthOf, secretName, type ProviderRow } from './install';
@@ -195,7 +195,8 @@ async function recordResponse(
   o: { result?: SearchResult; costUsd?: number | null; error?: { code: string; message: string }; subject?: Subject },
 ): Promise<void> {
   const r = o.result;
-  const facts = r && o.subject ? analyze(r.text, r.citations, o.subject) : null;
+  const entities = r && o.subject ? analyzeEntities(r.text, r.citations, o.subject) : null;
+  const facts = entities?.[0] ?? null;
   const flag = (b: boolean | undefined) => (b === undefined ? null : b ? 1 : 0);
   const ts = new Date(now);
   const status = !r ? 'failed' : r.refusal && !r.text ? 'refused' : r.incomplete ? 'incomplete' : 'ok';
@@ -206,6 +207,7 @@ async function recordResponse(
     input_tokens: r?.usage.inputTokens ?? null, output_tokens: r?.usage.outputTokens ?? null, search_calls: r?.usage.searchCalls ?? null,
     cost_usd: o.costUsd ?? null, latency_ms: r?.latencyMs ?? null, analysis_version: facts ? ANALYSIS_VERSION : null,
     brand_mentioned: flag(facts?.mentioned), brand_cited: flag(facts?.cited), brand_rank: facts?.rank ?? null, citation_count: r ? r.citations.length : null,
+    entities,
   }]);
   if (!r?.citations.length) return;
   await writeRows('ai_citations', r.citations.map((c) => {

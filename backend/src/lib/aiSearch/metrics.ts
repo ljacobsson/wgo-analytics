@@ -1,5 +1,6 @@
 import type {
-  AiCitationReport, AiCompetitor, AiProviderId, AiRate, AiResponse, AiResponseStatus, AiVisibility, AiVisibilityMetrics,
+  AiCitationReport, AiCompetitor, AiCompetitorEntity, AiCompetitorReport, AiProviderId, AiRate, AiResponse, AiResponseStatus, AiVisibility,
+  AiVisibilityMetrics,
 } from '../../contract';
 import { query } from '../db';
 import { HttpError } from '../http';
@@ -59,6 +60,20 @@ function scope(q: Q, now = Date.now()): { from: Date; to: Date; where: string; p
 const latest = (where: string) => `
   SELECT * FROM ai_responses r WHERE ${where}
   QUALIFY row_number() OVER (PARTITION BY r.id ORDER BY r.analysis_version DESC NULLS LAST) = 1`;
+
+/** An answer's stored entity facts (analyze.ts EntityFacts); null before analysis version 2. */
+interface StoredEntity { id: string; mentioned: boolean; cited: boolean; rank: number | null }
+const entitiesOf = (v: unknown): StoredEntity[] | null => {
+  if (v == null) return null;
+  try {
+    const list = typeof v === 'string' ? JSON.parse(v) : v;
+    return Array.isArray(list) ? list as StoredEntity[] : null;
+  } catch {
+    return null;
+  }
+};
+/** DuckDB's type for the entities JSON, to unnest it. */
+const ENTITIES_TYPE = `'[{"id":"VARCHAR","mentioned":"BOOLEAN","cited":"BOOLEAN","rank":"INTEGER"}]'`;
 
 // ---------------------------------------------------------------- visibility
 
@@ -171,23 +186,108 @@ export async function citations(pid: string, q: Q, now = Date.now()): Promise<Ai
   };
 }
 
+// ---------------------------------------------------------------- competitors
+
+export const COMPETITOR_LIMITATIONS = [
+  'A competitor is mentioned when its name, another name of it or one of its domains is in the answer’s text, as written, like the brand.',
+  'Share of voice is the share of all mentions (the brand’s and the competitors’) that are each one’s: it only compares the names in Setup, not every brand an answer names.',
+  'Each one’s rates are over the answers analysed while it was in Setup: a competitor added later counts from then on.',
+];
+
+interface EntityRow {
+  g: 'total' | 'entity' | 'topic' | 'model' | 'series';
+  k1: string | null; k2: string | null; e: string | null; t: number | null;
+  n: number; m: number; c: number; ra: number | null; rn: number; w: number;
+}
+
+/** GET …/ai-search/competitors */
+export async function competitors(pid: string, q: Q, now = Date.now()): Promise<AiCompetitorReport> {
+  const s = scope(q, now);
+  const agg = `count(*)::INTEGER AS n, (count(*) FILTER (WHERE x.mentioned))::INTEGER AS m, (count(*) FILTER (WHERE x.cited))::INTEGER AS c,
+    avg(x.rank)::DOUBLE AS ra, count(x.rank)::INTEGER AS rn, (count(*) FILTER (WHERE x.mentioned AND brand_mentioned = 0))::INTEGER AS w`;
+  const none = `NULL::VARCHAR AS k1, NULL::VARCHAR AS k2`;
+  const [rows, comps, settings] = await Promise.all([rawQuery<EntityRow>(pid, s, `
+    WITH r AS (${latest(s.where)}),
+    a AS (SELECT * FROM r WHERE status <> 'failed' AND analysis_version IS NOT NULL),
+    e AS (SELECT id AS rid, ts, topic, provider, model, brand_mentioned, unnest(from_json(entities, ${ENTITIES_TYPE})) AS x FROM a WHERE entities IS NOT NULL)
+    SELECT 'total' AS g, ${none}, NULL::VARCHAR AS e, NULL::BIGINT AS t,
+           (count(*) FILTER (WHERE entities IS NOT NULL))::INTEGER AS n, (count(*) FILTER (WHERE entities IS NULL))::INTEGER AS m, 0 AS c, NULL::DOUBLE AS ra, 0 AS rn, 0 AS w FROM a
+    UNION ALL SELECT 'entity', ${none}, x.id, NULL, ${agg} FROM e GROUP BY x.id
+    UNION ALL SELECT 'topic', topic, NULL, x.id, NULL, ${agg} FROM e GROUP BY topic, x.id
+    UNION ALL SELECT 'model', provider, model, x.id, NULL, ${agg} FROM e GROUP BY provider, model, x.id
+    UNION ALL SELECT 'series', NULL, NULL, x.id, epoch_ms(date_trunc('day', ts)), ${agg} FROM e GROUP BY date_trunc('day', ts), x.id
+    UNION ALL SELECT 'topic', topic, NULL, '', NULL, count(DISTINCT rid)::INTEGER, 0, 0, NULL, 0, 0 FROM e GROUP BY topic
+    UNION ALL SELECT 'model', provider, model, '', NULL, count(DISTINCT rid)::INTEGER, 0, 0, NULL, 0, 0 FROM e GROUP BY provider, model
+    UNION ALL SELECT 'series', NULL, NULL, '', epoch_ms(date_trunc('day', ts)), count(DISTINCT rid)::INTEGER, 0, 0, NULL, 0, 0 FROM e GROUP BY date_trunc('day', ts)`,
+  s.params), competitorsOf(pid), query<{ brand: string | null }>('SELECT brand FROM ai_search_settings WHERE project_id = $1', [pid])]);
+
+  const total = rows.find((r) => r.g === 'total');
+  const known = new Set(['brand', ...comps.map((c) => c.id)]);
+  const of = (g: EntityRow['g']) => rows.filter((r) => r.g === g && (r.e === '' || known.has(r.e ?? '')));
+  const byEntity = new Map(rows.filter((r) => r.g === 'entity').map((r) => [r.e!, r]));
+  const allMentions = [...byEntity.entries()].filter(([id]) => known.has(id)).reduce((x, [, r]) => x + r.m, 0);
+  const entity = (id: string, name: string, brand: boolean): AiCompetitorEntity => {
+    const r = byEntity.get(id);
+    const n = r?.n ?? 0;
+    return {
+      id, name, brand, responses: n, mentioned: rate(r?.m ?? 0, n), cited: rate(r?.c ?? 0, n),
+      rank: { average: r?.ra == null ? null : Math.round(r.ra * 100) / 100, n: r?.rn ?? 0 },
+      shareOfVoice: n >= MIN_ANSWERS && allMentions > 0 ? Math.round(((r?.m ?? 0) / allMentions) * 1e4) / 1e4 : null,
+      mentionedWithoutBrand: brand ? 0 : r?.w ?? 0,
+    };
+  };
+  const others = comps.map((c) => entity(c.id, c.name, false)).sort((a, b) => b.mentioned.numerator - a.mentioned.numerator || a.name.localeCompare(b.name));
+
+  /** Rows of one grouping, by their key: the answers ('' entity) and each entity's mention rate. */
+  const grouped = (g: 'topic' | 'model' | 'series', key: (r: EntityRow) => string) => {
+    const out = new Map<string, { first: EntityRow; n: number; m: Map<string, EntityRow> }>();
+    for (const r of of(g)) {
+      const k = key(r);
+      const cur = out.get(k) ?? { first: r, n: 0, m: new Map() };
+      if (r.e === '') cur.n = r.n; else cur.m.set(r.e!, r);
+      out.set(k, cur);
+    }
+    return [...out.values()];
+  };
+  const mentionedOf = (m: Map<string, EntityRow>) => Object.fromEntries([...m].map(([id, r]) => [id, rate(r.m, r.n)]));
+  return {
+    from: s.from.toISOString(),
+    to: s.to.toISOString(),
+    responses: total?.n ?? 0,
+    unanalysed: total?.m ?? 0,
+    entities: [entity('brand', settings[0]?.brand || 'Your brand', true), ...others],
+    byTopic: grouped('topic', (r) => r.k1 ?? '').sort((a, b) => b.n - a.n).map((x) => ({ topic: x.first.k1, responses: x.n, mentioned: mentionedOf(x.m) })),
+    byModel: grouped('model', (r) => `${r.k1}/${r.k2}`).sort((a, b) => b.n - a.n)
+      .map((x) => ({ provider: x.first.k1 as AiProviderId, model: x.first.k2 ?? '', responses: x.n, mentioned: mentionedOf(x.m) })),
+    series: {
+      bucketSeconds: 86400,
+      points: grouped('series', (r) => String(r.t)).sort((a, b) => a.first.t! - b.first.t!)
+        .map((x) => ({ t: new Date(x.first.t!).toISOString(), responses: x.n, mentioned: Object.fromEntries([...x.m].map(([id, r]) => [id, r.m])) })),
+    },
+    limitations: COMPETITOR_LIMITATIONS,
+  };
+}
+
 // ---------------------------------------------------------------- latest per question
 
 export interface LatestAnswer {
   promptId: string; provider: AiProviderId; model: string; at: string; status: AiResponseStatus;
-  facts: { brandMentioned: boolean; brandCited: boolean; brandRank: number | null } | null;
+  facts: { brandMentioned: boolean; brandCited: boolean; brandRank: number | null; competitorsMentioned: string[] | null } | null;
 }
 
 /** Each question's latest answer from each model in the window (MCP list_ai_prompts). */
 export async function latestByPrompt(pid: string, q: Q, now = Date.now()): Promise<LatestAnswer[]> {
   const s = scope(q, now);
-  const rows = await rawQuery<Pick<ResponseRow, 'prompt_id' | 'provider' | 'model' | 'ts' | 'status' | 'analysis_version' | 'brand_mentioned' | 'brand_cited' | 'brand_rank'>>(pid, s, `
-    SELECT prompt_id, provider, model, ts, status, analysis_version, brand_mentioned, brand_cited, brand_rank FROM (${latest(s.where)})
+  const rows = await rawQuery<Pick<ResponseRow, 'prompt_id' | 'provider' | 'model' | 'ts' | 'status' | 'analysis_version' | 'brand_mentioned' | 'brand_cited' | 'brand_rank' | 'entities'>>(pid, s, `
+    SELECT prompt_id, provider, model, ts, status, analysis_version, brand_mentioned, brand_cited, brand_rank, entities FROM (${latest(s.where)})
     QUALIFY row_number() OVER (PARTITION BY prompt_id, provider, model ORDER BY ts DESC, id) = 1
     ORDER BY prompt_id, provider, model`, s.params);
   return rows.map((r) => ({
     promptId: r.prompt_id, provider: r.provider as AiProviderId, model: r.model, at: new Date(r.ts).toISOString(), status: r.status,
-    facts: r.analysis_version == null ? null : { brandMentioned: r.brand_mentioned === 1, brandCited: r.brand_cited === 1, brandRank: r.brand_rank },
+    facts: r.analysis_version == null ? null : {
+      brandMentioned: r.brand_mentioned === 1, brandCited: r.brand_cited === 1, brandRank: r.brand_rank,
+      competitorsMentioned: entitiesOf(r.entities)?.filter((e) => e.id !== 'brand' && e.mentioned).map((e) => e.id) ?? null,
+    },
   }));
 }
 
@@ -198,6 +298,7 @@ interface ResponseRow {
   provider: string; model: string; model_version: string | null; status: AiResponseStatus; error_code: string | null; ts: Date;
   text: string | null; cost_usd: number | null; input_tokens: number | null; output_tokens: number | null; search_calls: number | null;
   latency_ms: number | null; analysis_version: number | null; brand_mentioned: number | null; brand_cited: number | null; brand_rank: number | null;
+  entities: unknown;
 }
 interface CitationRow { response_id: string; url: string; title: string | null; position: number; inline: number; own: number | null; competitor_id: string | null }
 
@@ -212,7 +313,11 @@ export async function responses(pid: string, q: Q, now = Date.now()): Promise<Ai
     s.params.push(b);
     where += ` AND r.ts < $${s.params.length}`;
   }
-  const rows = await rawQuery<ResponseRow>(pid, s, `SELECT * FROM (${latest(where)}) ORDER BY ts DESC, id LIMIT ${limit}`, s.params);
+  const [rows, competitors] = await Promise.all([
+    rawQuery<ResponseRow>(pid, s, `SELECT * FROM (${latest(where)}) ORDER BY ts DESC, id LIMIT ${limit}`, s.params),
+    competitorsOf(pid),
+  ]);
+  const names = new Map(competitors.map((c) => [c.id, c.name]));
   const cites: CitationRow[] = [];
   if (rows.length) {
     const params: unknown[] = [s.from, s.to];
@@ -229,6 +334,8 @@ export async function responses(pid: string, q: Q, now = Date.now()): Promise<Ai
     searchCalls: r.search_calls, latencyMs: r.latency_ms,
     facts: r.analysis_version == null ? null : {
       brandMentioned: bool(r.brand_mentioned), brandCited: bool(r.brand_cited), brandRank: r.brand_rank, method: 'match', analysisVersion: r.analysis_version,
+      competitors: entitiesOf(r.entities)?.filter((e) => e.id !== 'brand')
+        .map((e) => ({ id: e.id, name: names.get(e.id) ?? null, mentioned: !!e.mentioned, cited: !!e.cited, rank: e.rank ?? null })) ?? null,
     },
     citations: cites.filter((c) => c.response_id === r.id).map((c) => ({
       url: c.url, title: c.title, position: c.position, inline: c.inline === 1, own: c.own == null ? null : c.own === 1, competitorId: c.competitor_id,

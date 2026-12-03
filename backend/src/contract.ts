@@ -1154,7 +1154,12 @@ export interface AiResponse {
   outputTokens: number | null;
   searchCalls: number | null;
   latencyMs: number | null;
-  facts: { brandMentioned: boolean; brandCited: boolean; brandRank: number | null; method: 'match'; analysisVersion: number } | null;
+  facts: {
+    brandMentioned: boolean; brandCited: boolean; brandRank: number | null; method: 'match'; analysisVersion: number;
+    // each competitor's facts, as the settings had them when the answer was analysed; null before analysis version 2.
+    // name: as the settings name it now (null: deleted since)
+    competitors: Array<{ id: string; name: string | null; mentioned: boolean; cited: boolean; rank: number | null }> | null;
+  } | null;
   citations: AiResponseCitation[];
 }
 /** A share with what it's a share of. rate is null when the denominator is below 5: too few answers to say. */
@@ -1183,6 +1188,32 @@ export interface AiVisibility extends AiVisibilityMetrics {
   series: { bucketSeconds: number; points: Array<{ t: string; responses: number; mentioned: number; cited: number }> };
   limitations: string[];
 }
+// GET /api/projects/{pid}/ai-search/competitors?… -> AiCompetitorReport: the brand next to its competitors, over the
+// answers analysed with competitor facts (analysis version 2 on). Each entity's rates are over the answers that
+// looked for it: a competitor added later counts from then on.
+export interface AiCompetitorEntity {
+  id: string; // 'brand' or a competitor's id
+  name: string;
+  brand: boolean;
+  responses: number; // the denominator of its rates
+  mentioned: AiRate;
+  cited: AiRate; // its domains cited in the text
+  rank: { average: number | null; n: number }; // its average place in numbered lists
+  shareOfVoice: number | null; // its mentions / all entities' mentions (null under 5 answers or without mentions)
+  mentionedWithoutBrand: number; // competitors: answers mentioning it but not the brand
+}
+export interface AiCompetitorReport {
+  from: string;
+  to: string;
+  responses: number; // answered answers with competitor facts
+  unanalysed: number; // answered answers in the window without them (analysed before competitors were compared)
+  entities: AiCompetitorEntity[]; // the brand first, then the competitors of the settings by mentions
+  byTopic: Array<{ topic: string | null; responses: number; mentioned: Record<string, AiRate> }>; // by entity id
+  byModel: Array<{ provider: AiProviderId; model: string; responses: number; mentioned: Record<string, AiRate> }>;
+  series: { bucketSeconds: number; points: Array<{ t: string; responses: number; mentioned: Record<string, number> }> };
+  limitations: string[];
+}
+
 // GET /api/projects/{pid}/ai-search/citations?… -> AiCitationReport
 export interface AiCitationReport {
   from: string;

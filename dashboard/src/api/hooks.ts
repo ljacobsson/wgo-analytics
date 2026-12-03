@@ -19,7 +19,7 @@ import type { LighthouseFormFactor, LighthouseOverview, LighthousePage, Lighthou
 import type { ErasureInput, ErasureRequest, ServerKey } from './contract';
 import type { GoogleAppSettings, SearchQueryRow, SearchReport, SearchSetup, SearchSite } from './contract';
 import type {
-  AiCitationReport, AiPrompt, AiPromptInput, AiResponse, AiSearchEstimate, AiSearchRun, AiSearchRunDetail, AiSearchSettings, AiSearchSettingsInput, AiVisibility,
+  AiCitationReport, AiCompetitorReport, AiPrompt, AiPromptInput, AiResponse, AiSearchEstimate, AiSearchRun, AiSearchRunDetail, AiSearchSettings, AiSearchSettingsInput, AiVisibility,
 } from './contract';
 import type { AdsAccount, AdsAppSettings, AdsChange, AdsPlan, AdsPlanStatus, AdsReport, AdsSettingsInput, AdsSetup } from './contract';
 import { previousWindow, type TimeRange } from '../lib/time';
@@ -972,7 +972,7 @@ export function useAiRuns(pid: string, enabled = true) {
       const done = (r: AiSearchRun) => !AI_LIVE(r.status);
       const counts = (l: AiSearchRun[] | undefined) => (l ?? []).map((r) => `${r.id}:${r.counts.done + r.counts.failed}`).join();
       if (prev && (counts(prev) !== counts(runs) || prev.filter(done).length !== runs.filter(done).length)) {
-        for (const k of ['responses', 'visibility', 'settings']) void qc.invalidateQueries({ queryKey: ['ai-search', pid, k] });
+        for (const k of ['responses', 'visibility', 'competitors', 'settings']) void qc.invalidateQueries({ queryKey: ['ai-search', pid, k] });
       }
       return runs;
     },
@@ -1022,6 +1022,12 @@ export const useAiVisibility = (pid: string, range: AiWindow, f: AiReportFilters
   useQuery({
     queryKey: ['ai-search', pid, 'visibility', range.from, range.to, f] as const,
     queryFn: ({ signal }) => api<AiVisibility>(`${aiBase(pid)}/visibility`, { params: aiParams(range, f), signal }),
+    enabled, staleTime: STALE, placeholderData: keepPreviousData,
+  });
+export const useAiCompetitors = (pid: string, range: AiWindow, f: AiReportFilters = {}, enabled = true) =>
+  useQuery({
+    queryKey: ['ai-search', pid, 'competitors', range.from, range.to, f] as const,
+    queryFn: ({ signal }) => api<AiCompetitorReport>(`${aiBase(pid)}/competitors`, { params: aiParams(range, f), signal }),
     enabled, staleTime: STALE, placeholderData: keepPreviousData,
   });
 export const useAiCitations = (pid: string, range: AiWindow, f: AiReportFilters = {}, enabled = true) =>

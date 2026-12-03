@@ -219,14 +219,14 @@ d('AI search reports (PostgreSQL)', async () => {
     expect(r6).toMatchObject({
       promptId: P3, prompt: prompts[P3].text, topic: null, provider: 'openai', model: 'gpt-4.1-mini', modelVersion: 'gpt-4.1-mini-2025-08-07', status: 'ok',
       at: new Date(dayB + 13 * HOUR).toISOString(), searchCalls: 1,
-      facts: { brandMentioned: false, brandCited: true, brandRank: null, method: 'match', analysisVersion: 1 },
+      facts: { brandMentioned: false, brandCited: true, brandRank: null, method: 'match', analysisVersion: 1, competitors: null },
       citations: [{ url: 'https://pingis.net/ranking', title: 'Title 1', position: 1, inline: true, own: true, competitorId: null }],
     });
 
     const next = await get('responses', { limit: '3', before: r5.at });
     // r4 once, with its latest analysis
     expect(next.body.map((a: { id: string }) => a.id)).toEqual([ids.r4, ids.r3, ids.r2]);
-    expect(next.body[0].facts).toEqual({ brandMentioned: true, brandCited: false, brandRank: 2, method: 'match', analysisVersion: 2 });
+    expect(next.body[0].facts).toEqual({ brandMentioned: true, brandCited: false, brandRank: 2, method: 'match', analysisVersion: 2, competitors: null });
     expect(next.body[0].citations).toEqual([{ url: 'https://www.rival.io/tables', title: 'Title 1', position: 1, inline: false, own: false, competitorId: rival }]);
     const last = await get('responses', { limit: '3', before: next.body[2].at });
     expect(last.body.map((a: { id: string }) => a.id)).toEqual([ids.r1]);

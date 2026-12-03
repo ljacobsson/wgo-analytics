@@ -457,6 +457,7 @@ async function route(method: string, parts: string[], q: Q, email: string, event
     if (what === 'responses' && !id) return AIM.responses(pid, q);
     if (what === 'visibility' && !id) return AIM.visibility(pid, q);
     if (what === 'citations' && !id) return AIM.citations(pid, q);
+    if (what === 'competitors' && !id) return AIM.competitors(pid, q);
     throw new HttpError(405, 'Method not allowed');
   }
 

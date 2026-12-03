@@ -1,5 +1,5 @@
 import type {
-  AiCitationReport, AiCompetitor, AiExecutionStatus, AiPrompt, AiPromptInput, AiProviderId, AiRate, AiResponse, AiResponseCitation, AiSearchEstimate,
+  AiCitationReport, AiCompetitor, AiCompetitorEntity, AiCompetitorReport, AiExecutionStatus, AiPrompt, AiPromptInput, AiProviderId, AiRate, AiResponse, AiResponseCitation, AiSearchEstimate,
   AiSearchExecution, AiSearchRun, AiSearchRunDetail, AiSearchSettings, AiSearchSettingsInput, AiVisibility, AiVisibilityMetrics,
 } from '../api/contract';
 import { aiSearchOn, availableModels, LIST } from './aiSearchInstall';
@@ -174,7 +174,7 @@ function answerOf(e: Exec, now: number): AiResponse {
   return {
     ...base, modelVersion: `${e.model}-2025-08-07`, status: 'ok', errorCode: null, text,
     costUsd: usdOf(e.model, u.input, u.output, u.searches), inputTokens: u.input, outputTokens: u.output, searchCalls: u.searches,
-    facts: { brandMentioned: rankIndex >= 0, brandCited: inlineFirst.some((c) => c.own && c.inline), brandRank: list && rankIndex >= 0 ? rankIndex + 1 : null, method: 'match', analysisVersion: 1 },
+    facts: { brandMentioned: rankIndex >= 0, brandCited: inlineFirst.some((c) => c.own && c.inline), brandRank: list && rankIndex >= 0 ? rankIndex + 1 : null, method: 'match', analysisVersion: 2, competitors: [] },
     citations: inlineFirst,
   };
 }
@@ -184,12 +184,30 @@ function competitorIdOf(s: Settings, url: string): string | null {
   return s.competitors.find((c) => c.domains.some((d) => host === d || host.endsWith(`.${d}`)))?.id ?? null;
 }
 
+/** Each competitor's facts in an answer, roughly as analyze.ts finds them: its names or domains outside links, its place in the list. */
+function competitorFacts(a: AiResponse, s: Settings): NonNullable<AiResponse['facts']>['competitors'] {
+  const text = (a.text ?? '').replace(/\(\[[^\]]*\]\([^)]*\)\)/g, '').toLowerCase();
+  const items = text.split('\n').filter((l) => /^\d+\. /.test(l));
+  return s.competitors.map((c) => {
+    const terms = [c.name, ...c.aliases, ...c.domains].map((t) => t.toLowerCase()).filter(Boolean);
+    const has = (t: string) => terms.some((x) => t.includes(x));
+    const i = items.length >= 2 ? items.findIndex(has) : -1;
+    return {
+      id: c.id, name: c.name, mentioned: has(text), rank: i >= 0 ? i + 1 : null,
+      cited: a.citations.some((x) => x.inline && c.domains.some((d) => new URL(x.url).hostname.replace(/^www\./, '').endsWith(d))),
+    };
+  });
+}
+
 /** Every finished answer (oldest runs first), with competitors as the settings name them now. */
 function answers(s: Settings, runs: StoredRun[], now: number): AiResponse[] {
   return runs.flatMap((run) => execsOf(run).filter((e) => ['done', 'failed'].includes(statusOf(e, now)))
     .map((e) => {
       const a = answerOf(e, now);
-      return { ...a, citations: a.citations.map((c) => ({ ...c, competitorId: competitorIdOf(s, c.url) })) };
+      return {
+        ...a, facts: a.facts && { ...a.facts, competitors: competitorFacts(a, s) },
+        citations: a.citations.map((c) => ({ ...c, competitorId: competitorIdOf(s, c.url) })),
+      };
     }));
 }
 
@@ -296,6 +314,49 @@ function citationReport(s: Settings, list: AiResponse[], qp: Q, now: number): Ai
       const t = comp.find(([id]) => id === c.id)?.[1];
       return { id: c.id, name: c.name, responses: t?.responses.size ?? 0, inline: t?.inline.size ?? 0, share: share(t?.responses.size ?? 0) };
     }),
+  };
+}
+
+function competitorReport(s: Settings, list: AiResponse[], qp: Q, now: number): AiCompetitorReport {
+  const { w, rows } = scoped(list, qp, now);
+  const a = rows.filter((r) => r.status !== 'failed' && r.facts?.competitors);
+  const facts = (r: AiResponse, id: string) => (id === 'brand'
+    ? { mentioned: r.facts!.brandMentioned, cited: r.facts!.brandCited, rank: r.facts!.brandRank }
+    : r.facts!.competitors!.find((c) => c.id === id) ?? null);
+  const ids = ['brand', ...s.competitors.map((c) => c.id)];
+  const mentions = (l: AiResponse[], id: string) => l.filter((r) => facts(r, id)?.mentioned).length;
+  const all = ids.reduce((x, id) => x + mentions(a, id), 0);
+  const entity = (id: string, name: string): AiCompetitorEntity => {
+    const seen = a.filter((r) => facts(r, id));
+    const ranks = seen.map((r) => facts(r, id)!.rank).filter((x): x is number => x != null);
+    const m = mentions(seen, id);
+    return {
+      id, name, brand: id === 'brand', responses: seen.length, mentioned: rate(m, seen.length), cited: rate(seen.filter((r) => facts(r, id)!.cited).length, seen.length),
+      rank: { average: ranks.length ? Math.round((ranks.reduce((x, y) => x + y, 0) / ranks.length) * 100) / 100 : null, n: ranks.length },
+      shareOfVoice: seen.length >= MIN_ANSWERS && all ? Math.round((m / all) * 1e4) / 1e4 : null,
+      mentionedWithoutBrand: id === 'brand' ? 0 : seen.filter((r) => facts(r, id)!.mentioned && !r.facts!.brandMentioned).length,
+    };
+  };
+  const mentioned = (l: AiResponse[]) => Object.fromEntries(ids.map((id) => {
+    const seen = l.filter((r) => facts(r, id));
+    return [id, rate(mentions(seen, id), seen.length)];
+  }));
+  return {
+    from: new Date(w.from).toISOString(), to: new Date(w.to).toISOString(),
+    responses: a.length, unanalysed: rows.filter((r) => r.status !== 'failed' && r.facts && !r.facts.competitors).length,
+    entities: [entity('brand', s.brand || 'Your brand'), ...s.competitors.map((c) => entity(c.id, c.name)).sort((x, y) => y.mentioned.numerator - x.mentioned.numerator)],
+    byTopic: groups(a, (r) => r.topic).map(([topic, l]) => ({ topic, responses: l.length, mentioned: mentioned(l) })),
+    byModel: groups(a, (r) => [r.provider, r.model] as const).map(([[provider, model], l]) => ({ provider, model, responses: l.length, mentioned: mentioned(l) })),
+    series: {
+      bucketSeconds: 86400,
+      points: groups(a, (r) => Math.floor(Date.parse(r.at) / DAY) * DAY).sort((x, y) => x[0] - y[0])
+        .map(([t, l]) => ({ t: new Date(t).toISOString(), responses: l.length, mentioned: Object.fromEntries(ids.map((id) => [id, mentions(l, id)])) })),
+    },
+    limitations: [
+      'A competitor is mentioned when its name, another name of it or one of its domains is in the answer’s text, as written, like the brand.',
+      'Share of voice is the share of all mentions (the brand’s and the competitors’) that are each one’s: it only compares the names in Setup, not every brand an answer names.',
+      'Each one’s rates are over the answers analysed while it was in Setup: a competitor added later counts from then on.',
+    ],
   };
 }
 
@@ -503,8 +564,9 @@ export function aiSearchApi(pid: string, owner: boolean, email: string, method: 
     if (!action && method === 'GET') return runOf(run, now);
   }
 
-  if (method === 'GET' && !id && (what === 'responses' || what === 'visibility' || what === 'citations')) {
+  if (method === 'GET' && !id && (what === 'responses' || what === 'visibility' || what === 'citations' || what === 'competitors')) {
     const list = answers(s.settings, s.runs, now);
+    if (what === 'competitors') return competitorReport(s.settings, list, qp, now);
     if (what === 'visibility') return visibility(list, qp, now);
     if (what === 'citations') return citationReport(s.settings, list, qp, now);
     const { rows } = scoped(list, qp, now);

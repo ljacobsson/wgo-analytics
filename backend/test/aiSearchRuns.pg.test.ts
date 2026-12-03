@@ -225,7 +225,14 @@ d('AI search runs (PostgreSQL)', async () => {
     const [resp] = await rawQuery<Record<string, unknown>>(pid, win, 'SELECT * FROM ai_responses');
     expect(resp).toMatchObject({ id: ids[0], run_id: r.id, prompt_id: prompts[0], topic: 'clubs', provider: 'openai', model: 'gpt-5-mini', model_version: 'gpt-5-mini-2025-08-07', status: 'ok', citation_count: 4 });
     // what the answer says about the brand: first in its list, its site cited
-    expect(resp).toMatchObject({ analysis_version: 1, brand_mentioned: 1, brand_cited: 1, brand_rank: 1 });
+    expect(resp).toMatchObject({ analysis_version: 2, brand_mentioned: 1, brand_cited: 1, brand_rank: 1 });
+    // and the competitor's: second in the list, its site only consulted
+    const rivalId = (await call('GET', `${P()}/settings`)).body.competitors[0].id;
+    const entities = typeof resp.entities === 'string' ? JSON.parse(resp.entities) : resp.entities;
+    expect(entities).toEqual([
+      { id: 'brand', mentioned: true, cited: true, rank: 1, method: 'match' },
+      { id: rivalId, mentioned: true, cited: false, rank: 2, method: 'match' },
+    ]);
     const cites = await rawQuery<{ url: string; host: string; inline: number; position: number; own: number; competitor_id: string | null }>(pid, win, 'SELECT url, host, inline, position, own, competitor_id FROM ai_citations ORDER BY position');
     const rival = (await call('GET', `${P()}/settings`)).body.competitors[0].id;
     expect(cites.map((c) => [c.position, c.host, c.inline, c.own, c.competitor_id])).toEqual([

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { analyze, classifyCitation, mentions, onDomain, orderedLists, withoutLinks, type Subject } from '../src/lib/aiSearch/analyze';
+import { analyze, analyzeEntities, classifyCitation, mentions, onDomain, orderedLists, withoutLinks, type Subject } from '../src/lib/aiSearch/analyze';
 import { parseResponse } from '../src/lib/aiSearch/providers/openai';
 
 const PINGIS: Subject = {
@@ -110,6 +110,31 @@ describe('a recorded answer', () => {
       { own: true, competitorId: null }, { own: false, competitorId: null }, { own: false, competitorId: 'r' }, { own: true, competitorId: null },
     ]);
     // the citation markers name example-reviews.com, but that's no mention
-    expect(analyze(r.text, r.citations, { brand: 'Zz', aliases: [], domains: ['example-reviews.com'], competitors: [] })).toEqual({ mentioned: false, cited: true, rank: null });
+    expect(analyze(r.text, r.citations, { brand: 'Zz', aliases: [], domains: ['example-reviews.com'] })).toEqual({ mentioned: false, cited: true, rank: null });
+  });
+});
+
+describe('competitors', () => {
+  const s: Subject = {
+    brand: 'Pingis', aliases: [], domains: ['pingis.net'],
+    competitors: [
+      { id: 'c1', name: 'Bordtennis AB', aliases: ['Bordtennis'], domains: ['bordtennis.se'] },
+      { id: 'c2', name: 'Spårvägen', aliases: [], domains: [] },
+    ],
+  };
+
+  it('gives each competitor the brand’s facts, the brand first', () => {
+    const text = 'Clubs:\n\n1. Spårvägen\n2. Bordtennis – great tables ([bordtennis.se](https://bordtennis.se/x))\n3. Pingis';
+    expect(analyzeEntities(text, [{ url: 'https://bordtennis.se/x', inline: true }], s)).toEqual([
+      { id: 'brand', mentioned: true, cited: false, rank: 3, method: 'match' },
+      { id: 'c1', mentioned: true, cited: true, rank: 2, method: 'match' },
+      { id: 'c2', mentioned: true, cited: false, rank: 1, method: 'match' },
+    ]);
+  });
+
+  it('matches a competitor by its own names only', () => {
+    // "Bordtennis" inside "bordtennisbord" isn't Bordtennis AB
+    expect(analyzeEntities('Pingis sells a bordtennisbord.', [], s).map((e) => [e.id, e.mentioned])).toEqual([['brand', true], ['c1', false], ['c2', false]]);
+    expect(analyzeEntities('Nothing here.', [], { ...s, competitors: [] })).toEqual([{ id: 'brand', mentioned: false, cited: false, rank: null, method: 'match' }]);
   });
 });

@@ -167,6 +167,8 @@ d('MCP AI search tools (PostgreSQL)', async () => {
     expect((await tool('get_ai_visibility', { projectId: pid, series: true })).data.series.points.length).toBeGreaterThanOrEqual(2);
     expect((await tool('get_ai_visibility', { projectId: pid, topic: 'tables' })).data).toMatchObject({ responses: 1, mentioned: { numerator: 0 } });
     expect((await tool('get_ai_visibility', { projectId: pid, range: '2d' })).data.responses).toBe(2);
+    // the brand next to its competitor; these answers were written before competitors were compared
+    expect(v.data.competitors).toMatchObject({ responses: 0, unanalysed: 3, entities: [{ id: 'brand', name: 'Pingis' }, { name: 'Rival' }] });
   });
 
   it('lists the questions with each one’s latest answer', async () => {
@@ -174,7 +176,7 @@ d('MCP AI search tools (PostgreSQL)', async () => {
     expect(r.isError, r.text).toBe(false);
     const [clubs, tables] = r.data.prompts;
     expect(clubs).toMatchObject({ id: prompts[0], text: 'Best ping pong club in Stockholm?', topic: 'clubs', enabled: true, answers: 2, mentioned: { numerator: 1, denominator: 2 } });
-    expect(clubs.latest).toEqual([{ provider: 'openai', model: 'gpt-5-mini', at: expect.any(String), status: 'ok', facts: { brandMentioned: true, brandCited: true, brandRank: 1 } }]);
+    expect(clubs.latest).toEqual([{ provider: 'openai', model: 'gpt-5-mini', at: expect.any(String), status: 'ok', facts: { brandMentioned: true, brandCited: true, brandRank: 1, competitorsMentioned: null } }]);
     expect(tables).toMatchObject({ answers: 1, latest: [{ facts: { brandMentioned: false } }] });
   });
 
