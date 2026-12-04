@@ -3,7 +3,7 @@ import { AI_PROVIDERS } from '../api/contract';
 
 /**
  * /api/install/ai-search in mock mode: the switch and provider keys and budgets, in localStorage. A key containing
- * "bad" is rejected, as OpenAI would; the key itself is never kept, only its last 4 characters.
+ * "bad" is rejected, as the provider would; the key itself is never kept, only its last 4 characters.
  */
 
 export class AiInstallMockError extends Error {
@@ -16,14 +16,21 @@ interface Saved {
 }
 interface State { enabled: boolean; providers: Partial<Record<AiProviderId, Saved>> }
 const KEY = 'wgo.mock.aiSearchInstall';
-const MODELS = ['gpt-4.1', 'gpt-4.1-mini', 'gpt-5', 'gpt-5-mini'];
-/** WGO's list prices for the mock's models (backend: providers/openai.ts) */
+/** What each mock provider offers: its models, WGO's list prices for them (backend: providers/*.ts) and its keys. */
+const PROVIDERS: Record<AiProviderId, { models: string[]; checkedOn: string; key: RegExp; rejected: string }> = {
+  openai: { models: ['gpt-4.1', 'gpt-4.1-mini', 'gpt-5', 'gpt-5-mini'], checkedOn: '2026-12-03', key: /^sk-[A-Za-z0-9_-]{16,400}$/, rejected: 'OpenAI rejected the key: Incorrect API key provided: [redacted].' },
+  anthropic: { models: ['claude-haiku-5-5', 'claude-opus-5-5', 'claude-sonnet-5-5'], checkedOn: '2026-12-04', key: /^sk-ant-[A-Za-z0-9_-]{16,400}$/, rejected: 'Anthropic rejected the key: invalid x-api-key' },
+};
 export const LIST: Record<string, AiModelPrices> = {
   'gpt-4.1': { inputPerMTok: 2, outputPerMTok: 8, perSearch: 0.01 },
   'gpt-4.1-mini': { inputPerMTok: 0.4, outputPerMTok: 1.6, perSearch: 0.0132 },
   'gpt-5': { inputPerMTok: 1.25, outputPerMTok: 10, perSearch: 0.01 },
   'gpt-5-mini': { inputPerMTok: 0.25, outputPerMTok: 2, perSearch: 0.01 },
+  'claude-haiku-5-5': { inputPerMTok: 0.1, outputPerMTok: 0.5, perSearch: 0.01 },
+  'claude-opus-5-5': { inputPerMTok: 4, outputPerMTok: 20, perSearch: 0.01 },
+  'claude-sonnet-5-5': { inputPerMTok: 2, outputPerMTok: 10, perSearch: 0.01 },
 };
+const listOf = (p: AiProviderId) => Object.fromEntries(PROVIDERS[p].models.map((m) => [m, LIST[m]]));
 
 /** ?mock_aisearch in a fresh browser: an OpenAI key with two models and a $25 budget is saved already. */
 const demo = (): State['providers'] => {
@@ -49,7 +56,7 @@ const month = () => new Date().toISOString().slice(0, 7);
 
 function config(p: AiProviderId, s: Saved | undefined): AiProviderConfig {
   const label = AI_PROVIDERS.find((x) => x.id === p)!.label;
-  const listPrices = { checkedOn: '2026-12-03', models: LIST };
+  const listPrices = { checkedOn: PROVIDERS[p].checkedOn, models: listOf(p) };
   if (!s) return { provider: p, label, configured: false, enabled: false, key: null, models: [], listPrices, budget: null, alertAt: [0.5, 0.8, 1], usage: { month: month(), used: 0, reserved: 0, alerted: [] }, suspended: null, updatedBy: null, updatedAt: null };
   // a little of the budget used already, so the usage bar shows something
   const used = s.budget.unit === 'usd' ? Math.round(s.budget.limit * 0.34 * 100) / 100 : Math.round(s.budget.limit * 0.34);
@@ -89,10 +96,12 @@ export function aiSearchInstallApi(method: string, parts: string[], body: unknow
   }
   if (what !== 'providers' || !isProvider(provider)) throw new AiInstallMockError(404, 'Not found');
   const cur = s.providers[provider];
+  const { label, keyPlaceholder } = AI_PROVIDERS.find((x) => x.id === provider)!;
+  const known = PROVIDERS[provider];
   if (action === 'test' && method === 'POST') {
     const given = (body as { apiKey?: string })?.apiKey;
-    if (!given && !cur) throw new AiInstallMockError(400, 'No OpenAI API key is saved');
-    return given?.includes('bad') ? { ok: false, error: 'OpenAI rejected the key: Incorrect API key provided: [redacted].' } : { ok: true, models: MODELS };
+    if (!given && !cur) throw new AiInstallMockError(400, `No ${label} API key is saved`);
+    return given?.includes('bad') ? { ok: false, error: known.rejected } : { ok: true, models: known.models };
   }
   if (!action && method === 'DELETE') {
     delete s.providers[provider];
@@ -102,9 +111,9 @@ export function aiSearchInstallApi(method: string, parts: string[], body: unknow
   if (!action && method === 'PUT') {
     const b = (body ?? {}) as Partial<AiProviderInput>;
     const key = b.apiKey?.trim();
-    if (!cur && !key) throw new AiInstallMockError(400, 'An OpenAI API key is required');
-    if (key !== undefined && !/^sk-[A-Za-z0-9_-]{16,400}$/.test(key)) throw new AiInstallMockError(400, 'That doesn’t look like an OpenAI API key (sk-proj-…)');
-    if (key?.includes('bad')) throw new AiInstallMockError(400, 'OpenAI rejected the key: Incorrect API key provided: [redacted].');
+    if (!cur && !key) throw new AiInstallMockError(400, `An ${label} API key is required`);
+    if (key !== undefined && !known.key.test(key)) throw new AiInstallMockError(400, `That doesn’t look like an ${label} API key (${keyPlaceholder})`);
+    if (key?.includes('bad')) throw new AiInstallMockError(400, known.rejected);
     if (!b.models?.length) throw new AiInstallMockError(400, 'models must list 1 to 10 models');
     if (!b.budget || !(b.budget.limit > 0)) throw new AiInstallMockError(400, 'A monthly budget is required');
     const models = b.models.map((m) => ({ id: m.id.trim(), prices: m.prices ? { ...m.prices, perSearch: m.prices.perSearch ?? 0 } : null }));

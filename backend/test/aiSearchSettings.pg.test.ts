@@ -98,7 +98,10 @@ d('AI search settings (PostgreSQL)', async () => {
       expect((await call(m, path, body, MEMBER)).status, `${m} ${path}`).toBe(403);
     }
     const i = (await call('GET', '/api/install/ai-search')).body;
-    expect(i).toEqual({ enabled: false, providers: [expect.objectContaining({ provider: 'openai', label: 'OpenAI', configured: false, key: null, budget: null })] });
+    expect(i).toEqual({ enabled: false, providers: [
+      expect.objectContaining({ provider: 'openai', label: 'OpenAI', configured: false, key: null, budget: null }),
+      expect.objectContaining({ provider: 'anthropic', label: 'Anthropic', configured: false, key: null, budget: null }),
+    ] });
     expect((await call('PATCH', '/api/install/ai-search', { enabled: 'yes' })).status).toBe(400);
     expect((await call('PATCH', '/api/install/ai-search', { enabled: true })).body.enabled).toBe(true);
     expect((await call('GET', '/api/me', undefined, MEMBER)).body.features.aiSearch).toBe(true);

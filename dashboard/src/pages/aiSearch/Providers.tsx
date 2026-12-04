@@ -166,7 +166,7 @@ function ProviderCard({ c }: { c: AiProviderConfig }) {
           </div>
         )}
 
-        <Field label="API key" hint={`WGO checks it with ${info.label} when you save. It’s kept in AWS Secrets Manager and never shown again.`}>
+        <Field label="API key" hint={`${info.keyNote ? `${info.keyNote} ` : ''}WGO checks it with ${info.label} when you save. It’s kept in AWS Secrets Manager and never shown again.`}>
           {showKeyInput ? (
             <div className="flex gap-2">
               <input className="field font-mono text-[12px]" type="password" autoComplete="off" placeholder={info.keyPlaceholder} value={d.apiKey} onChange={(e) => set({ apiKey: e.target.value })} />

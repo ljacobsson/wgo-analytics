@@ -1,25 +1,26 @@
 /**
- * Asks OpenAI real questions with web search, through WGO's provider module, and checks that the answer can be read:
- * text, citations, searches and token usage. Costs real money, capped at $1 (a run with the defaults costs a few
- * cents). The key is read from the environment and never printed.
+ * Asks a provider real questions with web search, through WGO's provider module, and checks that the answer can be
+ * read: text, citations, searches and token usage. Costs real money, capped at $1 (a run with the defaults costs a few
+ * cents). The key is read from the environment ({PROVIDER}_API_KEY) and never printed.
  *
  *   OPENAI_API_KEY=sk-… npm run aisearch:smoke -- [--model gpt-5-mini] [--prompt "…"]… [--country SE] [--city Stockholm]
  *                                                  [--cap 1] [--save test/fixtures/aiSearch/openai/recorded]
+ *   ANTHROPIC_API_KEY=sk-ant-… npm run aisearch:smoke -- --provider anthropic [--model claude-haiku-5-5] …
  *
  * --save writes each response body as JSON (the key is never in it), to compare with or replace the hand-written
- * fixtures in test/fixtures/aiSearch/openai.
+ * fixtures in test/fixtures/aiSearch/{provider}.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
 import { costUsd, worstCase } from '../src/lib/aiSearch/cost';
-import { builtinPrices } from '../src/lib/aiSearch/providers';
+import { builtinPrices, isProviderId, providerInfo, providerModule } from '../src/lib/aiSearch/providers';
 import { ProviderError } from '../src/lib/aiSearch/providers/types';
-import { keyPattern, listModels, search } from '../src/lib/aiSearch/providers/openai';
 
 const { values } = parseArgs({
   options: {
-    model: { type: 'string', default: 'gpt-5-mini' },
+    provider: { type: 'string', default: 'openai' },
+    model: { type: 'string' },
     prompt: { type: 'string', multiple: true },
     country: { type: 'string' },
     city: { type: 'string' },
@@ -34,14 +35,20 @@ const PROMPTS = values.prompt?.length ? values.prompt : [
 ];
 const MAX_OUTPUT = 2000, MAX_SEARCHES = 3;
 
-const key = process.env.OPENAI_API_KEY?.trim();
-if (!key) fail('Set OPENAI_API_KEY');
-if (!keyPattern.test(key)) fail('OPENAI_API_KEY doesn’t look like an OpenAI key');
+const DEFAULT_MODEL: Record<string, string> = { openai: 'gpt-5-mini', anthropic: 'claude-haiku-5-5' };
+const provider = values.provider!;
+if (!isProviderId(provider)) fail(`--provider must be one of ${Object.keys(DEFAULT_MODEL).join(', ')}`);
+const { keyPattern, listModels, search } = providerModule(provider);
+const { label, usageUrl } = providerInfo(provider);
+const env = `${provider.toUpperCase()}_API_KEY`;
+const key = process.env[env]?.trim();
+if (!key) fail(`Set ${env}`);
+if (!keyPattern.test(key)) fail(`${env} doesn’t look like an ${label} key`);
 const cap = Math.min(Number(values.cap), 1);
 if (!(cap > 0)) fail('--cap must be a number of dollars above 0 (at most 1)');
-const model = values.model!;
-const prices = builtinPrices('openai', model);
-if (!prices) fail(`WGO has no price for ${model}, so the cost can’t be capped. Pick a model in providers/openai.ts.`);
+const model = values.model ?? DEFAULT_MODEL[provider];
+const prices = builtinPrices(provider, model);
+if (!prices) fail(`WGO has no price for ${model}, so the cost can’t be capped. Pick a model in providers/${provider}.ts.`);
 const worst = costUsd(prices, worstCase(MAX_OUTPUT, MAX_SEARCHES));
 
 function fail(msg: string): never {
@@ -79,5 +86,5 @@ for (const [i, prompt] of PROMPTS.entries()) {
     console.log(e instanceof ProviderError ? `  failed (${e.kind}, ${e.code}): ${e.message}\n` : `  failed: ${(e as Error).message}\n`);
   }
 }
-console.log(`About $${spent.toFixed(4)} spent. Check it on https://platform.openai.com/usage`);
+console.log(`About $${spent.toFixed(4)} spent. Check it on ${usageUrl}`);
 process.exit(failed ? 1 : 0);
