@@ -115,7 +115,7 @@ d('MCP AI search tools (PostgreSQL)', async () => {
     // two answers to the first question (the newer one mentions and cites the brand, first in a list), one to the second
     const answer = (prompt: number, at: number, facts: [number, number, number | null], text: string) => ({
       project_id: pid, ts: new Date(at), id: randomUUID(), run_id: randomUUID(), prompt_id: prompts[prompt], prompt: ['Best ping pong club in Stockholm?', 'Which table tennis table to buy?'][prompt],
-      topic: ['clubs', 'tables'][prompt], language: null, market: null, provider: 'openai', model: 'gpt-5-mini', model_version: 'gpt-5-mini-2025-08-07', status: 'ok', error_code: null,
+      topic: ['clubs', 'tables'][prompt], language: ['sv', null][prompt], market: ['SE', null][prompt], provider: 'openai', model: 'gpt-5-mini', model_version: 'gpt-5-mini-2025-08-07', status: 'ok', error_code: null,
       text, search_config: null, input_tokens: 1000, output_tokens: 200, search_calls: 1, cost_usd: 0.01, latency_ms: 900, analysis_version: 1,
       brand_mentioned: facts[0], brand_cited: facts[1], brand_rank: facts[2], citation_count: 1,
     });
@@ -167,6 +167,9 @@ d('MCP AI search tools (PostgreSQL)', async () => {
     expect((await tool('get_ai_visibility', { projectId: pid, series: true })).data.series.points.length).toBeGreaterThanOrEqual(2);
     expect((await tool('get_ai_visibility', { projectId: pid, topic: 'tables' })).data).toMatchObject({ responses: 1, mentioned: { numerator: 0 } });
     expect((await tool('get_ai_visibility', { projectId: pid, range: '2d' })).data.responses).toBe(2);
+    expect((await tool('get_ai_visibility', { projectId: pid, language: 'sv', market: 'SE' })).data).toMatchObject({ responses: 2, byMarket: [{ market: 'SE', responses: 2 }] });
+    expect(v.data.byMarket.map((m: { market: string | null; responses: number }) => [m.market, m.responses])).toEqual([['SE', 2], [null, 1]]);
+    expect(v.data.modelChanges).toEqual([]);
     // the brand next to its competitor; these answers were written before competitors were compared
     expect(v.data.competitors).toMatchObject({ responses: 0, unanalysed: 3, entities: [{ id: 'brand', name: 'Pingis' }, { name: 'Rival' }] });
   });

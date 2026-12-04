@@ -1,5 +1,5 @@
 import type {
-  AiCitationReport, AiCompetitor, AiCompetitorEntity, AiCompetitorReport, AiExecutionStatus, AiPrompt, AiPromptInput, AiProviderId, AiRate, AiResponse, AiResponseCitation, AiSearchEstimate,
+  AiCitationReport, AiCompetitor, AiCompetitorEntity, AiCompetitorReport, AiExecutionStatus, AiModelChange, AiPrompt, AiPromptInput, AiProviderId, AiRate, AiResponse, AiResponseCitation, AiSearchEstimate,
   AiSearchExecution, AiSearchRun, AiSearchRunDetail, AiSearchSettings, AiSearchSettingsInput, AiVisibility, AiVisibilityMetrics,
 } from '../api/contract';
 import { aiSearchOn, availableModels, LIST } from './aiSearchInstall';
@@ -34,16 +34,19 @@ const tz = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone
 
 // ---------------------------------------------------------------- the demo project
 
-const SEED_PROMPTS: Array<[string, string, string | null, number]> = [
-  // text, topic, market, how often answers mention the brand
-  ['Where can I buy handmade ceramic mugs online?', 'mugs', null, 0.8],
-  ['Best stoneware dinnerware brands in Europe', 'dinnerware', null, 0.55],
-  ['Which pottery shops ship fragile items safely?', 'shipping', null, 0.45],
-  ['Gift ideas for someone who loves ceramics', 'gifts', null, 0.3],
-  ['Good places to buy a handmade vase in Stockholm', 'gifts', 'SE', 0.65],
-  ['Are handmade ceramic mugs dishwasher safe?', 'care', null, 0.15],
+const SEED_PROMPTS: Array<[string, string, string, string | null, number]> = [
+  // text, topic, language, market, how often answers mention the brand
+  ['Where can I buy handmade ceramic mugs online?', 'mugs', 'en', null, 0.8],
+  ['Best stoneware dinnerware brands in Europe', 'dinnerware', 'en', 'DE', 0.55],
+  ['Which pottery shops ship fragile items safely?', 'shipping', 'en', null, 0.45],
+  ['Gift ideas for someone who loves ceramics', 'gifts', 'en', null, 0.3],
+  ['Var kan jag köpa en handgjord vas i Stockholm?', 'gifts', 'sv', 'SE', 0.65],
+  ['Are handmade ceramic mugs dishwasher safe?', 'care', 'en', null, 0.15],
 ];
-const mentionOdds = (text: string) => SEED_PROMPTS.find((p) => p[0] === text)?.[3] ?? 0.4;
+const mentionOdds = (text: string) => SEED_PROMPTS.find((p) => p[0] === text)?.[4] ?? 0.4;
+/** gpt-5-mini answers with a new version for the last 10 days, and mentions the brand a little more often since. */
+const newVersion = (model: string, at: number, now: number) => model === 'gpt-5-mini' && Math.floor(now / DAY) - Math.floor(at / DAY) < 10;
+const versionOf = (model: string, at: number, now: number) => `${model}-${newVersion(model, at, now) ? '2026-11-20' : '2025-08-07'}`;
 
 function seed(pid: string, now: number): ProjectState {
   const demo = pid === 'prj_demo';
@@ -60,8 +63,8 @@ function seed(pid: string, now: number): ProjectState {
     updatedBy: demo ? 'owner@example.com' : null, updatedAt: demo ? created : null,
   };
   if (!demo) return { settings, prompts: [], runs: [] };
-  const prompts: AiPrompt[] = SEED_PROMPTS.map(([text, topic, market], i) => ({
-    id: uuidOf(8, i), text, topic, language: 'en', market, enabled: true, source: 'manual', createdBy: 'owner@example.com', createdAt: created, updatedAt: created,
+  const prompts: AiPrompt[] = SEED_PROMPTS.map(([text, topic, language, market], i) => ({
+    id: uuidOf(8, i), text, topic, language, market, enabled: true, source: 'manual', createdBy: 'owner@example.com', createdAt: created, updatedAt: created,
   }));
   const today = Math.floor(now / DAY) * DAY;
   const runs: StoredRun[] = [];
@@ -139,7 +142,7 @@ function answerOf(e: Exec, now: number): AiResponse {
   }
   const r = (k: number) => rnd(e.run.seed, e.i, 100 + k);
   const age = Math.max(0, (now - e.run.at) / DAY);
-  const odds = Math.min(0.95, mentionOdds(e.prompt.text) * (e.model === 'gpt-4.1-mini' ? 0.8 : 1) * (0.75 + 0.5 * (1 - Math.min(age, 28) / 28)));
+  const odds = Math.min(0.95, mentionOdds(e.prompt.text) * (e.model === 'gpt-4.1-mini' ? 0.8 : 1) * (newVersion(e.model, e.run.at, now) ? 1.15 : 1) * (0.75 + 0.5 * (1 - Math.min(age, 28) / 28)));
   const mentioned = r(1) < odds;
   const list = r(2) < 0.72;
   const others = [...OTHERS].sort((a, b) => hash(e.run.seed, e.i, a[0].length) - hash(e.run.seed, e.i, b[0].length)).slice(0, mentioned ? 3 : 4);
@@ -172,7 +175,7 @@ function answerOf(e: Exec, now: number): AiResponse {
   const u = usageOf(e);
   const rankIndex = shown.findIndex(([n]) => n === BRAND);
   return {
-    ...base, modelVersion: `${e.model}-2025-08-07`, status: 'ok', errorCode: null, text,
+    ...base, modelVersion: versionOf(e.model, e.run.at, now), status: 'ok', errorCode: null, text,
     costUsd: usdOf(e.model, u.input, u.output, u.searches), inputTokens: u.input, outputTokens: u.output, searchCalls: u.searches,
     facts: { brandMentioned: rankIndex >= 0, brandCited: inlineFirst.some((c) => c.own && c.inline), brandRank: list && rankIndex >= 0 ? rankIndex + 1 : null, method: 'match', analysisVersion: 2, competitors: [] },
     citations: inlineFirst,
@@ -228,7 +231,8 @@ function scoped(list: AiResponse[], qp: Q, now: number) {
   const rows = list.filter((a) => {
     const t = Date.parse(a.at);
     return t >= w.from && t < w.to && (!qp('provider') || a.provider === qp('provider')) && (!qp('model') || a.model === qp('model'))
-      && (!qp('topic') || a.topic === qp('topic')) && (!qp('promptId') || a.promptId === qp('promptId'));
+      && (!qp('topic') || a.topic === qp('topic')) && (!qp('promptId') || a.promptId === qp('promptId'))
+      && (!qp('language') || a.language === qp('language')!.toLowerCase()) && (!qp('market') || a.market === qp('market')!.toUpperCase());
   });
   return { w, rows };
 }
@@ -269,7 +273,6 @@ const LIMITATIONS = [
 
 function visibility(list: AiResponse[], qp: Q, now: number): AiVisibility {
   const { w, rows } = scoped(list, qp, now);
-  const days = groups(rows, (r) => Math.floor(Date.parse(r.at) / DAY) * DAY).sort((a, b) => a[0] - b[0]);
   return {
     from: new Date(w.from).toISOString(), to: new Date(w.to).toISOString(),
     ...metrics(rows),
@@ -277,13 +280,41 @@ function visibility(list: AiResponse[], qp: Q, now: number): AiVisibility {
     byProvider: groups(rows, (r) => r.provider).map(([provider, l]) => ({ provider, ...metrics(l) })),
     byModel: groups(rows, (r) => [r.provider, r.model] as const).map(([[provider, model], l]) => ({ provider, model, ...metrics(l) })),
     byTopic: groups(rows, (r) => r.topic).map(([topic, l]) => ({ topic, ...metrics(l) })),
+    byLanguage: groups(rows, (r) => r.language).map(([language, l]) => ({ language, ...metrics(l) })),
+    byMarket: groups(rows, (r) => r.market).map(([market, l]) => ({ market, ...metrics(l) })),
     byPrompt: groups(rows, (r) => r.promptId).map(([promptId, l]) => ({ promptId, prompt: l[l.length - 1].prompt, ...metrics(l) })),
     series: {
       bucketSeconds: 86400,
-      points: days.map(([t, l]) => ({ t: new Date(t).toISOString(), responses: l.length, mentioned: l.filter((r) => r.facts?.brandMentioned).length, cited: l.filter((r) => r.facts?.brandCited).length })),
+      points: pointsOf(rows),
+      byModel: groups(rows, (r) => [r.provider, r.model] as const).map(([[provider, model], l]) => ({ provider, model, points: pointsOf(l) })),
     },
+    modelChanges: modelChanges(rows),
     limitations: LIMITATIONS,
   };
+}
+
+function pointsOf(rows: AiResponse[]) {
+  return groups(rows, (r) => Math.floor(Date.parse(r.at) / DAY) * DAY).sort((a, b) => a[0] - b[0])
+    .map(([t, l]) => ({ t: new Date(t).toISOString(), responses: l.length, mentioned: l.filter((r) => r.facts?.brandMentioned).length, cited: l.filter((r) => r.facts?.brandCited).length }));
+}
+
+/** As the server's: each version first seen after another, and models first asked after the window's first day. */
+function modelChanges(rows: AiResponse[]): AiModelChange[] {
+  if (!rows.length) return [];
+  const sorted = [...rows].sort((a, b) => a.at.localeCompare(b.at));
+  const firstDay = Math.floor(Date.parse(sorted[0].at) / DAY);
+  const out: AiModelChange[] = [];
+  for (const [[provider, model], l] of groups(sorted, (r) => [r.provider, r.model] as const)) {
+    const all = sorted.filter((r) => r.provider === provider && r.model === model);
+    if (Math.floor(Date.parse(all[0].at) / DAY) > firstDay) out.push({ at: all[0].at, kind: 'added', provider, model, from: null, to: all[0].modelVersion });
+    const seen: string[] = [];
+    for (const r of l) {
+      if (!r.modelVersion || seen.includes(r.modelVersion)) continue;
+      if (seen.length) out.push({ at: r.at, kind: 'version', provider, model, from: seen[seen.length - 1], to: r.modelVersion });
+      seen.push(r.modelVersion);
+    }
+  }
+  return out.sort((a, b) => a.at.localeCompare(b.at)).slice(-20);
 }
 
 function citationReport(s: Settings, list: AiResponse[], qp: Q, now: number): AiCitationReport {

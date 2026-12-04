@@ -1,6 +1,9 @@
 import { Fragment, type ReactNode } from 'react';
-import type { AiExecutionStatus, AiRate, AiResponse, AiSearchRun } from '../../api/contract';
+import type { AiExecutionStatus, AiModelChange, AiRate, AiResponse, AiSearchRun } from '../../api/contract';
+import type { AiReportFilters } from '../../api/hooks';
+import type { ChartMarker } from '../../charts/TimeChart';
 import { cn, fmtNum } from '../../lib/format';
+import { countryName } from '../../lib/geo';
 import { Card } from '../../ui/kit';
 import { InfoTip } from '../../ui/InfoTip';
 import { fmtRate } from '../Goals';
@@ -150,4 +153,55 @@ export function FactsLine({ a, className }: { a: AiResponse; className?: string 
 export function ordinal(n: number): string {
   const s = n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th';
   return `${n}${s}`;
+}
+
+// ---------------------------------------------------------------- languages, markets and filters
+
+const languageNames = (() => { try { return new Intl.DisplayNames(['en'], { type: 'language' }); } catch { return null; } })();
+/** "Swedish" for "sv"; the tag itself when the browser doesn't know it. */
+export const languageName = (tag: string) => { try { return languageNames?.of(tag) ?? tag; } catch { return tag; } };
+/** "Sweden" for "SE". */
+export const marketName = (code: string) => countryName(code);
+
+/** The report filters, from the URL: they stay as the tabs change. */
+export const reportFilters = (p: URLSearchParams): AiReportFilters => ({
+  provider: p.get('provider') ?? undefined, model: p.get('model') ?? undefined, topic: p.get('topic') ?? undefined,
+  language: p.get('language') ?? undefined, market: p.get('market') ?? undefined,
+});
+
+/** A filter of the AI search reports: a select with "All", shown when there's something to pick. */
+export function FilterSelect({ label, value, options, onChange }: { label: string; value: string | undefined; options: Array<{ value: string; label: string }>; onChange: (v: string | null) => void }) {
+  const all = value && !options.some((o) => o.value === value) ? [...options, { value, label: value }] : options;
+  if (!all.length) return null;
+  return (
+    <label className="flex items-center gap-1.5">{label}
+      <select className="field !h-8 !w-auto !py-0 text-[12.5px]" value={value ?? ''} onChange={(e) => onChange(e.target.value || null)}>
+        <option value="">All</option>{all.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+      </select>
+    </label>
+  );
+}
+
+// ---------------------------------------------------------------- model changes
+
+const DAY = 86400e3;
+const day = (iso: string) => new Date(iso).toLocaleDateString('en-GB', { month: 'short', day: 'numeric' });
+export const modelChangeText = (c: AiModelChange) => (c.kind === 'added'
+  ? `${c.model} first asked`
+  : `${c.model} answers as ${c.to ?? 'another version'}${c.from ? `, before ${c.from}` : ''}`);
+/** Model changes as dashed lines on a daily chart, at the day of the change. */
+export const changeMarkers = (changes: AiModelChange[]): ChartMarker[] =>
+  changes.map((c) => ({ t: Math.floor(Date.parse(c.at) / DAY) * DAY, label: `${day(c.at)}: ${modelChangeText(c)}` }));
+
+/** The model changes under a chart: an answer can change because the model did. */
+export function ModelChanges({ changes, className }: { changes: AiModelChange[]; className?: string }) {
+  if (!changes.length) return null;
+  return (
+    <div className={cn('text-[11.5px] text-faint', className)}>
+      <span className="text-muted">Model changes</span> (dashed lines): answers can change because the model did.
+      <ul className="mt-1 space-y-0.5">
+        {changes.map((c) => <li key={`${c.at}${c.provider}${c.model}${c.kind}`}><span className="tnum">{day(c.at)}</span> – {modelChangeText(c)}</li>)}
+      </ul>
+    </div>
+  );
 }

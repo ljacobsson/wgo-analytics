@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { type ReactNode, useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, MessageSquarePlus, Play, Trash2 } from 'lucide-react';
 import type { AiPrompt, AiPromptInput, AiResponse, AiSearchRun, AiSearchSettings, AiVisibility } from '../../api/contract';
 import {
@@ -11,7 +11,7 @@ import { useRoute, useSetParams } from '../../lib/router';
 import { useTime } from '../../lib/time';
 import { Button, Card, CardHeader, Dialog, Drawer, EmptyState, ErrorState, Field, Skeleton, Switch, useToast } from '../../ui/kit';
 import { useSentinel } from '../../ui/useSentinel';
-import { AnswerText, EXEC_STATUS, FactsLine, isLiveRun, RateCell, RUN_STATUS, RUN_TRIGGER, usd } from './shared';
+import { AnswerText, EXEC_STATUS, FactsLine, FilterSelect, isLiveRun, languageName, marketName, RateCell, reportFilters, RUN_STATUS, RUN_TRIGGER, usd } from './shared';
 
 /**
  * The questions a project asks AI assistants (members see them, owners change them), Run now, the answers to each
@@ -27,7 +27,9 @@ export function Prompts() {
   const settings = useAiSearchSettings(project.id);
   const prompts = useAiPrompts(project.id);
   const runs = useAiRuns(project.id);
-  const vis = useAiVisibility(project.id, range);
+  // the questions' own filters (the Visibility tab's model and provider don't apply to a question)
+  const { topic, language, market } = reportFilters(route.params);
+  const vis = useAiVisibility(project.id, range, { topic, language, market });
   const [adding, setAdding] = useState(false);
   const [running, setRunning] = useState<string[] | null | false>(false); // false: closed; null: every enabled question
   const openId = route.params.get('prompt');
@@ -73,7 +75,11 @@ export function Prompts() {
             Add the questions people ask AI assistants when they could find you: “best handmade mugs online”, “where to buy a vase in Stockholm”.
           </EmptyState>
         </Card>
-      ) : <PromptTable prompts={prompts.data} vis={vis.data} owner={owner} open={(id) => set({ prompt: id })} />}
+      ) : (
+        <PromptTable vis={vis.data} owner={owner} open={(id) => set({ prompt: id })}
+          prompts={prompts.data.filter((p) => (!topic || p.topic === topic) && (!language || p.language === language) && (!market || p.market === market))}
+          filters={<PromptFilters prompts={prompts.data} f={{ topic, language, market }} set={set} />} />
+      )}
 
       <RecentRuns runs={runs.data ?? []} open={(id) => set({ run: id })} />
 
@@ -89,7 +95,18 @@ export function Prompts() {
 
 const COLS = 'grid-cols-[minmax(260px,3fr)_minmax(90px,0.8fr)_repeat(3,minmax(78px,0.6fr))_64px]';
 
-function PromptTable({ prompts, vis, owner, open }: { prompts: AiPrompt[]; vis: AiVisibility | undefined; owner: boolean; open: (id: string) => void }) {
+function PromptFilters({ prompts, f, set }: { prompts: AiPrompt[]; f: { topic?: string; language?: string; market?: string }; set: (p: Record<string, string | null>) => void }) {
+  const values = (k: 'topic' | 'language' | 'market') => [...new Set(prompts.map((p) => p[k]).filter((v): v is string => !!v))].sort();
+  return (
+    <span className="flex flex-wrap items-center gap-2 text-[12px] font-normal text-muted">
+      <FilterSelect label="Topic" value={f.topic} options={values('topic').map((t) => ({ value: t, label: t }))} onChange={(v) => set({ topic: v })} />
+      <FilterSelect label="Language" value={f.language} options={values('language').map((l) => ({ value: l, label: languageName(l) }))} onChange={(v) => set({ language: v })} />
+      <FilterSelect label="Market" value={f.market} options={values('market').map((m) => ({ value: m, label: marketName(m) }))} onChange={(v) => set({ market: v })} />
+    </span>
+  );
+}
+
+function PromptTable({ prompts, vis, owner, open, filters }: { prompts: AiPrompt[]; vis: AiVisibility | undefined; owner: boolean; open: (id: string) => void; filters: ReactNode }) {
   const { project } = useProject();
   const update = useUpdateAiPrompt(project.id);
   const toast = useToast();
@@ -99,7 +116,7 @@ function PromptTable({ prompts, vis, owner, open }: { prompts: AiPrompt[]; vis: 
   });
   return (
     <Card className="overflow-x-auto">
-      <CardHeader title="Questions" sub="Answers in the time range: how many there were, and the share that mention the brand and cite your site." />
+      <CardHeader title="Questions" sub="Answers in the time range: how many there were, and the share that mention the brand and cite your site." right={filters} />
       <div className="min-w-[760px]">
         <div className={`grid ${COLS} gap-4 border-b border-line px-4 py-2 text-[11.5px] font-medium text-faint`}>
           <span>Question</span><span>Topic</span><span className="text-right">Answers</span><span className="text-right">Mentioned</span><span className="text-right">Cited</span><span className="text-right">Asked</span>
@@ -110,7 +127,7 @@ function PromptTable({ prompts, vis, owner, open }: { prompts: AiPrompt[]; vis: 
             <div key={p.id} onClick={() => open(p.id)} className={cn(`grid ${COLS} cursor-pointer items-center gap-4 border-b border-line/60 px-4 py-2.5 text-[13px] last:border-b-0 hover:bg-[var(--hl)]`, !p.enabled && 'text-muted')}>
               <span className="min-w-0">
                 <span className="line-clamp-2">{p.text}</span>
-                {p.market && <span className="text-[11.5px] text-faint">asked from {p.market}</span>}
+                {(p.language || p.market) && <span className="text-[11.5px] text-faint">{[p.language && languageName(p.language), p.market && `asked from ${marketName(p.market)}`].filter(Boolean).join(' · ')}</span>}
               </span>
               <span className="truncate text-muted">{p.topic ?? <span className="text-faint">–</span>}</span>
               <span className="text-right tnum text-muted">{fmtNum(m?.responses ?? 0)}</span>
@@ -122,6 +139,7 @@ function PromptTable({ prompts, vis, owner, open }: { prompts: AiPrompt[]; vis: 
             </div>
           );
         })}
+        {!prompts.length && <p className="px-4 py-6 text-center text-[12.5px] text-faint">No question matches these filters.</p>}
       </div>
     </Card>
   );
@@ -134,22 +152,23 @@ function PromptFields({ v, set }: { v: AiPromptInput; set: (p: Partial<AiPromptI
         <textarea className="field min-h-[5rem]" maxLength={500} value={v.text} autoFocus onChange={(e) => set({ text: e.target.value })}
           placeholder="Where can I buy handmade ceramic mugs online?" />
       </Field>
-      <div className="grid gap-3 sm:grid-cols-[1fr_140px]">
+      <div className="grid gap-3 sm:grid-cols-[1fr_120px_120px]">
         <Field label="Topic (optional)" hint="Groups questions on the Visibility tab."><input className="field" maxLength={80} value={v.topic ?? ''} onChange={(e) => set({ topic: e.target.value })} placeholder="mugs" /></Field>
+        <Field label="Language (optional)" hint="The question’s, e.g. sv."><input className="field" maxLength={20} value={v.language ?? ''} onChange={(e) => set({ language: e.target.value })} placeholder="en" /></Field>
         <Field label="Market (optional)" hint="Ask from this country."><input className="field uppercase" maxLength={2} value={v.market ?? ''} onChange={(e) => set({ market: e.target.value })} placeholder="SE" /></Field>
       </div>
     </div>
   );
 }
 
-const cleanInput = (v: AiPromptInput): AiPromptInput => ({ text: v.text.trim(), topic: v.topic?.trim() || null, market: v.market?.trim().toUpperCase() || null });
+const cleanInput = (v: AiPromptInput): AiPromptInput => ({ text: v.text.trim(), topic: v.topic?.trim() || null, language: v.language?.trim() || null, market: v.market?.trim().toUpperCase() || null });
 
 function AddPrompt({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { project } = useProject();
   const create = useCreateAiPrompt(project.id);
   const toast = useToast();
-  const [v, setV] = useState<AiPromptInput>({ text: '', topic: '', market: '' });
-  const close = () => { setV({ text: '', topic: '', market: '' }); onClose(); };
+  const [v, setV] = useState<AiPromptInput>({ text: '', topic: '', language: '', market: '' });
+  const close = () => { setV({ text: '', topic: '', language: '', market: '' }); onClose(); };
   const submit = () => create.mutate(cleanInput(v), {
     onSuccess: () => { toast({ title: 'Question added', tone: 'good' }); close(); },
     onError: (er) => toast({ title: 'Couldn’t add the question', body: (er as Error).message, tone: 'bad' }),
@@ -196,12 +215,12 @@ function PromptDrawer({ prompt, owner, canRun, onClose, ask }: { prompt: AiPromp
             <div className="space-y-2">
               <p className="text-[15px] font-medium leading-snug">{prompt.text}</p>
               <p className="text-[12px] text-faint">
-                {[prompt.topic && `Topic: ${prompt.topic}`, prompt.market && `asked from ${prompt.market}`, prompt.enabled ? 'asked every run' : 'paused', `added by ${prompt.createdBy ?? 'someone'} ${relTime(prompt.createdAt)}`].filter(Boolean).join(' · ')}
+                {[prompt.topic && `Topic: ${prompt.topic}`, prompt.language && languageName(prompt.language), prompt.market && `asked from ${marketName(prompt.market)}`, prompt.enabled ? 'asked every run' : 'paused', `added by ${prompt.createdBy ?? 'someone'} ${relTime(prompt.createdAt)}`].filter(Boolean).join(' · ')}
               </p>
               {owner && (
                 <div className="flex flex-wrap gap-2 pt-1">
                   <Button size="sm" variant="primary" disabled={!canRun} onClick={() => ask(prompt.id)}><Play size={13} />Ask now</Button>
-                  <Button size="sm" onClick={() => setEdit({ text: prompt.text, topic: prompt.topic ?? '', market: prompt.market ?? '' })}>Edit</Button>
+                  <Button size="sm" onClick={() => setEdit({ text: prompt.text, topic: prompt.topic ?? '', language: prompt.language ?? '', market: prompt.market ?? '' })}>Edit</Button>
                   {confirmDelete
                     ? <><Button size="sm" variant="ghost" onClick={() => setConfirmDelete(false)}>Keep</Button><Button size="sm" variant="danger" disabled={del.isPending} onClick={remove}>Delete the question</Button></>
                     : <Button size="sm" variant="ghost" onClick={() => setConfirmDelete(true)}><Trash2 size={13} />Delete</Button>}

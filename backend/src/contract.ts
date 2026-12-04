@@ -1176,7 +1176,7 @@ export interface AiVisibilityMetrics {
   searched: AiRate; // answers for which the model searched the web
   rank: { average: number | null; n: number }; // the brand's average position, over answers that rank it in an ordered list
 }
-// GET /api/projects/{pid}/ai-search/visibility?… -> AiVisibility
+// GET /api/projects/{pid}/ai-search/visibility?provider&model&topic&language&market&promptId&from&to -> AiVisibility
 export interface AiVisibility extends AiVisibilityMetrics {
   from: string;
   to: string;
@@ -1184,9 +1184,30 @@ export interface AiVisibility extends AiVisibilityMetrics {
   byProvider: Array<AiVisibilityMetrics & { provider: AiProviderId }>;
   byModel: Array<AiVisibilityMetrics & { provider: AiProviderId; model: string }>;
   byTopic: Array<AiVisibilityMetrics & { topic: string | null }>;
+  byLanguage: Array<AiVisibilityMetrics & { language: string | null }>; // the questions' languages (null: not set)
+  byMarket: Array<AiVisibilityMetrics & { market: string | null }>; // the countries the questions were asked from (null: the project's location)
   byPrompt: Array<AiVisibilityMetrics & { promptId: string; prompt: string }>;
-  series: { bucketSeconds: number; points: Array<{ t: string; responses: number; mentioned: number; cited: number }> };
+  series: {
+    bucketSeconds: number;
+    points: AiVisibilityPoint[];
+    // the same per day, for each model (sum a provider's models for the provider's trend)
+    byModel: Array<{ provider: AiProviderId; model: string; points: AiVisibilityPoint[] }>;
+  };
+  modelChanges: AiModelChange[]; // to mark on the trends: an answer can change because the model did
   limitations: string[];
+}
+export interface AiVisibilityPoint { t: string; responses: number; mentioned: number; cited: number }
+/**
+ * A change of model in the window, at its first answer: 'version' when the provider started answering a model with
+ * another version (the model_version it reports), 'added' when a model was first asked after the window's first day.
+ */
+export interface AiModelChange {
+  at: string;
+  kind: 'version' | 'added';
+  provider: AiProviderId;
+  model: string;
+  from: string | null; // the version before ('version')
+  to: string | null; // the version after (null: not reported)
 }
 // GET /api/projects/{pid}/ai-search/competitors?… -> AiCompetitorReport: the brand next to its competitors, over the
 // answers analysed with competitor facts (analysis version 2 on). Each entity's rates are over the answers that

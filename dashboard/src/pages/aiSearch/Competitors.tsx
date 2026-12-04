@@ -1,7 +1,7 @@
 import { Info } from 'lucide-react';
 import type { AiCompetitorReport } from '../../api/contract';
 import { useAiCompetitors, type AiReportFilters } from '../../api/hooks';
-import { TimeChart } from '../../charts/TimeChart';
+import { TimeChart, type ChartMarker } from '../../charts/TimeChart';
 import { cn, fmtNum } from '../../lib/format';
 import { useProject } from '../../lib/project';
 import { useSetParams } from '../../lib/router';
@@ -18,7 +18,8 @@ import { RateCell } from './shared';
 const COLORS = ['var(--s1)', 'var(--s5)', 'var(--s3)', 'var(--s7)', 'var(--s2)', 'var(--s6)', 'var(--s4)', 'var(--s8)'];
 const COLS = 'grid-cols-[minmax(180px,1.8fr)_repeat(4,minmax(74px,0.6fr))_minmax(150px,1.2fr)_minmax(92px,0.7fr)]';
 
-export function CompetitorsCard({ f }: { f: AiReportFilters }) {
+/** markers: the model changes, as on the Visibility trend. */
+export function CompetitorsCard({ f, markers }: { f: AiReportFilters; markers?: ChartMarker[] }) {
   const { project } = useProject(); const { range } = useTime();
   const set = useSetParams();
   const q = useAiCompetitors(project.id, range, f);
@@ -61,7 +62,7 @@ export function CompetitorsCard({ f }: { f: AiReportFilters }) {
           </div>
         ))}
       </div>
-      <Trend c={c} />
+      <Trend c={c} markers={markers} />
       {c.byTopic.some((t) => t.topic) && <Topics c={c} />}
       <div className="space-y-1 px-4 py-3 text-[11.5px] text-faint">
         {c.unanalysed > 0 && <p className="flex items-center gap-1.5 text-muted"><Info size={12} />{fmtNum(c.unanalysed)} earlier answers were checked before competitors were compared and aren’t counted here.</p>}
@@ -71,13 +72,13 @@ export function CompetitorsCard({ f }: { f: AiReportFilters }) {
   );
 }
 
-function Trend({ c }: { c: AiCompetitorReport }) {
+function Trend({ c, markers }: { c: AiCompetitorReport; markers?: ChartMarker[] }) {
   const pts = c.series.points;
   if (pts.length < 2) return null;
   return (
     <div className="border-t border-line px-4 pb-4 pt-3">
       <div className="mb-1 text-[12px] font-medium text-muted">Share of each day’s answers that mention each</div>
-      <TimeChart mode="line" height={200} bucketMs={c.series.bucketSeconds * 1000} zoom={false}
+      <TimeChart mode="line" height={200} bucketMs={c.series.bucketSeconds * 1000} zoom={false} markers={markers}
         times={pts.map((p) => Date.parse(p.t))}
         series={c.entities.map((e, i) => ({ key: e.id, label: e.name, color: COLORS[i % COLORS.length], values: pts.map((p) => (p.responses ? (p.mentioned[e.id] ?? 0) / p.responses : null)) }))}
         format={(n) => fmtRate(n)} axisFormat={(n) => `${Math.round(n * 100)}%`}

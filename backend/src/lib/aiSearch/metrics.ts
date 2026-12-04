@@ -1,5 +1,5 @@
 import type {
-  AiCitationReport, AiCompetitor, AiCompetitorEntity, AiCompetitorReport, AiProviderId, AiRate, AiResponse, AiResponseStatus, AiVisibility,
+  AiCitationReport, AiCompetitor, AiCompetitorEntity, AiCompetitorReport, AiModelChange, AiProviderId, AiRate, AiResponse, AiResponseStatus, AiVisibility,
   AiVisibilityMetrics,
 } from '../../contract';
 import { query } from '../db';
@@ -78,8 +78,8 @@ const ENTITIES_TYPE = `'[{"id":"VARCHAR","mentioned":"BOOLEAN","cited":"BOOLEAN"
 // ---------------------------------------------------------------- visibility
 
 interface GroupRow {
-  g: 'all' | 'provider' | 'model' | 'topic' | 'prompt' | 'series' | 'failed';
-  k1: string | null; k2: string | null; t: number | null;
+  g: 'all' | 'provider' | 'model' | 'topic' | 'language' | 'market' | 'prompt' | 'series' | 'model_series' | 'version' | 'failed';
+  k1: string | null; k2: string | null; k3: string | null; t: number | null;
   n: number; m: number | null; c: number | null; s: number; q: number; ra: number | null; rn: number;
 }
 
@@ -106,13 +106,18 @@ export async function visibility(pid: string, q: Q, now = Date.now()): Promise<A
     o AS (SELECT DISTINCT response_id FROM ai_citations WHERE ts >= $1 AND ts < $2 AND own = 1),
     a AS (SELECT r.*, o.response_id IS NOT NULL AS sourced FROM r LEFT JOIN o ON o.response_id = r.id
            WHERE r.status <> 'failed' AND r.analysis_version IS NOT NULL)
-    SELECT 'all' AS g, NULL::VARCHAR AS k1, NULL::VARCHAR AS k2, NULL::BIGINT AS t, ${agg} FROM a
-    UNION ALL SELECT 'provider', provider, NULL, NULL, ${agg} FROM a GROUP BY provider
-    UNION ALL SELECT 'model', provider, model, NULL, ${agg} FROM a GROUP BY provider, model
-    UNION ALL SELECT 'topic', topic, NULL, NULL, ${agg} FROM a GROUP BY topic
-    UNION ALL SELECT 'prompt', prompt_id, arg_max(prompt, ts), NULL, ${agg} FROM a GROUP BY prompt_id
-    UNION ALL SELECT 'series', NULL, NULL, epoch_ms(date_trunc('day', ts)), ${agg} FROM a GROUP BY date_trunc('day', ts)
-    UNION ALL SELECT 'failed', NULL, NULL, NULL, count(*)::INTEGER, NULL, NULL, 0, 0, NULL, 0 FROM r WHERE status = 'failed'`, s.params);
+    SELECT 'all' AS g, NULL::VARCHAR AS k1, NULL::VARCHAR AS k2, NULL::VARCHAR AS k3, NULL::BIGINT AS t, ${agg} FROM a
+    UNION ALL SELECT 'provider', provider, NULL, NULL, NULL, ${agg} FROM a GROUP BY provider
+    UNION ALL SELECT 'model', provider, model, NULL, NULL, ${agg} FROM a GROUP BY provider, model
+    UNION ALL SELECT 'topic', topic, NULL, NULL, NULL, ${agg} FROM a GROUP BY topic
+    UNION ALL SELECT 'language', language, NULL, NULL, NULL, ${agg} FROM a GROUP BY language
+    UNION ALL SELECT 'market', market, NULL, NULL, NULL, ${agg} FROM a GROUP BY market
+    UNION ALL SELECT 'prompt', prompt_id, arg_max(prompt, ts), NULL, NULL, ${agg} FROM a GROUP BY prompt_id
+    UNION ALL SELECT 'series', NULL, NULL, NULL, epoch_ms(date_trunc('day', ts)), ${agg} FROM a GROUP BY date_trunc('day', ts)
+    UNION ALL SELECT 'model_series', provider, model, NULL, epoch_ms(date_trunc('day', ts)), ${agg} FROM a GROUP BY provider, model, date_trunc('day', ts)
+    UNION ALL SELECT 'version', provider, model, model_version, epoch_ms(min(ts)), count(*)::INTEGER, NULL, NULL, 0, 0, NULL, 0 FROM r
+      GROUP BY provider, model, model_version
+    UNION ALL SELECT 'failed', NULL, NULL, NULL, NULL, count(*)::INTEGER, NULL, NULL, 0, 0, NULL, 0 FROM r WHERE status = 'failed'`, s.params);
   const of = (g: GroupRow['g']) => rows.filter((r) => r.g === g).sort((a, b) => b.n - a.n || String(a.k1).localeCompare(String(b.k1)));
   return {
     from: s.from.toISOString(),
@@ -122,13 +127,52 @@ export async function visibility(pid: string, q: Q, now = Date.now()): Promise<A
     byProvider: of('provider').map((r) => ({ provider: r.k1 as AiProviderId, ...metricsOf(r) })),
     byModel: of('model').map((r) => ({ provider: r.k1 as AiProviderId, model: r.k2 ?? '', ...metricsOf(r) })),
     byTopic: of('topic').map((r) => ({ topic: r.k1, ...metricsOf(r) })),
+    byLanguage: of('language').map((r) => ({ language: r.k1, ...metricsOf(r) })),
+    byMarket: of('market').map((r) => ({ market: r.k1, ...metricsOf(r) })),
     byPrompt: of('prompt').map((r) => ({ promptId: r.k1 ?? '', prompt: r.k2 ?? '', ...metricsOf(r) })),
     series: {
       bucketSeconds: 86400,
-      points: of('series').sort((a, b) => a.t! - b.t!).map((r) => ({ t: new Date(r.t!).toISOString(), responses: r.n, mentioned: r.m ?? 0, cited: r.c ?? 0 })),
+      points: pointsOf(of('series')),
+      byModel: of('model').map((m) => ({
+        provider: m.k1 as AiProviderId, model: m.k2 ?? '',
+        points: pointsOf(rows.filter((r) => r.g === 'model_series' && r.k1 === m.k1 && r.k2 === m.k2)),
+      })),
     },
+    modelChanges: modelChanges(rows.filter((r) => r.g === 'version')),
     limitations: VISIBILITY_LIMITATIONS,
   };
+}
+
+const pointsOf = (rows: GroupRow[]) =>
+  [...rows].sort((a, b) => a.t! - b.t!).map((r) => ({ t: new Date(r.t!).toISOString(), responses: r.n, mentioned: r.m ?? 0, cited: r.c ?? 0 }));
+
+const MAX_CHANGES = 20;
+/**
+ * The model changes of a window, from each (provider, model, model_version)'s first answer in it: each version first
+ * seen after another of the same model is a 'version' change, and a model first answering after the window's first
+ * day was 'added' (failed questions count as asked: they report no version). A version seen again later (a provider
+ * switching back) isn't marked twice.
+ */
+export function modelChanges(versions: Array<Pick<GroupRow, 'k1' | 'k2' | 'k3' | 't'>>): AiModelChange[] {
+  if (!versions.length) return [];
+  const firstDay = Math.floor(Math.min(...versions.map((v) => v.t!)) / DAY);
+  const models = new Map<string, Array<Pick<GroupRow, 'k1' | 'k2' | 'k3' | 't'>>>();
+  for (const v of versions) {
+    const k = `${v.k1}\u0000${v.k2}`;
+    models.set(k, [...(models.get(k) ?? []), v]);
+  }
+  const out: AiModelChange[] = [];
+  for (const list of models.values()) {
+    list.sort((a, b) => a.t! - b.t! || String(a.k3).localeCompare(String(b.k3)));
+    const at = (t: number) => new Date(t).toISOString();
+    const [first] = list;
+    const base = { provider: first.k1 as AiProviderId, model: first.k2 ?? '' };
+    if (Math.floor(first.t! / DAY) > firstDay) out.push({ at: at(first.t!), kind: 'added', ...base, from: null, to: first.k3 });
+    // versions the provider didn't report don't make a change
+    const known = list.filter((v) => v.k3 != null);
+    for (let i = 1; i < known.length; i++) out.push({ at: at(known[i].t!), kind: 'version', ...base, from: known[i - 1].k3, to: known[i].k3 });
+  }
+  return out.sort((a, b) => a.at.localeCompare(b.at) || a.model.localeCompare(b.model)).slice(-MAX_CHANGES);
 }
 
 // ---------------------------------------------------------------- citations

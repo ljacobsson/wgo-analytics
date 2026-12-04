@@ -925,7 +925,7 @@ export const useTestAiProvider = () =>
 const aiBase = (pid: string) => `${base(pid)}/ai-search`;
 const AI_LIVE = (s: AiSearchRun['status'] | undefined) => s === 'queued' || s === 'running';
 /** Filters of the answer reports (AiVisibility, AiResponse[]): all optional. */
-export interface AiReportFilters { provider?: string; model?: string; topic?: string; promptId?: string }
+export interface AiReportFilters { provider?: string; model?: string; topic?: string; language?: string; market?: string; promptId?: string }
 /**
  * The window of an answer report. A "last …" range is sent without its end, so the server reads up to now: its `to`
  * is rounded down (resolveRange), and a run's answers come in after it.

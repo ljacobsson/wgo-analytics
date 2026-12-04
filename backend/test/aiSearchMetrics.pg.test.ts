@@ -46,22 +46,22 @@ d('AI search reports (PostgreSQL)', async () => {
   const dayA = today - 3 * DAY, dayB = today - DAY;
   let pid = '', other = '', rival = '', otherCo = '';
   const P1 = randomUUID(), P2 = randomUUID(), P3 = randomUUID();
-  const prompts: Record<string, { text: string; topic: string | null }> = {
-    [P1]: { text: 'Best ping pong club in Stockholm?', topic: 'clubs' },
-    [P2]: { text: 'Which table tennis table should I buy?', topic: 'tables' },
-    [P3]: { text: 'Where can I play table tennis?', topic: null },
+  const prompts: Record<string, { text: string; topic: string | null; language: string; market: string | null }> = {
+    [P1]: { text: 'Best ping pong club in Stockholm?', topic: 'clubs', language: 'sv', market: 'SE' },
+    [P2]: { text: 'Which table tennis table should I buy?', topic: 'tables', language: 'sv', market: null },
+    [P3]: { text: 'Where can I play table tennis?', topic: null, language: 'en', market: null },
   };
   const ids: Record<string, string> = {};
 
   type Facts = { v: number | null; m?: 0 | 1; c?: 0 | 1; rank?: number | null };
   type Cite = { url: string; inline: boolean; own: 0 | 1 | null; competitor?: () => string };
-  const answer = (project: string, name: string, at: number, prompt: string, o: { model?: string; status?: string; search?: number; facts: Facts }) => {
+  const answer = (project: string, name: string, at: number, prompt: string, o: { model?: string; version?: string; status?: string; search?: number; facts: Facts }) => {
     ids[name] ??= randomUUID();
     const failed = o.status === 'failed';
     return {
       project_id: project, ts: new Date(at), id: ids[name], run_id: randomUUID(), prompt_id: prompt, prompt: prompts[prompt].text,
-      topic: prompts[prompt].topic, language: 'sv', market: 'SE', provider: 'openai', model: o.model ?? 'gpt-5-mini',
-      model_version: failed ? null : `${o.model ?? 'gpt-5-mini'}-2025-08-07`, status: o.status ?? 'ok', error_code: failed ? 'server' : null,
+      topic: prompts[prompt].topic, language: prompts[prompt].language, market: prompts[prompt].market, provider: 'openai', model: o.model ?? 'gpt-5-mini',
+      model_version: failed ? null : `${o.model ?? 'gpt-5-mini'}-${o.version ?? '2025-08-07'}`, status: o.status ?? 'ok', error_code: failed ? 'server' : null,
       text: failed ? null : `Answer ${name}`, search_config: null, input_tokens: failed ? null : 1000, output_tokens: failed ? null : 200,
       search_calls: failed ? null : o.search ?? 1, cost_usd: failed ? null : 0.01, latency_ms: 1000,
       analysis_version: o.facts.v, brand_mentioned: o.facts.m ?? null, brand_cited: o.facts.c ?? null, brand_rank: o.facts.rank ?? null,
@@ -101,12 +101,13 @@ d('AI search reports (PostgreSQL)', async () => {
       // day A: two answers to P1, both mention the brand (ranked 1st and 3rd); r1 cites the brand, r2 only lists its blog
       answer(pid, 'r1', dayA + 12 * HOUR, P1, { facts: { v: 1, m: 1, c: 1, rank: 1 } }),
       answer(pid, 'r2', dayA + 13 * HOUR, P1, { facts: { v: 1, m: 1, c: 0, rank: 3 } }),
-      // day B: r3 didn't search or mention; r4 was analysed again (the newer analysis counts); r5 failed
+      // day B: r3 didn't search or mention; r4 was analysed again (the newer analysis counts) and came from a new
+      // version of the model; r5 failed
       answer(pid, 'r3', dayB + 10 * HOUR, P2, { search: 0, facts: { v: 1, m: 0, c: 0 } }),
-      answer(pid, 'r4', dayB + 11 * HOUR, P2, { facts: { v: 1, m: 0, c: 0 } }),
-      answer(pid, 'r4', dayB + 11 * HOUR, P2, { facts: { v: 2, m: 1, c: 0, rank: 2 } }),
+      answer(pid, 'r4', dayB + 11 * HOUR, P2, { version: '2026-11-20', facts: { v: 1, m: 0, c: 0 } }),
+      answer(pid, 'r4', dayB + 11 * HOUR, P2, { version: '2026-11-20', facts: { v: 2, m: 1, c: 0, rank: 2 } }),
       answer(pid, 'r5', dayB + 12 * HOUR, P1, { status: 'failed', facts: { v: null } }),
-      // another model: r6 cites the brand without naming it; r7 wasn't analysed
+      // another model, first asked on day B: r6 cites the brand without naming it; r7 wasn't analysed
       answer(pid, 'r6', dayB + 13 * HOUR, P3, { model: 'gpt-4.1-mini', facts: { v: 1, m: 0, c: 1 } }),
       answer(pid, 'r7', dayB + 14 * HOUR, P3, { model: 'gpt-4.1-mini', facts: { v: null } }),
       // outside the default 30 days
@@ -160,17 +161,35 @@ d('AI search reports (PostgreSQL)', async () => {
       .toEqual([['clubs', 2, 2], ['tables', 2, 1], [null, 1, 0]]);
     expect(v.byPrompt.map((p: { promptId: string; prompt: string; responses: number }) => [p.promptId, p.prompt, p.responses]))
       .toEqual(expect.arrayContaining([[P1, prompts[P1].text, 2], [P2, prompts[P2].text, 2], [P3, prompts[P3].text, 1]]));
+    expect(v.byLanguage.map((t: { language: string | null; responses: number; mentioned: { numerator: number } }) => [t.language, t.responses, t.mentioned.numerator]))
+      .toEqual([['sv', 4, 3], ['en', 1, 0]]);
+    expect(v.byMarket.map((t: { market: string | null; responses: number; mentioned: { numerator: number } }) => [t.market, t.responses, t.mentioned.numerator]))
+      .toEqual([[null, 3, 1], ['SE', 2, 2]]);
+    const day = (t: number, responses: number, mentioned: number, cited: number) => ({ t: new Date(t).toISOString(), responses, mentioned, cited });
     expect(v.series).toEqual({
       bucketSeconds: 86400,
-      points: [
-        { t: new Date(dayA).toISOString(), responses: 2, mentioned: 2, cited: 1 },
-        { t: new Date(dayB).toISOString(), responses: 3, mentioned: 1, cited: 1 },
+      points: [day(dayA, 2, 2, 1), day(dayB, 3, 1, 1)],
+      byModel: [
+        { provider: 'openai', model: 'gpt-5-mini', points: [day(dayA, 2, 2, 1), day(dayB, 2, 1, 0)] },
+        { provider: 'openai', model: 'gpt-4.1-mini', points: [day(dayB, 1, 0, 1)] },
       ],
     });
+    // r4 came from a new version; gpt-4.1-mini was first asked after the window's first day (the failed r5 reports no version)
+    expect(v.modelChanges).toEqual([
+      { at: new Date(dayB + 11 * HOUR).toISOString(), kind: 'version', provider: 'openai', model: 'gpt-5-mini', from: 'gpt-5-mini-2025-08-07', to: 'gpt-5-mini-2026-11-20' },
+      { at: new Date(dayB + 13 * HOUR).toISOString(), kind: 'added', provider: 'openai', model: 'gpt-4.1-mini', from: null, to: 'gpt-4.1-mini-2025-08-07' },
+    ]);
   });
 
-  it('narrows to a model, topic, question or window', async () => {
+  it('narrows to a model, topic, language, market, question or window', async () => {
     expect((await get('visibility', { model: 'gpt-5-mini' })).body).toMatchObject({ responses: 4, failed: 1, mentioned: r(3, 4, null) });
+    // one model: its own changes only, and nothing was added
+    expect((await get('visibility', { model: 'gpt-4.1-mini' })).body.modelChanges).toEqual([]);
+    expect((await get('visibility', { language: 'EN' })).body).toMatchObject({ responses: 1, failed: 0, cited: r(1, 1, null) });
+    expect((await get('visibility', { market: 'se' })).body).toMatchObject({ responses: 2, failed: 1, mentioned: r(2, 2, null) });
+    expect((await get('visibility', { language: 'sv', market: 'SE', topic: 'tables' })).body).toMatchObject({ responses: 0 });
+    expect((await get('visibility', { language: 'not a tag' })).status).toBe(400);
+    expect((await get('visibility', { market: 'Sweden' })).status).toBe(400);
     expect((await get('visibility', { topic: 'clubs' })).body).toMatchObject({ responses: 2, failed: 1, rank: { average: 2, n: 2 } });
     expect((await get('visibility', { promptId: P2 })).body).toMatchObject({ responses: 2, failed: 0, mentioned: r(1, 2, null) });
     expect((await get('visibility', { provider: 'openai', from: new Date(dayB).toISOString() })).body).toMatchObject({ responses: 3, failed: 1 });
