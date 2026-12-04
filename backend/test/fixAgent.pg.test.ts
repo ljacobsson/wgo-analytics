@@ -22,7 +22,7 @@ vi.mock('../src/lib/github', async (orig) => {
   return {
     ...real,
     listRepos: vi.fn(async () => [{ fullName: 'acme/shop', defaultBranch: 'main', private: true }, { fullName: 'acme/api', defaultBranch: 'main', private: true }]),
-    Repo: { ...real.Repo, open: vi.fn(async () => ({ prState: async (n: number) => prStates.get(n) ?? 'open' })) },
+    Repo: { ...real.Repo, open: vi.fn(async () => ({ prState: async (n: number) => ({ state: prStates.get(n) ?? 'open', mergedAt: prStates.get(n) === 'merged' ? '2026-12-03T08:00:00Z' : null }) })) },
   };
 });
 
@@ -619,7 +619,16 @@ d('GitHub Agent (PostgreSQL)', async () => {
     expect(rec.commits[0].message).toContain('Implements AI visibility findings from WGO\'s AI search.');
     expect(rec.prs[0].body).toContain("**From WGO's AI search:** AI answers about Phones name Rival, not Shop (/)");
     expect(rec.prs[0].body).toContain(`https://wgo.example.com/#/p/${pid}/ai-search?tab=opportunities`);
-    expect((await call('GET', `/api/projects/${pid}/fixes/${r.body.runId}`)).body).toMatchObject({ status: 'pr_opened', kind: 'site' });
+    // looking at the run checks the pull request on GitHub: merged, so the finding is done, deployed at the merge
+    // (this project sends no releases)
+    const before = prStates.get(7);
+    prStates.set(7, 'merged');
+    expect((await call('GET', `/api/projects/${pid}/fixes/${r.body.runId}`)).body).toMatchObject({ status: 'pr_opened', kind: 'site', prState: 'merged' });
+    expect((await call('GET', `/api/projects/${pid}/site-review/findings`, undefined, { ids: coverage })).body[0]).toMatchObject({
+      status: 'done', outcome: { runId: r.body.runId, prNumber: 7, mergedAt: '2026-12-03T08:00:00.000Z', deployedAt: '2026-12-03T08:00:00.000Z', basis: 'no_releases' },
+    });
+    expect((await query('SELECT pr_merged_at FROM fix_runs WHERE project_id = $1 AND id = $2', [pid, r.body.runId]))[0].pr_merged_at.toISOString()).toBe('2026-12-03T08:00:00.000Z');
+    if (before) prStates.set(7, before); else prStates.delete(7);
 
     // with a site review finding, it's the site review's run; stored answers that can't be read don't stop it
     const agentAi = await insert({ source: 'agent', category: 'ai_visibility', title: 'The about page doesn’t say where Shop ships', refs: null });

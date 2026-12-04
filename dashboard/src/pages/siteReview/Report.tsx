@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Bot, Check, CircleAlert, ExternalLink, GitMerge, GitPullRequest, GitPullRequestClosed, Loader2, ScanSearch, Square } from 'lucide-react';
-import type { SiteFinding, SiteFindingCategory, SiteFindingStatus, SiteReview, SiteReviewSettings, SiteReviewSummary } from '../../api/contract';
+import { Bot, Check, CircleAlert, ExternalLink, GitMerge, GitPullRequest, GitPullRequestClosed, Loader2, Rocket, ScanSearch, Square } from 'lucide-react';
+import type { SiteFinding, SiteFindingCategory, SiteFindingOutcome, SiteFindingStatus, SiteReview, SiteReviewSettings, SiteReviewSummary } from '../../api/contract';
 import { SITE_FINDING_CATEGORIES } from '../../api/contract';
 import { useCancelReview, useSiteFindings, useSiteReview, useSiteReviews, useStartFix, useStartReview, useUpdateFindings } from '../../api/hooks';
 import { copy, fmtDateTime, fmtNum, relTime } from '../../lib/format';
@@ -90,19 +90,44 @@ function LatestReview({ settings, latest }: { settings: SiteReviewSettings; late
 
 // ---------------------------------------------------------------- findings
 
+/** When the change of a merged pull request went live (SiteFinding.outcome), for the line under the pull request. */
+export function deployText(o: SiteFindingOutcome): string {
+  if (!o.deployedAt) return 'Waiting for the first release after the merge to say when it went live.';
+  if (o.basis === 'release') return `Deployed with release ${o.release}, first seen ${relTime(o.deployedAt)}.`;
+  return `Taken as deployed when it was merged: ${o.basis === 'no_releases' ? 'the site sends no releases' : 'no new release came within 7 days'}.`;
+}
+
+function DeployLine({ o, pr }: { o: SiteFindingOutcome; pr: boolean }) {
+  return (
+    <p className="flex items-center gap-1.5 text-[12px] text-faint" title={o.deployedAt ? `Merged ${fmtDateTime(o.mergedAt)}, deployed ${fmtDateTime(o.deployedAt)}` : `Merged ${fmtDateTime(o.mergedAt)}`}>
+      <Rocket size={12} className="shrink-0" />
+      {pr && <><a href={o.prUrl} target="_blank" rel="noreferrer" className="text-accent hover:underline">Pull request #{o.prNumber}</a>, merged {relTime(o.mergedAt)}. </>}
+      {deployText(o)}
+    </p>
+  );
+}
+
 export function PrLine({ f }: { f: SiteFinding }) {
   const fix = f.fix;
-  if (!fix) return null;
-  if (fix.status === 'queued' || fix.status === 'running') return <p className="flex items-center gap-1.5 text-[12px] text-muted"><Loader2 size={12} className="animate-spin text-accent" />The GitHub Agent is working on this.</p>;
+  const o = f.outcome;
+  // the outcome of an earlier pull request, when a later run replaced it
+  const earlier = o && o.runId !== fix?.runId ? <DeployLine o={o} pr /> : null;
+  if (!fix) return earlier;
+  if (fix.status === 'queued' || fix.status === 'running') return <>{earlier}<p className="flex items-center gap-1.5 text-[12px] text-muted"><Loader2 size={12} className="animate-spin text-accent" />The GitHub Agent is working on this.</p></>;
   if (fix.prUrl) {
     const Icon = fix.prState === 'merged' ? GitMerge : fix.prState === 'closed' ? GitPullRequestClosed : GitPullRequest;
+    const mine = o && o.runId === fix.runId ? o : null;
     return (
-      <a href={fix.prUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 text-[12px] text-accent hover:underline">
-        <Icon size={12} />Pull request #{fix.prNumber}, {fix.prState === 'merged' ? 'merged' : fix.prState === 'closed' ? 'closed' : 'open, waiting for review'}<ExternalLink size={10} />
-      </a>
+      <>
+        {earlier}
+        <a href={fix.prUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 text-[12px] text-accent hover:underline">
+          <Icon size={12} />Pull request #{fix.prNumber}, {fix.prState === 'merged' ? `merged${mine ? ` ${relTime(mine.mergedAt)}` : ''}` : fix.prState === 'closed' ? 'closed' : 'open, waiting for review'}<ExternalLink size={10} />
+        </a>
+        {mine && <DeployLine o={mine} pr={false} />}
+      </>
     );
   }
-  return <p className="text-[12px] text-faint">The GitHub Agent {fix.status === 'no_fix' ? 'found nothing to change' : fix.status === 'cancelled' ? 'was stopped' : 'couldn’t finish'}.</p>;
+  return <>{earlier}<p className="text-[12px] text-faint">The GitHub Agent {fix.status === 'no_fix' ? 'found nothing to change' : fix.status === 'cancelled' ? 'was stopped' : 'couldn’t finish'}.</p></>;
 }
 
 /** Who finds a finding again, or finds it fixed: a review, or AI search's checks. */
@@ -110,6 +135,7 @@ const finder = (f: SiteFinding) => (f.source === 'ai_search' ? 'a later AI searc
 
 export function statusLine(f: SiteFinding): string | null {
   if (f.status === 'open') return null;
+  if (f.status === 'done' && !f.statusBy && f.fix?.prState === 'merged') return null; // its merge marked it done: the pull request line says so
   if (f.status === 'resolved') return `Resolved: ${finder(f)} found it fixed${f.statusAt ? `, ${relTime(f.statusAt)}` : ''}.`;
   const word = f.status === 'done' ? 'Marked done' : 'Dismissed';
   return `${word} by ${f.statusBy ?? 'someone'}${f.statusAt ? ` ${relTime(f.statusAt)}` : ''}${f.statusNote ? `: ${f.statusNote}` : '.'}`;

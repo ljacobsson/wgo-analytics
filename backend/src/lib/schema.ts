@@ -1051,4 +1051,8 @@ export const SCHEMA_STATEMENTS: string[] = [
   `CREATE INDEX ASYNC IF NOT EXISTS ai_search_executions_run_idx ON ai_search_executions (project_id, run_id)`,
   // when the monitor handed a finished run's opportunity checks over (lib/aiSearch/opportunities.ts)
   `ALTER TABLE ai_search_runs ADD COLUMN IF NOT EXISTS checked_at timestamptz`,
+  // when a GitHub Agent pull request was merged (GitHub's merged_at), and what happened to a site finding after its
+  // pull request was merged: when it was deployed, and later the before/after measurement (lib/aiSearch/outcomes.ts)
+  `ALTER TABLE fix_runs ADD COLUMN IF NOT EXISTS pr_merged_at timestamptz`,
+  `ALTER TABLE site_findings ADD COLUMN IF NOT EXISTS outcome jsonb`,
 ];

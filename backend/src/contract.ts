@@ -2814,6 +2814,7 @@ export interface SiteFinding {
   impact: number; // pageviews of the page over the 14 days before the review; ai_search: the answers it rests on
   source: 'check' | 'agent' | 'ai_search'; // a fixed rule, the agent's judgement, or AI search's opportunity checks
   refs: SiteFindingRefs | null; // ai_search: what it rests on
+  outcome: SiteFindingOutcome | null; // after its GitHub Agent pull request was merged
   status: SiteFindingStatus;
   statusBy: string | null;
   statusNote: string | null;
@@ -2829,6 +2830,20 @@ export interface SiteFindingRefs {
   responses: string[]; // AI answer ids (AiResponse.id), up to 20
   prompts: string[]; // question ids (AiPrompt.id)
   metrics: Record<string, number>;
+}
+/**
+ * What happened after a finding's GitHub Agent pull request was merged. The deployment is the first web release WGO
+ * saw after the merge (the SDK's `release` option), or the merge itself when the site reports no releases or no new
+ * release came within 7 days.
+ */
+export interface SiteFindingOutcome {
+  runId: string;
+  prNumber: number;
+  prUrl: string;
+  mergedAt: string;
+  deployedAt: string | null; // null: waiting for the first release after the merge
+  release: string | null; // the web release it went out with
+  basis: 'release' | 'no_releases' | 'no_new_release' | null; // how deployedAt was found; null while waiting
 }
 // GET   /api/projects/{pid}/site-review/findings?status=open&category&reviewId&ids=a,b -> SiteFinding[] (severity, then impact)
 // PATCH /api/projects/{pid}/site-review/findings SiteFindingsUpdate -> SiteFinding[]  (any member)

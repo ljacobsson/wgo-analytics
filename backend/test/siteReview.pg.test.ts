@@ -253,15 +253,77 @@ d('Site reviews (PostgreSQL)', async () => {
     await expect(SR.findingsForFix(pid, [])).rejects.toThrow(/findingIds/);
     const [f] = await SR.findingsForFix(pid, [agentFinding]);
     expect(f.id).toBe(agentFinding);
-    await query(`INSERT INTO fix_runs (project_id, id, fingerprint, trigger, repo, status, steps, model_id, kind, target, pr_number, pr_state)
-                 VALUES ($1, $2, $3, 'manual', 'acme/shop', 'pr_opened', '[]'::jsonb, 'm', 'site', $4, 7, 'open')`,
+    await query(`INSERT INTO fix_runs (project_id, id, fingerprint, trigger, repo, status, steps, model_id, kind, target, pr_number, pr_url, pr_state)
+                 VALUES ($1, $2, $3, 'manual', 'acme/shop', 'pr_opened', '[]'::jsonb, 'm', 'site', $4, 7, 'https://github.com/acme/shop/pull/7', 'open')`,
     [pid, '00000000-0000-4000-8000-000000000001', SR.fixFingerprint([agentFinding]), JSON.stringify({ kind: 'site', findingIds: [agentFinding] })]);
     await SR.linkFixRun(pid, [agentFinding], '00000000-0000-4000-8000-000000000001');
     await expect(SR.findingsForFix(pid, [agentFinding])).rejects.toThrow(/already working/);
     const listed = (await call('GET', sr('findings'), undefined, { ids: agentFinding })).body[0];
     expect(listed.fix).toMatchObject({ prNumber: 7, prState: 'open' });
-    await SR.fixMerged(pid, '00000000-0000-4000-8000-000000000001');
-    expect((await call('GET', sr('findings'), undefined, { ids: agentFinding })).body[0]).toMatchObject({ status: 'done', statusNote: 'Its pull request was merged' });
+    await SR.fixMerged(pid, '00000000-0000-4000-8000-000000000001', new Date('2026-12-01T12:00:00Z'));
+    expect((await call('GET', sr('findings'), undefined, { ids: agentFinding })).body[0]).toMatchObject({
+      status: 'done', statusNote: 'Its pull request was merged',
+      // the project reports no releases: the merge is the deployment
+      outcome: { runId: '00000000-0000-4000-8000-000000000001', prNumber: 7, prUrl: 'https://github.com/acme/shop/pull/7', mergedAt: '2026-12-01T12:00:00.000Z',
+        deployedAt: '2026-12-01T12:00:00.000Z', release: null, basis: 'no_releases' },
+    });
+  });
+
+  it('says when the change of a merged pull request was deployed: the first web release after the merge', async () => {
+    const D = await import('../src/lib/deployments');
+    const H = 3_600_000, DAY = 24 * H;
+    const merged = async (at: number, n: number) => {
+      const runId = crypto.randomUUID(), fid = crypto.randomUUID();
+      await query(`INSERT INTO fix_runs (project_id, id, fingerprint, trigger, repo, status, steps, model_id, kind, target, pr_number, pr_url, pr_state)
+                   VALUES ($1, $2, $3, 'manual', 'acme/shop', 'pr_opened', '[]'::jsonb, 'm', 'site', '{"kind":"site","findingIds":[]}'::jsonb, $4, $5, 'merged')`,
+      [pid, runId, `site:${runId}`, n, `https://github.com/acme/shop/pull/${n}`]);
+      await query(`INSERT INTO site_findings (project_id, id, key, review_id, last_review_id, category, severity, path, title, evidence, suggestion, impact, source, status, fix_run_id)
+                   VALUES ($1, $2, $3, $4, $4, 'ai_visibility', 'medium', '/', 'A finding', 'e', 's', 1, 'ai_search', 'open', $5)`, [pid, fid, `ai:test:${fid}`, crypto.randomUUID(), runId]);
+      await SR.fixMerged(pid, runId, new Date(at), at);
+      return fid;
+    };
+    const outcome = async (fid: string) => (await call('GET', sr('findings'), undefined, { ids: fid })).body[0].outcome;
+    const release = (kind: string, service: string, version: string, first: number, last: number) =>
+      query(`INSERT INTO releases (project_id, kind, service, version, first_seen, last_seen) VALUES ($1, $2, $3, $4, $5, $6)`, [pid, kind, service, version, new Date(first), new Date(last)]);
+    const sweep = async (at: number) => { await execute(`DELETE FROM job_state WHERE name = 'finding_deployments'`); return D.sweepDeployments(at); };
+
+    // the site sends releases: wait for the next one after the merge
+    const M = Date.parse('2026-12-02T10:00:00Z');
+    await release('web', '', '1.0.0', M - 2 * DAY, M - H);
+    const f1 = await merged(M, 11);
+    expect(await outcome(f1)).toMatchObject({ prNumber: 11, mergedAt: new Date(M).toISOString(), deployedAt: null, release: null, basis: null });
+    expect(await sweep(M + H)).toEqual({ deployed: 0 });
+    // a service's new version isn't the site's
+    await release('service', 'api', '2.0.0', M + H, M + 2 * H);
+    expect(await sweep(M + 2 * H)).toEqual({ deployed: 0 });
+    await release('web', '', '1.1.0', M + 3 * H, M + 5 * H);
+    await release('web', '', '1.2.0', M + 6 * H, M + 7 * H);
+    expect(await sweep(M + 8 * H)).toEqual({ deployed: 1 });
+    expect(await outcome(f1)).toMatchObject({ deployedAt: new Date(M + 3 * H).toISOString(), release: '1.1.0', basis: 'release' });
+    // once deployed, it stays
+    expect(await sweep(M + 9 * H)).toEqual({ deployed: 0 });
+
+    // a release that came out before the sweep is found right at the merge
+    const f2 = await merged(M + 4 * H, 12);
+    expect(await outcome(f2)).toMatchObject({ release: '1.2.0', basis: 'release' });
+
+    // no new release within 7 days: the merge is taken as the deployment
+    const M3 = M + 10 * H;
+    const f3 = await merged(M3, 13);
+    expect(await sweep(M3 + 6 * DAY)).toEqual({ deployed: 0 });
+    expect(await outcome(f3)).toMatchObject({ deployedAt: null });
+    expect(await sweep(M3 + 7 * DAY)).toEqual({ deployed: 1 });
+    expect(await outcome(f3)).toMatchObject({ deployedAt: new Date(M3).toISOString(), release: null, basis: 'no_new_release' });
+
+    // the sweep acts every 10 minutes
+    const T = M3 + 8 * DAY;
+    const f4 = await merged(T, 14);
+    expect(await sweep(T)).toEqual({ deployed: 0 });
+    await release('web', '', '1.3.0', T + 60_000, T + 60_000);
+    expect(await D.sweepDeployments(T + 5 * 60_000)).toEqual({ deployed: 0 });
+    expect(await outcome(f4)).toMatchObject({ deployedAt: null });
+    expect(await D.sweepDeployments(T + 11 * 60_000)).toEqual({ deployed: 1 });
+    expect(await outcome(f4)).toMatchObject({ release: '1.3.0', deployedAt: new Date(T + 60_000).toISOString() });
   });
 
   it('starts scheduled reviews once per slot', async () => {

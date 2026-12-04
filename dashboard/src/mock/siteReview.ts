@@ -9,7 +9,7 @@ import { mockSite } from './site';
  * public site yet. A crawl plays out over ~9 seconds and a review over ~14 seconds, then both are done.
  */
 
-const KEY = 'wgo-mock-site-review-3';
+const KEY = 'wgo-mock-site-review-4';
 const DAY = 86400e3;
 const CRAWL_MS = 9_000;
 const REVIEW_MS = 14_000;
@@ -115,7 +115,7 @@ function seed(origin: string | null, pid: string): State {
   ];
   const f = (id: string, category: SiteFindingCategory, severity: SiteFinding['severity'], path: string, title: string, evidence: string, suggestion: string, impact: number, p: Partial<SiteFinding> = {}): SiteFinding => ({
     id, category, severity, path, url: o + path, title, evidence, suggestion, before: null, after: null, impact, source: 'agent', status: 'open', statusBy: null, statusNote: null, statusAt: null,
-    refs: null, reviewId: 'rev_3', lastReviewId: 'rev_3', fix: null, createdAt: ago(3 * 3600e3), lastSeenAt: ago(3 * 3600e3), ...p,
+    refs: null, outcome: null, reviewId: 'rev_3', lastReviewId: 'rev_3', fix: null, createdAt: ago(3 * 3600e3), lastSeenAt: ago(3 * 3600e3), ...p,
   });
   const old = { reviewId: 'rev_2', createdAt: ago(9 * DAY) };
   const pr: FixSummary = { runId: 'demo-sr-1', status: 'pr_opened', prUrl: 'https://github.com/acme/storefront/pull/52', prNumber: 52, prState: 'open' };
@@ -132,7 +132,10 @@ function seed(origin: string | null, pid: string): State {
       source: 'agent', after: 'Simple pricing for Acme Shop: start with a free 14-day trial, then pick Studio or Workshop. Cancel any time.', ...old }),
     f('fnd_08', 'language', 'low', '/about', 'Grammar slip in the first paragraph', 'The first paragraph reads "proud to of served over 4,000 teams".', 'Replace "to of served" with "to have served".', 640, {
       source: 'agent', before: 'we\'re proud to of served over 4,000 teams', after: 'we\'re proud to have served over 4,000 teams', ...old, fix: pr }),
-    f('fnd_09', 'seo_geo', 'medium', '/blog', 'Blog posts have no structured data, so AI answers can not cite author or date', 'None of the 15 posts has `Article` JSON-LD, and 3 posts show no publish date at all.', 'Add `Article` structured data (headline, datePublished, author) to the post template and show the date under the title.', 900),
+    f('fnd_09', 'seo_geo', 'medium', '/blog', 'Blog posts have no structured data, so AI answers can not cite author or date', 'None of the 15 posts has `Article` JSON-LD, and 3 posts show no publish date at all.', 'Add `Article` structured data (headline, datePublished, author) to the post template and show the date under the title.', 900, {
+      ...old, status: 'done', statusNote: 'Its pull request was merged', statusAt: ago(5 * 3600e3),
+      fix: { runId: 'demo-sr-0', status: 'pr_opened', prUrl: 'https://github.com/acme/storefront/pull/49', prNumber: 49, prState: 'merged' },
+      outcome: { runId: 'demo-sr-0', prNumber: 49, prUrl: 'https://github.com/acme/storefront/pull/49', mergedAt: ago(5 * 3600e3), deployedAt: null, release: null, basis: null } }),
     f('fnd_10', 'language', 'low', '/blog/how-we-cut-bundle-size', 'Their / there in the second paragraph', 'The post says "Their are three things that made the difference".', 'Replace "Their" with "There".', 410, {
       source: 'agent', before: 'Their are three things that made the difference.', after: 'There are three things that made the difference.' }),
     f('fnd_11', 'language', 'low', '/docs/getting-started', 'Spelling mistake in the introduction', 'The introduction says "Recieve events in real time".', 'Fix the spelling.', 240, { source: 'agent', before: 'Recieve events in real time', after: 'Receive events in real time' }),
@@ -170,7 +173,11 @@ function aiFindings(pid: string, f: MakeFinding): SiteFinding[] {
     f('fnd_ai_3', 'ai_visibility', 'high', '/robots.txt', 'robots.txt keeps OAI-SearchBot, PerplexityBot off the site',
       'These crawlers fetch pages so the assistants can answer from them and cite them:\n- OAI-SearchBot (ChatGPT search): the whole site\n- PerplexityBot (Perplexity search): the whole site',
       'Let these crawlers in (robots.txt: their own User-agent group with Allow: /, or take them out of the rule that blocks them), unless keeping them out is intended. They aren’t the training crawlers (GPTBot, ClaudeBot): those can stay blocked.',
-      2, { ...run, refs: { responses: [], prompts: [], metrics: { crawlers: 2, wholeSite: 2 } } }),
+      2, {
+        ...run, status: 'done', statusNote: 'Its pull request was merged', statusAt: ago(3 * DAY), refs: { responses: [], prompts: [], metrics: { crawlers: 2, wholeSite: 2 } },
+        fix: { runId: 'demo-ai-1', status: 'pr_opened', prUrl: 'https://github.com/acme/storefront/pull/57', prNumber: 57, prState: 'merged' },
+        outcome: { runId: 'demo-ai-1', prNumber: 57, prUrl: 'https://github.com/acme/storefront/pull/57', mergedAt: ago(3 * DAY), deployedAt: ago(3 * DAY - 2 * 3600e3), release: '2026.12.01-3', basis: 'release' },
+      }),
     f('fnd_ai_4', 'ai_visibility', 'medium', '/pricing', '/pricing converts, but AI answers never cite it',
       '46 visits that started on /pricing in the last 14 days converted (any goal), of 610. Of 312 answers in the last 30 days, 118 cited the site’s pages, none this one.',
       'Make the page easy to cite for the questions it answers: say what it offers in its opening text, add facts and prices that can be quoted, structured data, and links to it from the site’s pages that answers do cite (the Citations view lists them).',
@@ -222,8 +229,8 @@ function advance(st: State, now = Date.now()): boolean {
     const stillOpen = reviewed.length;
     for (const f of reviewed) f.lastReviewId = r.id;
     const fresh: SiteFinding[] = st.finalized.includes(r.id) ? [] : [
-      { id: `fnd_${r.id}_a`, category: 'content', severity: 'low', path: '/docs', url: r.origin + '/docs', title: 'The docs index has no search', evidence: '40% of visitors to /docs leave without opening a page.', suggestion: 'Add a search box at the top of the docs index.', before: null, after: null, impact: 330, source: 'agent', refs: null, status: 'open', statusBy: null, statusNote: null, statusAt: null, reviewId: r.id, lastReviewId: r.id, fix: null, createdAt: finishedAt, lastSeenAt: finishedAt },
-      { id: `fnd_${r.id}_b`, category: 'language', severity: 'low', path: '/contact', url: r.origin + '/contact', title: 'Missing apostrophe', evidence: 'The page says "Were happy to help".', suggestion: 'Use "We\'re".', before: 'Were happy to help', after: 'We\'re happy to help', impact: 380, source: 'agent', refs: null, status: 'open', statusBy: null, statusNote: null, statusAt: null, reviewId: r.id, lastReviewId: r.id, fix: null, createdAt: finishedAt, lastSeenAt: finishedAt },
+      { id: `fnd_${r.id}_a`, category: 'content', severity: 'low', path: '/docs', url: r.origin + '/docs', title: 'The docs index has no search', evidence: '40% of visitors to /docs leave without opening a page.', suggestion: 'Add a search box at the top of the docs index.', before: null, after: null, impact: 330, source: 'agent', refs: null, outcome: null, status: 'open', statusBy: null, statusNote: null, statusAt: null, reviewId: r.id, lastReviewId: r.id, fix: null, createdAt: finishedAt, lastSeenAt: finishedAt },
+      { id: `fnd_${r.id}_b`, category: 'language', severity: 'low', path: '/contact', url: r.origin + '/contact', title: 'Missing apostrophe', evidence: 'The page says "Were happy to help".', suggestion: 'Use "We\'re".', before: 'Were happy to help', after: 'We\'re happy to help', impact: 380, source: 'agent', refs: null, outcome: null, status: 'open', statusBy: null, statusNote: null, statusAt: null, reviewId: r.id, lastReviewId: r.id, fix: null, createdAt: finishedAt, lastSeenAt: finishedAt },
     ];
     fresh.splice(st.settings.maxFindings ?? fresh.length); // the review's limit
     st.findings.push(...fresh);

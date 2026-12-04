@@ -292,9 +292,11 @@ async function refreshPrStates(pid: string, rows: RunRow[], now = Date.now(), ma
   await Promise.all(due.map(async (r) => {
     try {
       const repo = await Repo.open(Number(s.installation_id), r.repo);
-      r.pr_state = await repo.prState(r.pr_number!);
-      await execute('UPDATE fix_runs SET pr_state = $3, pr_checked_at = now() WHERE project_id = $1 AND id = $2', [pid, r.id, r.pr_state]);
-      if (r.pr_state === 'merged' && r.kind === 'site') await fixMerged(pid, r.id);
+      const pr = await repo.prState(r.pr_number!);
+      r.pr_state = pr.state;
+      const mergedAt = pr.state === 'merged' ? new Date(pr.mergedAt ?? now) : null;
+      await execute('UPDATE fix_runs SET pr_state = $3, pr_merged_at = $4, pr_checked_at = now() WHERE project_id = $1 AND id = $2', [pid, r.id, r.pr_state, mergedAt]);
+      if (mergedAt && r.kind === 'site') await fixMerged(pid, r.id, mergedAt, now);
     } catch (err) {
       console.warn(JSON.stringify({ msg: 'checking pull request failed', run: r.id, error: String(err) }));
     }

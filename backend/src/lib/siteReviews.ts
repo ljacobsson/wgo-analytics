@@ -3,11 +3,12 @@ import { gunzipSync, gzipSync } from 'node:zlib';
 import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
 import {
   SITE_FINDING_CATEGORIES, type FixStep, type FixSummary, type PrState, type SiteCrawl, type SiteCrawlPage, type SiteFinding, type SiteFindingCategory,
-  type SiteFindingRefs, type SiteFindingSeverity, type SiteFindingStatus, type SiteFindingsUpdate, type SiteReview, type SiteReviewSettings, type SiteReviewSettingsInput,
+  type SiteFindingOutcome, type SiteFindingRefs, type SiteFindingSeverity, type SiteFindingStatus, type SiteFindingsUpdate, type SiteReview, type SiteReviewSettings, type SiteReviewSettingsInput,
   type SiteReviewStatus, type SiteReviewSummary, type SiteSchedule,
 } from '../contract';
 import { collectionPaused } from './budgets';
 import { execute, query } from './db';
+import { recordMerge } from './deployments';
 import { effectiveConfig, modelLabel } from './fixConfig';
 import { HttpError } from './http';
 import { fixAgentOn, siteReviewOn } from './installSettings';
@@ -390,7 +391,7 @@ export async function startReview(pid: string, by: string | null, trigger: SiteR
 interface FindingRow {
   project_id: string; id: string; key: string; review_id: string; last_review_id: string; category: SiteFindingCategory; severity: SiteFindingSeverity;
   path: string; title: string; evidence: string; suggestion: string; before_text: string | null; after_text: string | null; impact: number;
-  source: SiteFinding['source']; refs: SiteFindingRefs | null; status: SiteFindingStatus; status_by: string | null; status_note: string | null; status_at: Date | null;
+  source: SiteFinding['source']; refs: SiteFindingRefs | null; outcome: SiteFindingOutcome | null; status: SiteFindingStatus; status_by: string | null; status_note: string | null; status_at: Date | null;
   fix_run_id: string | null; created_at: Date; last_seen_at: Date;
   // joined from fix_runs
   fix_status?: FixSummary['status'] | null; pr_url?: string | null; pr_number?: number | null; pr_state?: PrState | null;
@@ -402,7 +403,7 @@ function toFinding(r: FindingRow, origin: string | null): SiteFinding {
   return {
     id: r.id, category: r.category, severity: r.severity, path: r.path, url: origin ? origin.replace(/\/$/, '') + r.path : r.path,
     title: r.title, evidence: r.evidence, suggestion: r.suggestion, before: r.before_text, after: r.after_text, impact: r.impact, source: r.source,
-    refs: r.refs ?? null, status: r.status, statusBy: r.status_by, statusNote: r.status_note, statusAt: r.status_at?.toISOString() ?? null,
+    refs: r.refs ?? null, outcome: r.outcome ?? null, status: r.status, statusBy: r.status_by, statusNote: r.status_note, statusAt: r.status_at?.toISOString() ?? null,
     reviewId: r.review_id, lastReviewId: r.last_review_id,
     fix: r.fix_run_id && r.fix_status ? { runId: r.fix_run_id, status: r.fix_status, prUrl: r.pr_url ?? null, prNumber: r.pr_number ?? null, prState: r.pr_state ?? null } : null,
     createdAt: r.created_at.toISOString(), lastSeenAt: r.last_seen_at.toISOString(),
@@ -563,10 +564,11 @@ export async function linkFixRun(pid: string, ids: string[], runId: string): Pro
 }
 
 /** A site run's pull request was merged: its findings are done. */
-export async function fixMerged(pid: string, runId: string): Promise<void> {
+export async function fixMerged(pid: string, runId: string, mergedAt: Date, now = Date.now()): Promise<void> {
   await execute(
     `UPDATE site_findings SET status = 'done', status_by = NULL, status_note = 'Its pull request was merged', status_at = now()
       WHERE project_id = $1 AND fix_run_id = $2 AND status = 'open'`, [pid, runId]);
+  await recordMerge(pid, runId, mergedAt, now);
 }
 
 // ---------------------------------------------------------------- schedule sweep

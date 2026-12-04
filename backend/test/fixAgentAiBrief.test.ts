@@ -17,7 +17,7 @@ const P1 = '00000000-0000-4000-9000-000000000001', P2 = '00000000-0000-4000-9000
 const finding = (o: Partial<SiteFinding>): SiteFinding => ({
   id: 'f1', category: 'ai_visibility', severity: 'high', path: '/', url: 'https://acme.test/', title: 'AI answers about Mugs name Rival, not Acme',
   evidence: 'In the last 30 days, Acme was in 1 of 12 answers about Mugs.', suggestion: 'Give assistants a page of your own to cite about Mugs.',
-  before: null, after: null, impact: 12, source: 'ai_search', refs: null, status: 'open', statusBy: null, statusNote: null, statusAt: null,
+  before: null, after: null, impact: 12, source: 'ai_search', refs: null, outcome: null, status: 'open', statusBy: null, statusNote: null, statusAt: null,
   reviewId: 'r', lastReviewId: 'r', fix: null, createdAt: '', lastSeenAt: '', ...o,
 });
 const coverage = finding({

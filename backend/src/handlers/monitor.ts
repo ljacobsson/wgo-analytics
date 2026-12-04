@@ -1,6 +1,7 @@
 import { dispatchAnalyses } from '../lib/aiSearch/analysis';
 import { dispatchChecks as dispatchOpportunityChecks } from '../lib/aiSearch/opportunities';
 import { sweep as aiSearchSweep } from '../lib/aiSearch/runs';
+import { sweepDeployments } from '../lib/deployments';
 import { autoSweep, sweepPrStates } from '../lib/fixes';
 import { runMonitor } from '../lib/monitor';
 import { sweep as siteReviewSweep } from '../lib/siteReviews';
@@ -21,6 +22,8 @@ export async function handler(): Promise<object> {
     }),
     // merged or closed pull requests of the GitHub Agent
     sweepPrStates().catch((err) => console.warn(JSON.stringify({ msg: 'checking pull requests failed', error: String(err) }))),
+    // site findings whose merged pull request waits for the next release (every 10 minutes)
+    sweepDeployments().catch((err) => console.warn(JSON.stringify({ msg: 'checking deployments failed', error: String(err) }))),
     // scheduled site reviews (every 15 minutes)
     siteReviewSweep().catch((err) => console.warn(JSON.stringify({ msg: 'site review sweep failed', error: String(err) }))),
     // scheduled AI search runs, and questions that can't finish any more (every 15 minutes)
