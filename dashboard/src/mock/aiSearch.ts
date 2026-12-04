@@ -1,7 +1,7 @@
 import type {
   AiAnalysis, AiAnalysisEstimate, AiCitationReport, AiCompetitor, AiCompetitorEntity, AiCompetitorReport, AiExecutionStatus, AiIssue, AiIssueReport, AiModelChange, AiPrompt, AiPromptInput,
   AiPromptSuggestion, AiProviderId, AiRate, AiResponse, AiResponseCitation, AiSearchEstimate, AiSearchExecution, AiSearchRun, AiSearchRunDetail, AiSearchSettings, AiSearchSettingsInput,
-  AiSentiment, AiSuggestionBatch, AiSuggestionState, AiVisibility, AiVisibilityMetrics,
+  AiOpportunityStatus, AiSentiment, AiSuggestionBatch, AiSuggestionState, AiVisibility, AiVisibilityMetrics,
 } from '../api/contract';
 import { aiSearchOn, availableModels, LIST } from './aiSearchInstall';
 import { hash, rnd, uuidOf } from './rng';
@@ -30,7 +30,10 @@ interface StoredRun {
 type Settings = Omit<AiSearchSettingsInput, 'competitors'> & { competitors: AiCompetitor[]; updatedBy: string | null; updatedAt: string | null };
 interface StoredBatch { id: string; at: number; requestedBy: string; count: number; suggestions: AiPromptSuggestion[]; dropped: number }
 interface StoredAnalysis { id: string; at: number; requestedBy: string; from: number; to: number; classify: boolean }
-interface ProjectState { settings: Settings; prompts: Array<AiPrompt & { deleted?: boolean }>; runs: StoredRun[]; suggestions?: StoredBatch[]; analyses?: StoredAnalysis[] }
+interface ProjectState {
+  settings: Settings; prompts: Array<AiPrompt & { deleted?: boolean }>; runs: StoredRun[]; suggestions?: StoredBatch[]; analyses?: StoredAnalysis[];
+  opportunities?: { startedAt: number; checkedAt: number };
+}
 
 const load = (): Record<string, ProjectState> => { try { return JSON.parse(localStorage.getItem(KEY) ?? '{}'); } catch { return {}; } };
 const save = (s: Record<string, ProjectState>) => localStorage.setItem(KEY, JSON.stringify(s));
@@ -797,15 +800,50 @@ export function aiSearchApi(pid: string, owner: boolean, email: string, method: 
     if (!action && method === 'GET') return runOf(run, now);
   }
 
+  if (what === 'opportunities') {
+    const view = (): AiOpportunityStatus => {
+      const o = s.opportunities;
+      return { startedAt: o ? new Date(o.startedAt).toISOString() : null, checkedAt: o && o.checkedAt <= now ? new Date(o.checkedAt).toISOString() : null };
+    };
+    if (id === 'status' && method === 'GET') return view();
+    if (id === 'check' && method === 'POST') {
+      if (!aiSearchOn()) throw new AiSearchMockError(409, 'AI search is off for this WGO: an admin turns it on on the AI search admin page');
+      const o = s.opportunities;
+      if (o && o.checkedAt > now) throw new AiSearchMockError(409, 'The checks are running already');
+      if (o && now - o.startedAt < 60_000) throw new AiSearchMockError(429, 'The checks ran less than a minute ago');
+      s.opportunities = { startedAt: now, checkedAt: now + 3_000 };
+      commit();
+      return view();
+    }
+  }
+
   if (method === 'GET' && !id && (what === 'responses' || what === 'visibility' || what === 'citations' || what === 'competitors')) {
     const list = answers(s.settings, s.runs, now, classifying(s, now));
     if (what === 'competitors') return competitorReport(s.settings, list, qp, now);
     if (what === 'visibility') return visibility(list, qp, now);
     if (what === 'citations') return citationReport(s.settings, list, qp, now);
-    const { rows } = scoped(list, qp, now);
+    const ids = (qp('ids') ?? '').split(',').filter(Boolean);
+    if (ids.length > 20) throw new AiSearchMockError(400, 'ids must be up to 20 answer ids');
+    const { rows } = ids.length ? { rows: list.filter((a) => ids.includes(a.id)) } : scoped(list, qp, now);
     const before = qp('before') ? Date.parse(qp('before')!) : Infinity;
     const limit = Math.min(Math.max(Number(qp('limit')) || 20, 1), 100);
     return rows.filter((r) => Date.parse(r.at) < before).sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || a.id.localeCompare(b.id)).slice(0, limit);
   }
   throw new AiSearchMockError(404, 'Not found');
+}
+
+/**
+ * The demo project's AI search findings (mock/siteReview.ts seeds them): the answers they rest on, from the made-up
+ * answers, so "Show the answers" opens real ones.
+ */
+export function aiFindingRefs(pid: string, now = Date.now()): { care: { promptId: string; ids: string[]; n: number; present: number }; cited: string[] } | null {
+  if (pid !== 'prj_demo') return null;
+  const { s } = stateOf(pid, now);
+  const list = answers(s.settings, s.runs, now).filter((a) => a.status === 'ok' && now - Date.parse(a.at) < 30 * DAY).sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  const care = list.filter((a) => a.topic === 'care');
+  const prompt = s.prompts.find((p) => p.topic === 'care');
+  return {
+    care: { promptId: prompt?.id ?? '', ids: care.filter((a) => !a.facts?.brandMentioned).slice(0, 20).map((a) => a.id), n: care.length, present: care.filter((a) => a.facts?.brandMentioned).length },
+    cited: list.filter((a) => a.citations.some((c) => !c.own)).slice(0, 6).map((a) => a.id),
+  };
 }

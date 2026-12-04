@@ -2,8 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
 import {
-  SITE_FINDING_CATEGORIES, type FixStep, type FixSummary, type PrState, type SiteCrawl, type SiteCrawlPage, type SiteFinding, type SiteFindingCategory,
-  type SiteFindingSeverity, type SiteFindingStatus, type SiteFindingsUpdate, type SiteReview, type SiteReviewSettings, type SiteReviewSettingsInput,
+  FINDING_CATEGORIES, SITE_FINDING_CATEGORIES, type FixStep, type FixSummary, type PrState, type SiteCrawl, type SiteCrawlPage, type SiteFinding, type SiteFindingCategory,
+  type SiteFindingRefs, type SiteFindingSeverity, type SiteFindingStatus, type SiteFindingsUpdate, type SiteReview, type SiteReviewSettings, type SiteReviewSettingsInput,
   type SiteReviewStatus, type SiteReviewSummary, type SiteSchedule,
 } from '../contract';
 import { collectionPaused } from './budgets';
@@ -390,7 +390,7 @@ export async function startReview(pid: string, by: string | null, trigger: SiteR
 interface FindingRow {
   project_id: string; id: string; key: string; review_id: string; last_review_id: string; category: SiteFindingCategory; severity: SiteFindingSeverity;
   path: string; title: string; evidence: string; suggestion: string; before_text: string | null; after_text: string | null; impact: number;
-  source: 'check' | 'agent'; status: SiteFindingStatus; status_by: string | null; status_note: string | null; status_at: Date | null;
+  source: SiteFinding['source']; refs: SiteFindingRefs | null; status: SiteFindingStatus; status_by: string | null; status_note: string | null; status_at: Date | null;
   fix_run_id: string | null; created_at: Date; last_seen_at: Date;
   // joined from fix_runs
   fix_status?: FixSummary['status'] | null; pr_url?: string | null; pr_number?: number | null; pr_state?: PrState | null;
@@ -402,7 +402,7 @@ function toFinding(r: FindingRow, origin: string | null): SiteFinding {
   return {
     id: r.id, category: r.category, severity: r.severity, path: r.path, url: origin ? origin.replace(/\/$/, '') + r.path : r.path,
     title: r.title, evidence: r.evidence, suggestion: r.suggestion, before: r.before_text, after: r.after_text, impact: r.impact, source: r.source,
-    status: r.status, statusBy: r.status_by, statusNote: r.status_note, statusAt: r.status_at?.toISOString() ?? null,
+    refs: r.refs ?? null, status: r.status, statusBy: r.status_by, statusNote: r.status_note, statusAt: r.status_at?.toISOString() ?? null,
     reviewId: r.review_id, lastReviewId: r.last_review_id,
     fix: r.fix_run_id && r.fix_status ? { runId: r.fix_run_id, status: r.fix_status, prUrl: r.pr_url ?? null, prNumber: r.pr_number ?? null, prState: r.pr_state ?? null } : null,
     createdAt: r.created_at.toISOString(), lastSeenAt: r.last_seen_at.toISOString(),
@@ -426,7 +426,7 @@ export async function listFindings(pid: string, q: { status?: string; category?:
   }
   if (q.category) {
     const cats = q.category.split(',').filter(Boolean);
-    if (cats.some((c) => !SITE_FINDING_CATEGORIES.includes(c as SiteFindingCategory))) throw new HttpError(400, `category must be one of ${SITE_FINDING_CATEGORIES.join(', ')}`);
+    if (cats.some((c) => !FINDING_CATEGORIES.includes(c as SiteFindingCategory))) throw new HttpError(400, `category must be one of ${FINDING_CATEGORIES.join(', ')}`);
     where.push(`f.category = ANY($${params.push(cats)}::text[])`);
   }
   if (q.reviewId) {
@@ -472,7 +472,7 @@ export const OVER_LIMIT = 'over-limit';
 export async function recordFinding(pid: string, reviewId: string, d: FindingDraft, impact: number, tally: Tally, previousId?: string | null, canAdd = true): Promise<string | null> {
   let prev: FindingRow | undefined;
   if (previousId && UUID.test(previousId)) [prev] = await query<FindingRow>('SELECT * FROM site_findings WHERE project_id = $1 AND id = $2', [pid, previousId]);
-  else if (d.source === 'check') [prev] = await query<FindingRow>('SELECT * FROM site_findings WHERE project_id = $1 AND key = $2 ORDER BY created_at DESC LIMIT 1', [pid, d.key]);
+  else if (d.source !== 'agent') [prev] = await query<FindingRow>('SELECT * FROM site_findings WHERE project_id = $1 AND key = $2 ORDER BY created_at DESC LIMIT 1', [pid, d.key]);
   else {
     // the agent didn't name an earlier finding: the same page, category and exact text (or title) is the same one
     [prev] = await query<FindingRow>(
@@ -486,11 +486,12 @@ export async function recordFinding(pid: string, reviewId: string, d: FindingDra
     if (prev.last_review_id === reviewId) return prev.id; // the agent named it twice
     const reopen = prev.status === 'done' || prev.status === 'resolved';
     if (reopen && !canAdd) return OVER_LIMIT;
+    const again = d.source === 'ai_search' ? 'Found again by a later AI search check' : 'Found again by a later review';
     await execute(
       `UPDATE site_findings SET last_review_id = $3, last_seen_at = now(), severity = $4, title = $5, evidence = $6, suggestion = $7,
-         before_text = $8, after_text = $9, impact = $10${reopen ? `, status = 'open', status_by = NULL, status_note = 'Found again by a later review', status_at = now()` : ''}
+         before_text = $8, after_text = $9, impact = $10, refs = $11${reopen ? `, status = 'open', status_by = NULL, status_note = $12, status_at = now()` : ''}
         WHERE project_id = $1 AND id = $2`,
-      [pid, prev.id, reviewId, d.severity, d.title, d.evidence, d.suggestion, d.before, d.after, impact]);
+      [pid, prev.id, reviewId, d.severity, d.title, d.evidence, d.suggestion, d.before, d.after, impact, d.refs ? JSON.stringify(d.refs) : null, ...(reopen ? [again] : [])]);
     if (reopen) tally.found++;
     else tally.stillOpen++;
     return prev.id;
@@ -498,9 +499,10 @@ export async function recordFinding(pid: string, reviewId: string, d: FindingDra
   if (!canAdd) return OVER_LIMIT;
   const id = randomUUID();
   await execute(
-    `INSERT INTO site_findings (project_id, id, key, review_id, last_review_id, category, severity, path, title, evidence, suggestion, before_text, after_text, impact, source, status)
-     VALUES ($1, $2, $3, $4, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'open')`,
-    [pid, id, d.source === 'check' ? d.key : `agent:${id}`, reviewId, d.category, d.severity, d.path, d.title, d.evidence, d.suggestion, d.before, d.after, impact, d.source]);
+    `INSERT INTO site_findings (project_id, id, key, review_id, last_review_id, category, severity, path, title, evidence, suggestion, before_text, after_text, impact, source, status, refs)
+     VALUES ($1, $2, $3, $4, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'open', $15)`,
+    [pid, id, d.source === 'agent' ? `agent:${id}` : d.key, reviewId, d.category, d.severity, d.path, d.title, d.evidence, d.suggestion, d.before, d.after, impact, d.source,
+      d.refs ? JSON.stringify(d.refs) : null]);
   tally.found++;
   return id;
 }

@@ -384,11 +384,17 @@ interface ResponseRow {
 }
 interface CitationRow { response_id: string; url: string; title: string | null; position: number; inline: number; own: number | null; competitor_id: string | null }
 
-/** GET …/ai-search/responses: newest first, `limit` (default 20, at most 100) before `before`. */
+/**
+ * GET …/ai-search/responses: newest first, `limit` (default 20, at most 100) before `before`. `ids`: only these
+ * answers (up to 20, e.g. an AI search finding's refs), by default from the last 400 days.
+ */
 export async function responses(pid: string, q: Q, now = Date.now()): Promise<AiResponse[]> {
-  const s = scope(q, now);
+  const ids = q.ids ? q.ids.split(',').filter(Boolean) : [];
+  if (ids.length > 20 || ids.some((i) => !isUuid(i))) throw new HttpError(400, 'ids must be up to 20 answer ids');
+  const s = scope(ids.length && !q.from ? { ...q, from: new Date((q.to ? Date.parse(q.to) : now) - (MAX_DAYS - 1) * DAY).toISOString() } : q, now);
   const limit = Math.min(Math.max(Math.floor(Number(q.limit) || 20), 1), 100);
   let where = s.where;
+  if (ids.length) where += ` AND r.id IN ${inList(s.params, ids.map((i) => i.toLowerCase()))}`;
   if (q.before) {
     const b = new Date(q.before);
     if (Number.isNaN(b.getTime())) throw new HttpError(400, 'Invalid before');

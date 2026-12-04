@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type { SiteFindingCategory, SiteFindingSeverity } from '../../contract';
+import type { SiteFindingCategory, SiteFindingRefs, SiteFindingSeverity } from '../../contract';
 import { reviewable, type CrawlSnapshot, type PageSnapshot } from './crawl';
 import type { PageTraffic } from './traffic';
 
@@ -19,7 +19,8 @@ export interface FindingDraft {
   suggestion: string;
   before: string | null;
   after: string | null;
-  source: 'check' | 'agent';
+  source: 'check' | 'agent' | 'ai_search';
+  refs?: SiteFindingRefs | null; // ai_search: what it rests on
 }
 
 const TITLE_MAX = 65, DESC_MAX = 160, DESC_MIN = 50;

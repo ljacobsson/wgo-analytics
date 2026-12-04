@@ -1,6 +1,7 @@
 import type { FixSummary, SiteCrawl, SiteCrawlPage, SiteFinding, SiteFindingCategory, SiteReview, SiteReviewSettings, SiteReviewSettingsInput, FixStep } from '../api/contract';
 import { SITE_FINDING_CATEGORIES } from '../api/contract';
 import { validGlobs } from '../lib/siteGlob';
+import { aiFindingRefs } from './aiSearch';
 import { mockSite } from './site';
 
 /**
@@ -8,7 +9,7 @@ import { mockSite } from './site';
  * public site yet. A crawl plays out over ~9 seconds and a review over ~14 seconds, then both are done.
  */
 
-const KEY = 'wgo-mock-site-review';
+const KEY = 'wgo-mock-site-review-2';
 const DAY = 86400e3;
 const CRAWL_MS = 9_000;
 const REVIEW_MS = 14_000;
@@ -98,7 +99,7 @@ const SUMMARY = `Reviewed 24 pages of shop.acme.example: the most visited ones, 
 
 The blog and the docs are in good shape apart from one typo each.`;
 
-function seed(origin: string | null): State {
+function seed(origin: string | null, pid: string): State {
   const settings: State['settings'] = { schedule: 'weekly', weekday: 1, monthday: 1, hour: 6, tz: tz(), exclude: ['/tag/**'], maxPages: 30, categories: [...SITE_FINDING_CATEGORIES], maxFindings: null, instructions: 'Use British English. The shop is called "Acme Shop", never "ACME".', updatedBy: null, updatedAt: null };
   if (!origin) return { settings, crawl: null, reviews: [], findings: [], finalized: [] };
   const o = origin;
@@ -114,7 +115,7 @@ function seed(origin: string | null): State {
   ];
   const f = (id: string, category: SiteFindingCategory, severity: SiteFinding['severity'], path: string, title: string, evidence: string, suggestion: string, impact: number, p: Partial<SiteFinding> = {}): SiteFinding => ({
     id, category, severity, path, url: o + path, title, evidence, suggestion, before: null, after: null, impact, source: 'agent', status: 'open', statusBy: null, statusNote: null, statusAt: null,
-    reviewId: 'rev_3', lastReviewId: 'rev_3', fix: null, createdAt: ago(3 * 3600e3), lastSeenAt: ago(3 * 3600e3), ...p,
+    refs: null, reviewId: 'rev_3', lastReviewId: 'rev_3', fix: null, createdAt: ago(3 * 3600e3), lastSeenAt: ago(3 * 3600e3), ...p,
   });
   const old = { reviewId: 'rev_2', createdAt: ago(9 * DAY) };
   const pr: FixSummary = { runId: 'demo-sr-1', status: 'pr_opened', prUrl: 'https://github.com/acme/storefront/pull/52', prNumber: 52, prState: 'open' };
@@ -139,8 +140,43 @@ function seed(origin: string | null): State {
     f('fnd_13', 'conversion', 'high', '/signup', 'The form asks for a phone number, and most visitors who reach that field leave', 'Of 560 visitors, 62% who started the form left at the phone field (scroll depth and recordings agree).', 'Make the phone number optional or remove it.', 560, { status: 'done', statusBy: 'demo@wgo.dev', statusNote: 'Removed the field in a1b2c3d.', statusAt: ago(5 * DAY), ...old }),
     f('fnd_14', 'accessibility', 'low', '/pricing', 'The "Most popular" label has low contrast', 'White text on light orange (contrast 2.3:1, AA needs 4.5:1).', 'Use the darker orange from the brand palette for the label background.', 2100, { source: 'agent', status: 'resolved', statusAt: ago(3 * 3600e3), ...old }),
     f('fnd_15', 'content', 'medium', '/blog', 'The blog index has no way to find posts by topic', 'The /tag pages get traffic but the index does not link to them, and 40% of visitors leave the index without opening a post.', 'Show the tags above the list and link each post card to its tags.', 900),
+    ...aiFindings(pid, f),
   ];
   return { settings, crawl: { c: { id: 'crawl_seed', status: 'done', origin: o, pages: demoPages(), error: null, createdAt: ago(12 * 60e3), finishedAt: ago(12 * 60e3 - CRAWL_MS), expiresAt: new Date(Date.now() - 12 * 60e3 + 3 * 3600e3).toISOString() }, sim: false }, reviews, findings, finalized: ['rev_3', 'rev_2'] };
+}
+
+type MakeFinding = (id: string, category: SiteFindingCategory, severity: SiteFinding['severity'], path: string, title: string, evidence: string, suggestion: string, impact: number, p?: Partial<SiteFinding>) => SiteFinding;
+
+/** AI search's opportunity checks (lib/aiSearch/opportunityChecks.ts) for the demo project, resting on its made-up answers. */
+function aiFindings(pid: string, f: MakeFinding): SiteFinding[] {
+  const refs = aiFindingRefs(pid);
+  if (!refs) return [];
+  const { care } = refs;
+  const rival = Math.max(Math.round(care.n * 0.7), 1);
+  const pctOf = (n: number, d: number) => `${Math.round((n / Math.max(d, 1)) * 100)}%`;
+  const run = { source: 'ai_search' as const, reviewId: 'airun_1', lastReviewId: 'airun_1', createdAt: ago(2 * DAY), lastSeenAt: ago(5 * 3600e3) };
+  return [
+    f('fnd_ai_1', 'ai_visibility', 'high', '/', 'AI answers about “care” name Clayworks Studio, not Acme Ceramics',
+      `In the last 30 days, Acme Ceramics was in ${care.present} of ${care.n} answers about “care” (${pctOf(care.present, care.n)}); Clayworks Studio was mentioned or cited in ${rival} (${pctOf(rival, care.n)}), Kiln & Co in ${Math.round(care.n * 0.3)}.\nModels: gpt-5-mini, gpt-4.1-mini.\nQuestion: “Are handmade ceramic mugs dishwasher safe?”.`,
+      'Give assistants a page of your own to cite about “care”: one that answers these questions directly, with facts they can quote (what Acme Ceramics offers, for whom, prices, how it compares), clear headings and structured data, linked from the main pages. The Citations view shows which pages the answers rely on now.',
+      care.n, { ...run, refs: { responses: care.ids, prompts: [care.promptId], metrics: { answers: care.n, brandAnswers: care.present, competitorAnswers: rival } } }),
+    f('fnd_ai_2', 'ai_visibility', 'medium', '/', 'Answers cite competitors’ comparison pages; the site has none',
+      'In the last 30 days, 9 answers cited competitors’ comparison pages:\n- clayworks.example/compare/stoneware-vs-porcelain (Clayworks Studio, 6 answers)\n- kilnandco.example/blog/kiln-and-co-vs-acme (Kiln & Co, 3 answers)\nNone of the site’s pages WGO knows of (the most viewed, the sitemap’s and those the answers cite) looks like one.',
+      'Publish a fair comparison of Acme Ceramics with the alternatives people ask about (for example Acme Ceramics vs Clayworks Studio), with facts that can be checked, and link it from the product and pricing pages. Don’t make claims about competitors that you can’t back up.',
+      9, { ...run, refs: { responses: refs.cited, prompts: [], metrics: { answers: 9, pages: 2 } } }),
+    f('fnd_ai_3', 'ai_visibility', 'high', '/robots.txt', 'robots.txt keeps OAI-SearchBot, PerplexityBot off the site',
+      'These crawlers fetch pages so the assistants can answer from them and cite them:\n- OAI-SearchBot (ChatGPT search): the whole site\n- PerplexityBot (Perplexity search): the whole site',
+      'Let these crawlers in (robots.txt: their own User-agent group with Allow: /, or take them out of the rule that blocks them), unless keeping them out is intended. They aren’t the training crawlers (GPTBot, ClaudeBot): those can stay blocked.',
+      2, { ...run, refs: { responses: [], prompts: [], metrics: { crawlers: 2, wholeSite: 2 } } }),
+    f('fnd_ai_4', 'ai_visibility', 'medium', '/pricing', '/pricing converts, but AI answers never cite it',
+      '46 visits that started on /pricing in the last 14 days converted (any goal), of 610. Of 312 answers in the last 30 days, 118 cited the site’s pages, none this one.',
+      'Make the page easy to cite for the questions it answers: say what it offers in its opening text, add facts and prices that can be quoted, structured data, and links to it from the site’s pages that answers do cite (the Citations view lists them).',
+      46, { ...run, refs: { responses: [], prompts: [], metrics: { conversions: 46, sessions: 610, answers: 312, citingOwn: 118 } } }),
+    f('fnd_ai_5', 'ai_visibility', 'medium', '/blog', '/blog shows next to no text without JavaScript',
+      'Fetched without running JavaScript, as the assistants’ crawlers read it, /blog has 4 words of text; the rest is drawn by scripts.',
+      'Render the page’s main content on the server (server-side rendering or static generation), so crawlers that don’t run JavaScript can read and cite it.',
+      1, { ...run, status: 'resolved', statusNote: 'Not found by a later AI search check', statusAt: ago(5 * 3600e3), refs: { responses: [], prompts: [], metrics: { words: 4 } } }),
+  ];
 }
 
 const load = (pid: string): State => {
@@ -148,7 +184,7 @@ const load = (pid: string): State => {
     const s = JSON.parse(localStorage.getItem(`${KEY}:${pid}`) ?? '') as State;
     if (s && Array.isArray(s.findings)) return s;
   } catch { /* fall through */ }
-  const s = seed(mockSite(pid).origin);
+  const s = seed(mockSite(pid).origin, pid);
   save(pid, s);
   return s;
 };
@@ -179,11 +215,12 @@ function advance(st: State, now = Date.now()): boolean {
       continue;
     }
     const finishedAt = new Date(Date.parse(r.createdAt) + REVIEW_MS).toISOString();
-    const stillOpen = st.findings.filter((f) => f.status === 'open').length;
-    for (const f of st.findings) if (f.status === 'open') f.lastReviewId = r.id;
+    const reviewed = st.findings.filter((f) => f.status === 'open' && f.source !== 'ai_search');
+    const stillOpen = reviewed.length;
+    for (const f of reviewed) f.lastReviewId = r.id;
     const fresh: SiteFinding[] = st.finalized.includes(r.id) ? [] : [
-      { id: `fnd_${r.id}_a`, category: 'content', severity: 'low', path: '/docs', url: r.origin + '/docs', title: 'The docs index has no search', evidence: '40% of visitors to /docs leave without opening a page.', suggestion: 'Add a search box at the top of the docs index.', before: null, after: null, impact: 330, source: 'agent', status: 'open', statusBy: null, statusNote: null, statusAt: null, reviewId: r.id, lastReviewId: r.id, fix: null, createdAt: finishedAt, lastSeenAt: finishedAt },
-      { id: `fnd_${r.id}_b`, category: 'language', severity: 'low', path: '/contact', url: r.origin + '/contact', title: 'Missing apostrophe', evidence: 'The page says "Were happy to help".', suggestion: 'Use "We\'re".', before: 'Were happy to help', after: 'We\'re happy to help', impact: 380, source: 'agent', status: 'open', statusBy: null, statusNote: null, statusAt: null, reviewId: r.id, lastReviewId: r.id, fix: null, createdAt: finishedAt, lastSeenAt: finishedAt },
+      { id: `fnd_${r.id}_a`, category: 'content', severity: 'low', path: '/docs', url: r.origin + '/docs', title: 'The docs index has no search', evidence: '40% of visitors to /docs leave without opening a page.', suggestion: 'Add a search box at the top of the docs index.', before: null, after: null, impact: 330, source: 'agent', refs: null, status: 'open', statusBy: null, statusNote: null, statusAt: null, reviewId: r.id, lastReviewId: r.id, fix: null, createdAt: finishedAt, lastSeenAt: finishedAt },
+      { id: `fnd_${r.id}_b`, category: 'language', severity: 'low', path: '/contact', url: r.origin + '/contact', title: 'Missing apostrophe', evidence: 'The page says "Were happy to help".', suggestion: 'Use "We\'re".', before: 'Were happy to help', after: 'We\'re happy to help', impact: 380, source: 'agent', refs: null, status: 'open', statusBy: null, statusNote: null, statusAt: null, reviewId: r.id, lastReviewId: r.id, fix: null, createdAt: finishedAt, lastSeenAt: finishedAt },
     ];
     fresh.splice(st.settings.maxFindings ?? fresh.length); // the review's limit
     st.findings.push(...fresh);
@@ -199,7 +236,7 @@ function advance(st: State, now = Date.now()): boolean {
 
 // ---------------------------------------------------------------- helpers for the GitHub Agent mock
 
-const LABEL: Record<SiteFindingCategory, string> = { language: 'language', seo_geo: 'search and AI-answer', content: 'content', conversion: 'conversion', accessibility: 'accessibility', performance: 'performance', broken: 'broken page' };
+const LABEL: Record<SiteFindingCategory, string> = { language: 'language', seo_geo: 'search and AI-answer', content: 'content', conversion: 'conversion', accessibility: 'accessibility', performance: 'performance', broken: 'broken page', ai_visibility: 'AI visibility' };
 /** "Site review: 3 language fixes" */
 export function siteRunMessage(fs: SiteFinding[]): string {
   const cats = new Set(fs.map((f) => f.category));

@@ -478,7 +478,8 @@ export function siteRunMessage(found: Array<{ category: string; title: string }>
   if (found.length === 1) return `Site review: ${found[0].title}`.slice(0, 500);
   const by = new Map<string, number>();
   for (const f of found) by.set(f.category, (by.get(f.category) ?? 0) + 1);
-  return `Site review: ${[...by].map(([c, n]) => `${n} ${c.replace('_', '/')} fix${n === 1 ? '' : 'es'}`).join(', ')}`.slice(0, 500);
+  const label = (c: string) => (c === 'ai_visibility' ? 'AI visibility' : c.replace('_', '/'));
+  return `Site review: ${[...by].map(([c, n]) => `${n} ${label(c)} fix${n === 1 ? '' : 'es'}`).join(', ')}`.slice(0, 500);
 }
 
 // ---------------------------------------------------------------- automatic runs

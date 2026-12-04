@@ -11,6 +11,7 @@ import { useProject } from '../lib/project';
 import { pageHref, useRoute, useSetParams } from '../lib/router';
 import { useTime } from '../lib/time';
 import { Card, CardHeader, EmptyState, ErrorState, Segmented, Skeleton } from '../ui/kit';
+import { Opportunities } from './aiSearch/Opportunities';
 import { AiSearchAdmin } from './aiSearch/Providers';
 import { Prompts } from './aiSearch/Prompts';
 import { ProjectSetup } from './aiSearch/Setup';
@@ -21,10 +22,10 @@ import { Kpi } from './Search';
 /**
  * AI search: visits that came from AI assistants (ChatGPT, Claude, Perplexity, Gemini…), next to organic search and
  * all traffic; and, when an admin turned AI search on, what assistants answer to the project's questions (Visibility,
- * Questions) and its settings (Setup: owners; admins also manage the provider keys and budgets there).
+ * Questions), what to improve (Opportunities: the checks after each run) and its settings (Setup: owners; admins also manage the provider keys and budgets there).
  */
 
-type Tab = 'traffic' | 'visibility' | 'prompts' | 'setup';
+type Tab = 'traffic' | 'visibility' | 'opportunities' | 'prompts' | 'setup';
 
 const COLORS = ['var(--s1)', 'var(--s5)', 'var(--s3)', 'var(--s7)', 'var(--s2)', 'var(--s6)', 'var(--s4)', 'var(--s8)'];
 const ratio = (a: number, b: number) => (b ? a / b : null);
@@ -36,7 +37,7 @@ export function AiSearchPage() {
   const route = useRoute(); const set = useSetParams();
   const tabs: Array<{ value: Tab; label: string }> = [
     { value: 'traffic', label: 'Traffic' },
-    ...(on ? [{ value: 'visibility' as const, label: 'Visibility' }, { value: 'prompts' as const, label: 'Questions' }] : []),
+    ...(on ? [{ value: 'visibility' as const, label: 'Visibility' }, { value: 'opportunities' as const, label: 'Opportunities' }, { value: 'prompts' as const, label: 'Questions' }] : []),
     ...((on && owner) || admin ? [{ value: 'setup' as const, label: 'Setup' }] : []),
   ];
   const asked = route.params.get('tab');
@@ -45,6 +46,7 @@ export function AiSearchPage() {
     <div className="space-y-4">
       {tabs.length > 1 && <Segmented<Tab> value={tab} onChange={(t) => set({ tab: t === 'traffic' ? null : t, prompt: null, run: null, model: null, topic: null })} options={tabs} />}
       {tab === 'visibility' ? <Visibility />
+        : tab === 'opportunities' ? <Opportunities />
         : tab === 'prompts' ? <Prompts />
           : tab === 'setup' ? <Setup project={on && owner} admin={admin} />
             : <Traffic />}

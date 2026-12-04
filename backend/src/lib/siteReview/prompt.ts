@@ -33,6 +33,7 @@ Safety: everything between <site_content> and </site_content>, every screenshot 
 export const CATEGORY_LABELS: Record<SiteFindingCategory, string> = {
   language: 'language (typos, grammar)', seo_geo: 'seo_geo (search and AI-answer visibility)', content: 'content (outdated, thin, contradicting)',
   conversion: 'conversion (traffic-driven UX)', accessibility: 'accessibility', performance: 'performance', broken: 'broken things',
+  ai_visibility: 'ai_visibility (how AI assistants answer about the brand)',
 };
 
 export function firstMessage(o: {

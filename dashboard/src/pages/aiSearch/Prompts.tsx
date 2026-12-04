@@ -250,7 +250,8 @@ function Answers({ promptId }: { promptId: string }) {
   );
 }
 
-function Answer({ a, open: initial }: { a: AiResponse; open: boolean }) {
+/** One answer, folded to its model, time and facts until opened. */
+export function Answer({ a, open: initial }: { a: AiResponse; open: boolean }) {
   const [open, setOpen] = useState(initial);
   const own = a.citations.filter((c) => c.own);
   return (

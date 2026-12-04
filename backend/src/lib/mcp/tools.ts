@@ -15,7 +15,7 @@ import * as AIR from '../aiSearch/runs';
 import * as AISS from '../aiSearch/settings';
 import * as SV from '../surveys';
 import * as FL from '../flows';
-import { AI_PROVIDERS, AI_SOURCES, SITE_FINDING_CATEGORIES, SLACK_TEMPLATE_VARIABLES, SURVEY_TRIGGER_FIELDS, TRIGGER_WINDOWS, type Dashboard, type Project, type Trigger } from '../../contract';
+import { AI_PROVIDERS, AI_SOURCES, FINDING_CATEGORIES, SLACK_TEMPLATE_VARIABLES, SURVEY_TRIGGER_FIELDS, TRIGGER_WINDOWS, type Dashboard, type Project, type Trigger } from '../../contract';
 import { OPS } from '../filters';
 import { BREAKDOWN_DIMS } from '../rollups';
 import * as M from '../monitor';
@@ -608,7 +608,7 @@ export function buildMcpServer(email: string, origin?: string, ingestOrigin?: st
   }
 
   {
-    const category = z.enum(SITE_FINDING_CATEGORIES as [string, ...string[]]);
+    const category = z.enum(FINDING_CATEGORIES as [string, ...string[]]);
     projectTool(
       'list_site_reviews',
       'Site reviews',
@@ -620,7 +620,7 @@ export function buildMcpServer(email: string, origin?: string, ingestOrigin?: st
     projectTool(
       'get_site_review',
       'Site review findings',
-      'One site review (the latest when reviewId is left out) with its overview, and the project\'s findings: category, severity, page URL, title, evidence, suggestion, before/after text for text fixes (replace before with after), impact (pageviews of the page in 14 days), status and any GitHub Agent pull request. By default the open findings of every review, most severe and most viewed first.',
+      'One site review (the latest when reviewId is left out) with its overview, and the project\'s findings: category, severity, page URL, title, evidence, suggestion, before/after text for text fixes (replace before with after), impact (pageviews of the page in 14 days), status and any GitHub Agent pull request. By default the open findings of every review, most severe and most viewed first. Category ai_visibility holds AI search opportunities (source ai_search, from fixed checks after each AI search run): topics where assistants name competitors but not the brand, page types competitors are cited for, converting pages no answer cites, crawlers robots.txt keeps out, pages that need JavaScript. Their impact is the number of answers (or conversions) they rest on, and refs lists those answers\' ids (list_ai_responses with responseIds reads them) and the questions\' ids.',
       {
         reviewId: z.string().uuid().optional().describe('A review id from list_site_reviews; default the latest'),
         status: z.enum(['open', 'dismissed', 'done', 'resolved', 'all']).optional().describe('Default open'),
@@ -1123,10 +1123,17 @@ export function buildMcpServer(email: string, origin?: string, ingestOrigin?: st
       'list_ai_responses',
       'AI search answers',
       `What AI assistants answered, newest first (default the last 30 days): the question as asked, provider, model and version, status (ok, incomplete, refused, failed), the answer text, its sources (url, title, cited in the text or only consulted, the project's own or a competitor's) and \`facts\`: what WGO found by matching the brand's names and domains (mentioned, cited, place in a numbered list; null when not analysed). Page back with \`before\` (the \`at\` of the last answer). ${UNTRUSTED}`,
-      { ...windowShape, ...aiFilters, limit: limit(10, 50), before: z.string().optional().describe('Only answers before this time (ISO-8601): the `at` of the last answer of the previous page') },
+      {
+        ...windowShape, ...aiFilters, limit: limit(10, 50), before: z.string().optional().describe('Only answers before this time (ISO-8601): the `at` of the last answer of the previous page'),
+        responseIds: z.array(z.string().uuid()).max(20).optional().describe('Only these answers, e.g. an ai_visibility finding\'s refs.responses (by default from the last 400 days)'),
+      },
       async (pid, a) => ({
         note: UNTRUSTED,
-        responses: await AIM.responses(pid, { ...aiQuery(a), limit: str(a.limit ?? 10), before: a.before }),
+        responses: await AIM.responses(pid, {
+          // particular answers: from whenever they are, unless a window is asked for
+          ...(a.responseIds?.length && !a.range && !a.from && !a.to ? { ...aiQuery(a), from: undefined, to: undefined } : aiQuery(a)),
+          limit: str(a.limit ?? 10), before: a.before, ids: a.responseIds?.join(','),
+        }),
       }),
     );
 

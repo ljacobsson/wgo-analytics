@@ -20,7 +20,7 @@ import type { ErasureInput, ErasureRequest, ServerKey } from './contract';
 import type { GoogleAppSettings, SearchQueryRow, SearchReport, SearchSetup, SearchSite } from './contract';
 import type {
   AiCitationReport, AiCompetitorReport, AiPrompt, AiPromptInput, AiResponse, AiSearchEstimate, AiSearchRun, AiSearchRunDetail, AiSearchSettings, AiSearchSettingsInput, AiVisibility,
-  AiSuggestionBatch, AiSuggestionState, AiAnalysis, AiAnalysisEstimate,
+  AiSuggestionBatch, AiSuggestionState, AiAnalysis, AiAnalysisEstimate, AiOpportunityStatus,
 } from './contract';
 import type { AdsAccount, AdsAppSettings, AdsChange, AdsPlan, AdsPlanStatus, AdsReport, AdsSettingsInput, AdsSetup } from './contract';
 import { previousWindow, type TimeRange } from '../lib/time';
@@ -1083,6 +1083,39 @@ export const useAiResponses = (pid: string, range: AiWindow, f: AiReportFilters,
     getNextPageParam: (last) => (last.length === 20 ? last[last.length - 1].at : null),
     enabled, staleTime: STALE,
   });
+/** Particular answers (an AI search finding's refs), whenever they are. */
+export const useAiResponsesByIds = (pid: string, ids: string[], enabled = true) =>
+  useQuery({
+    queryKey: ['ai-search', pid, 'responses-by-id', [...ids].sort().join(',')] as const,
+    queryFn: () => api<AiResponse[]>(`${aiBase(pid)}/responses`, { params: { ids: ids.slice(0, 20).join(','), limit: 20 } }),
+    enabled: enabled && ids.length > 0, staleTime: 5 * 60_000,
+  });
+
+/** When the opportunity checks last ran; polls while they run, then refreshes the findings. */
+export function useAiOpportunityStatus(pid: string, enabled = true) {
+  const qc = useQueryClient();
+  return useQuery({
+    queryKey: ['ai-search', pid, 'opportunities'] as const,
+    queryFn: async () => {
+      const prev = qc.getQueryData<AiOpportunityStatus>(['ai-search', pid, 'opportunities']);
+      const next = await api<AiOpportunityStatus>(`${aiBase(pid)}/opportunities/status`);
+      if (prev && next.checkedAt !== prev.checkedAt) void qc.invalidateQueries({ queryKey: ['site-findings', pid] });
+      return next;
+    },
+    enabled, staleTime: 10_000,
+    refetchInterval: (q) => (q.state.data && aiOpportunitiesChecking(q.state.data) ? 3_000 : false),
+  });
+}
+/** Whether a check started after the last one finished, within the 15 minutes one gets. */
+export const aiOpportunitiesChecking = (s: AiOpportunityStatus, now = Date.now()) =>
+  !!s.startedAt && (!s.checkedAt || s.checkedAt < s.startedAt) && now - Date.parse(s.startedAt) < 15 * 60_000;
+export function useCheckAiOpportunities(pid: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api<AiOpportunityStatus>(`${aiBase(pid)}/opportunities/check`, { method: 'POST' }),
+    onSuccess: (st) => qc.setQueryData(['ai-search', pid, 'opportunities'], st),
+  });
+}
 export const useAiVisibility = (pid: string, range: AiWindow, f: AiReportFilters = {}, enabled = true) =>
   useQuery({
     queryKey: ['ai-search', pid, 'visibility', range.from, range.to, f] as const,

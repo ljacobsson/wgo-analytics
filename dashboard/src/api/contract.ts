@@ -1158,6 +1158,16 @@ export interface AiAnalysisEstimate {
   estimateUsd: number | null; // null: the model has no price
   model: string;
 }
+// Opportunities: fixed checks (no model) after each run, and when an owner asks, that write site findings of category
+// ai_visibility and source ai_search (GET …/site-review/findings?category=ai_visibility lists them): topics where
+// competitors show up and the brand doesn't, kinds of page competitors get cited for that the site lacks, converting
+// pages answers never cite, and AI search crawlers kept out by robots.txt or by pages that need JavaScript.
+// GET  /api/projects/{pid}/ai-search/opportunities/status -> AiOpportunityStatus
+// POST /api/projects/{pid}/ai-search/opportunities/check  -> AiOpportunityStatus (owners; 409 when off, 429 within a minute)
+export interface AiOpportunityStatus {
+  checkedAt: string | null; // the last check that finished
+  startedAt: string | null; // the last one started (checking while it's after checkedAt, for up to 15 minutes)
+}
 // Runs: each asks every enabled prompt (or the given ones) of every enabled provider model in the settings, through a
 // queue. Owners start (Run now) and cancel them; members read them.
 // GET  /api/projects/{pid}/ai-search/runs?limit             -> AiSearchRun[] (newest first, up to 100)
@@ -1219,7 +1229,8 @@ export interface AiResponseCitation {
   own: boolean | null; // on the project's domains (null: not analysed)
   competitorId: string | null;
 }
-// GET /api/projects/{pid}/ai-search/responses?…&limit&before -> AiResponse[] (newest first; before: an `at` to page back)
+// GET /api/projects/{pid}/ai-search/responses?…&limit&before&ids -> AiResponse[] (newest first; before: an `at` to page back;
+//   ids: only these answers, up to 20, by default from the last 400 days)
 export interface AiResponse {
   id: string; // the execution's id
   runId: string;
@@ -2697,8 +2708,12 @@ export interface SurveyResponsesPage {
 // findings. People implement them from an AI assistant over MCP, or hand them to the GitHub Agent (FixTarget kind
 // 'site'), which opens a draft pull request.
 
-export type SiteFindingCategory = 'language' | 'seo_geo' | 'content' | 'conversion' | 'accessibility' | 'performance' | 'broken';
+// ai_visibility: how AI assistants answer about the brand (AI search's opportunity checks, lib/aiSearch/opportunities.ts)
+export type SiteFindingCategory = 'language' | 'seo_geo' | 'content' | 'conversion' | 'accessibility' | 'performance' | 'broken' | 'ai_visibility';
+// what a site review can report
 export const SITE_FINDING_CATEGORIES: SiteFindingCategory[] = ['language', 'seo_geo', 'content', 'conversion', 'accessibility', 'performance', 'broken'];
+// every category a finding can have
+export const FINDING_CATEGORIES: SiteFindingCategory[] = [...SITE_FINDING_CATEGORIES, 'ai_visibility'];
 export type SiteFindingSeverity = 'high' | 'medium' | 'low';
 // open: to do; dismissed: a person said no (never reported again); done: a person (or a merged pull request) said
 // it's fixed; resolved: a later review found it fixed
@@ -2797,17 +2812,24 @@ export interface SiteFinding {
   suggestion: string; // what to change, Markdown
   before: string | null; // text fixes: the exact text on the page now
   after: string | null; // …and what it should say
-  impact: number; // pageviews of the page over the 14 days before the review
-  source: 'check' | 'agent'; // a fixed rule, or the agent's judgement
+  impact: number; // pageviews of the page over the 14 days before the review; ai_search: the answers it rests on
+  source: 'check' | 'agent' | 'ai_search'; // a fixed rule, the agent's judgement, or AI search's opportunity checks
+  refs: SiteFindingRefs | null; // ai_search: what it rests on
   status: SiteFindingStatus;
   statusBy: string | null;
   statusNote: string | null;
   statusAt: string | null;
-  reviewId: string; // the review that first found it
+  reviewId: string; // the review that first found it (ai_search: the AI search run, or the check started by hand)
   lastReviewId: string; // the latest review that saw it
   fix: FixSummary | null; // its GitHub Agent run, when it was handed over
   createdAt: string;
   lastSeenAt: string;
+}
+/** What an AI search opportunity rests on: the answers and questions it was judged from, and its numbers. */
+export interface SiteFindingRefs {
+  responses: string[]; // AI answer ids (AiResponse.id), up to 20
+  prompts: string[]; // question ids (AiPrompt.id)
+  metrics: Record<string, number>;
 }
 // GET   /api/projects/{pid}/site-review/findings?status=open&category&reviewId&ids=a,b -> SiteFinding[] (severity, then impact)
 // PATCH /api/projects/{pid}/site-review/findings SiteFindingsUpdate -> SiteFinding[]  (any member)

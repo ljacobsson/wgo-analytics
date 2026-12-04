@@ -20,6 +20,7 @@ import * as AIR from '../lib/aiSearch/runs';
 import * as AIM from '../lib/aiSearch/metrics';
 import * as AISG from '../lib/aiSearch/suggest';
 import * as AIA from '../lib/aiSearch/analysis';
+import * as AIO from '../lib/aiSearch/opportunities';
 import * as GH from '../lib/github';
 import * as DB from '../lib/dashboards';
 import * as G from '../lib/goals';
@@ -452,6 +453,7 @@ async function route(method: string, parts: string[], q: Q, email: string, event
       if (what === 'suggestions' && id && action === 'accept' && method === 'POST') return AISG.acceptSuggestion(pid, id, email, jsonBody(event) as Record<string, unknown> | null);
       if (what === 'suggestions' && id && action === 'reject' && method === 'POST') return AISG.rejectSuggestion(pid, id, jsonBody(event) as Record<string, unknown> | null);
       if (what === 'analyses' && !id && method === 'POST') return AIA.startAnalysis(pid, email, jsonBody(event) as Record<string, unknown> | null);
+      if (what === 'opportunities' && id === 'check' && !action && method === 'POST') return AIO.checkNow(pid);
       throw new HttpError(405, 'Method not allowed');
     }
     await P.getProject(email, pid); // authorization: caller must be a member
@@ -467,6 +469,7 @@ async function route(method: string, parts: string[], q: Q, email: string, event
     if (what === 'suggestions' && !id) return AISG.getState(pid, q);
     if (what === 'analyses' && id === 'estimate') return AIA.estimateAnalysis(pid, q);
     if (what === 'analyses' && !id) return AIA.listAnalyses(pid);
+    if (what === 'opportunities' && id === 'status' && !action) return AIO.status(pid);
     throw new HttpError(405, 'Method not allowed');
   }
 

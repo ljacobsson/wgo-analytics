@@ -694,6 +694,8 @@ export const SCHEMA_STATEMENTS: string[] = [
    )`,
   `CREATE INDEX ASYNC IF NOT EXISTS site_findings_status_idx ON site_findings (project_id, status)`,
   `CREATE INDEX ASYNC IF NOT EXISTS site_findings_key_idx ON site_findings (project_id, key)`,
+  // AI search opportunities (source ai_search): the answers, questions and numbers a finding rests on (SiteFindingRefs)
+  `ALTER TABLE site_findings ADD COLUMN IF NOT EXISTS refs jsonb`,
 
   // GDPR requests to delete or de-identify one person's data (lib/erasures.ts), carried out by the maintenance job.
   // The subject (user_id / anon_id), the pseudonym key (secret) and the resolved ids are cleared once it's done;
@@ -1047,4 +1049,6 @@ export const SCHEMA_STATEMENTS: string[] = [
   `CREATE INDEX ASYNC IF NOT EXISTS ai_search_analyses_status_idx ON ai_search_analyses (status)`,
   `CREATE INDEX ASYNC IF NOT EXISTS ai_search_runs_created_idx ON ai_search_runs (project_id, created_at)`,
   `CREATE INDEX ASYNC IF NOT EXISTS ai_search_executions_run_idx ON ai_search_executions (project_id, run_id)`,
+  // when the monitor handed a finished run's opportunity checks over (lib/aiSearch/opportunities.ts)
+  `ALTER TABLE ai_search_runs ADD COLUMN IF NOT EXISTS checked_at timestamptz`,
 ];
