@@ -1067,9 +1067,55 @@ export interface AiPrompt {
   market: string | null;
   enabled: boolean;
   source: 'manual' | 'suggested';
+  rationale: string | null; // why it was suggested (suggested questions)
   createdBy: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+// Suggested questions: the agents' model (the GitHub Agent's model config) reads the project's AI search settings,
+// its site's pages (the latest site crawl), its most viewed paths, goal names and Search Console queries, and
+// suggests questions people could ask an AI assistant. Nothing is saved as a question until an owner accepts it.
+// The model's cost counts towards the project's monthly cap.
+// GET  /api/projects/{pid}/ai-search/suggestions[?inputs=1]    -> AiSuggestionState (members)
+// POST /api/projects/{pid}/ai-search/suggestions {count?}      -> AiSuggestionBatch (owners; 409 while one is being
+//      made, without a brand or when AI search is off; 402 when it would go over the project's cap; 429 over 10 a day)
+// POST /api/projects/{pid}/ai-search/suggestions/{id}/accept {suggestionId, text?, topic?, language?, market?} -> AiPrompt
+// POST /api/projects/{pid}/ai-search/suggestions/{id}/reject {suggestionId} -> AiSuggestionBatch
+export interface AiSuggestionState {
+  latest: AiSuggestionBatch | null;
+  model: string; // the model that would make them, e.g. "Claude Sonnet 5.5 on Amazon Bedrock"
+  estimateUsd: number | null; // what one batch is reserved at (null: the model has no price)
+  inputs: AiSuggestionInputs | null; // with ?inputs=1: what the model would be given now
+}
+export interface AiSuggestionInputs { pages: number; paths: number; goals: number; searchQueries: number; questions: number }
+export type AiSuggestionStatus = 'queued' | 'running' | 'done' | 'failed';
+export interface AiSuggestionBatch {
+  id: string;
+  status: AiSuggestionStatus;
+  requestedBy: string | null;
+  createdAt: string;
+  finishedAt: string | null;
+  model: string | null;
+  inputs: AiSuggestionInputs | null; // what the model was given
+  suggestions: AiPromptSuggestion[];
+  dropped: number; // suggestions WGO left out: no evidence found in what the model was given, a duplicate, personal data or more than asked for
+  inputTokens: number | null;
+  outputTokens: number | null;
+  costUsd: number | null;
+  error: string | null;
+}
+export interface AiPromptSuggestion {
+  id: string;
+  text: string;
+  topic: string | null;
+  language: string | null;
+  market: string | null;
+  rationale: string; // the model's reason, third-party text: shown as text
+  // what it was based on, each quote found word for word in what the model was given
+  evidence: Array<{ source: 'page' | 'search_query' | 'goal' | 'settings'; quote: string }>;
+  status: 'open' | 'accepted' | 'rejected';
+  promptId: string | null; // the question made from it
 }
 
 // Runs: each asks every enabled prompt (or the given ones) of every enabled provider model in the settings, through a

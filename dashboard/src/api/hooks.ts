@@ -20,6 +20,7 @@ import type { ErasureInput, ErasureRequest, ServerKey } from './contract';
 import type { GoogleAppSettings, SearchQueryRow, SearchReport, SearchSetup, SearchSite } from './contract';
 import type {
   AiCitationReport, AiCompetitorReport, AiPrompt, AiPromptInput, AiResponse, AiSearchEstimate, AiSearchRun, AiSearchRunDetail, AiSearchSettings, AiSearchSettingsInput, AiVisibility,
+  AiSuggestionBatch, AiSuggestionState,
 } from './contract';
 import type { AdsAccount, AdsAppSettings, AdsChange, AdsPlan, AdsPlanStatus, AdsReport, AdsSettingsInput, AdsSetup } from './contract';
 import { previousWindow, type TimeRange } from '../lib/time';
@@ -985,6 +986,35 @@ export const useAiRun = (pid: string, id: string | null) =>
     queryKey: ['ai-search', pid, 'run', id] as const, queryFn: () => api<AiSearchRunDetail>(`${aiBase(pid)}/runs/${id}`), enabled: !!id, staleTime: 5_000,
     refetchInterval: (q) => (AI_LIVE(q.state.data?.status) ? 3_000 : false),
   });
+/** Suggested questions: the latest batch (polled while it's being made), and with `inputs` what a new one would read. */
+export const useAiSuggestions = (pid: string, inputs = false, enabled = true) =>
+  useQuery({
+    queryKey: ['ai-search', pid, 'suggestions', inputs] as const,
+    queryFn: () => api<AiSuggestionState>(`${aiBase(pid)}/suggestions`, { params: inputs ? { inputs: '1' } : {} }),
+    enabled, staleTime: 10_000,
+    refetchInterval: (q) => (q.state.data?.latest && ['queued', 'running'].includes(q.state.data.latest.status) ? 2_500 : false),
+  });
+function useAiSuggestionMutation<V, R>(pid: string, fn: (v: V) => Promise<R>, prompts = false) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: fn,
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['ai-search', pid, 'suggestions'] });
+      // the cost counts towards the project's cap (Setup); an accepted one is a question
+      void qc.invalidateQueries({ queryKey: ['ai-search', pid, 'settings'] });
+      if (prompts) void qc.invalidateQueries({ queryKey: ['ai-search', pid, 'prompts'] });
+    },
+  });
+}
+export const useStartAiSuggestions = (pid: string) =>
+  useAiSuggestionMutation(pid, (count: number) => api<AiSuggestionBatch>(`${aiBase(pid)}/suggestions`, { method: 'POST', body: { count } }));
+export const useAcceptAiSuggestion = (pid: string) =>
+  useAiSuggestionMutation(pid, ({ batchId, suggestionId, edit }: { batchId: string; suggestionId: string; edit?: Partial<AiPromptInput> }) =>
+    api<AiPrompt>(`${aiBase(pid)}/suggestions/${batchId}/accept`, { method: 'POST', body: { suggestionId, ...edit } }), true);
+export const useRejectAiSuggestion = (pid: string) =>
+  useAiSuggestionMutation(pid, ({ batchId, suggestionId }: { batchId: string; suggestionId: string }) =>
+    api<AiSuggestionBatch>(`${aiBase(pid)}/suggestions/${batchId}/reject`, { method: 'POST', body: { suggestionId } }));
+
 export const useAiEstimate = (pid: string, promptIds: string[] | null, enabled = true) =>
   useQuery({
     queryKey: ['ai-search', pid, 'estimate', promptIds?.join(',') ?? 'all'] as const,

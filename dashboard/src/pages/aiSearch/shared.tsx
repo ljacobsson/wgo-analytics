@@ -1,10 +1,10 @@
 import { Fragment, type ReactNode } from 'react';
-import type { AiExecutionStatus, AiModelChange, AiRate, AiResponse, AiSearchRun } from '../../api/contract';
+import type { AiExecutionStatus, AiModelChange, AiPromptInput, AiRate, AiResponse, AiSearchRun } from '../../api/contract';
 import type { AiReportFilters } from '../../api/hooks';
 import type { ChartMarker } from '../../charts/TimeChart';
 import { cn, fmtNum } from '../../lib/format';
 import { countryName } from '../../lib/geo';
-import { Card } from '../../ui/kit';
+import { Card, Field } from '../../ui/kit';
 import { InfoTip } from '../../ui/InfoTip';
 import { fmtRate } from '../Goals';
 
@@ -205,3 +205,23 @@ export function ModelChanges({ changes, className }: { changes: AiModelChange[];
     </div>
   );
 }
+
+// ---------------------------------------------------------------- a question's fields
+
+export function PromptFields({ v, set }: { v: AiPromptInput; set: (p: Partial<AiPromptInput>) => void }) {
+  return (
+    <div className="space-y-3">
+      <Field label="Question" hint="Up to 500 characters. Sent to the providers as written.">
+        <textarea className="field min-h-[5rem]" maxLength={500} value={v.text} autoFocus onChange={(e) => set({ text: e.target.value })}
+          placeholder="Where can I buy handmade ceramic mugs online?" />
+      </Field>
+      <div className="grid gap-3 sm:grid-cols-[1fr_120px_120px]">
+        <Field label="Topic (optional)" hint="Groups questions on the Visibility tab."><input className="field" maxLength={80} value={v.topic ?? ''} onChange={(e) => set({ topic: e.target.value })} placeholder="mugs" /></Field>
+        <Field label="Language (optional)" hint="The question’s, e.g. sv."><input className="field" maxLength={20} value={v.language ?? ''} onChange={(e) => set({ language: e.target.value })} placeholder="en" /></Field>
+        <Field label="Market (optional)" hint="Ask from this country."><input className="field uppercase" maxLength={2} value={v.market ?? ''} onChange={(e) => set({ market: e.target.value })} placeholder="SE" /></Field>
+      </div>
+    </div>
+  );
+}
+
+export const cleanInput = (v: AiPromptInput): AiPromptInput => ({ text: v.text.trim(), topic: v.topic?.trim() || null, language: v.language?.trim() || null, market: v.market?.trim().toUpperCase() || null });

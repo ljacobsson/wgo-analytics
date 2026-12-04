@@ -18,6 +18,7 @@ import * as AISS from '../lib/aiSearch/settings';
 import * as AIP from '../lib/aiSearch/prompts';
 import * as AIR from '../lib/aiSearch/runs';
 import * as AIM from '../lib/aiSearch/metrics';
+import * as AISG from '../lib/aiSearch/suggest';
 import * as GH from '../lib/github';
 import * as DB from '../lib/dashboards';
 import * as G from '../lib/goals';
@@ -446,6 +447,9 @@ async function route(method: string, parts: string[], q: Q, email: string, event
       if (what === 'prompts' && id && method === 'DELETE') { await AIP.deletePrompt(pid, id); return { ok: true }; }
       if (what === 'runs' && !id && method === 'POST') return AIR.startRun(pid, email, 'manual', { promptIds: (jsonBody(event) as { promptIds?: unknown } | null)?.promptIds });
       if (what === 'runs' && id && action === 'cancel' && method === 'POST') return AIR.cancelRun(pid, id);
+      if (what === 'suggestions' && !id && method === 'POST') return AISG.startSuggestions(pid, email, jsonBody(event) as { count?: unknown } | null);
+      if (what === 'suggestions' && id && action === 'accept' && method === 'POST') return AISG.acceptSuggestion(pid, id, email, jsonBody(event) as Record<string, unknown> | null);
+      if (what === 'suggestions' && id && action === 'reject' && method === 'POST') return AISG.rejectSuggestion(pid, id, jsonBody(event) as Record<string, unknown> | null);
       throw new HttpError(405, 'Method not allowed');
     }
     await P.getProject(email, pid); // authorization: caller must be a member
@@ -458,6 +462,7 @@ async function route(method: string, parts: string[], q: Q, email: string, event
     if (what === 'visibility' && !id) return AIM.visibility(pid, q);
     if (what === 'citations' && !id) return AIM.citations(pid, q);
     if (what === 'competitors' && !id) return AIM.competitors(pid, q);
+    if (what === 'suggestions' && !id) return AISG.getState(pid, q);
     throw new HttpError(405, 'Method not allowed');
   }
 

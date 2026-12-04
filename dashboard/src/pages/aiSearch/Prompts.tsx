@@ -1,5 +1,5 @@
 import { type ReactNode, useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, MessageSquarePlus, Play, Trash2 } from 'lucide-react';
+import { ChevronDown, ChevronRight, MessageSquarePlus, Play, Sparkles, Trash2 } from 'lucide-react';
 import type { AiPrompt, AiPromptInput, AiResponse, AiSearchRun, AiSearchSettings, AiVisibility } from '../../api/contract';
 import {
   useAiEstimate, useAiPrompts, useAiResponses, useAiRun, useAiRuns, useAiSearchSettings, useAiVisibility, useCancelAiRun, useCreateAiPrompt,
@@ -9,9 +9,10 @@ import { cn, fmtDateTime, fmtNum, relTime } from '../../lib/format';
 import { useProject } from '../../lib/project';
 import { useRoute, useSetParams } from '../../lib/router';
 import { useTime } from '../../lib/time';
-import { Button, Card, CardHeader, Dialog, Drawer, EmptyState, ErrorState, Field, Skeleton, Switch, useToast } from '../../ui/kit';
+import { Button, Card, CardHeader, Dialog, Drawer, EmptyState, ErrorState, Skeleton, Switch, useToast } from '../../ui/kit';
 import { useSentinel } from '../../ui/useSentinel';
-import { AnswerText, EXEC_STATUS, FactsLine, FilterSelect, isLiveRun, languageName, marketName, RateCell, reportFilters, RUN_STATUS, RUN_TRIGGER, usd } from './shared';
+import { SuggestDialog, SuggestionsCard } from './Suggestions';
+import { AnswerText, cleanInput, EXEC_STATUS, FactsLine, FilterSelect, isLiveRun, languageName, marketName, PromptFields, RateCell, reportFilters, RUN_STATUS, RUN_TRIGGER, usd } from './shared';
 
 /**
  * The questions a project asks AI assistants (members see them, owners change them), Run now, the answers to each
@@ -31,6 +32,7 @@ export function Prompts() {
   const { topic, language, market } = reportFilters(route.params);
   const vis = useAiVisibility(project.id, range, { topic, language, market });
   const [adding, setAdding] = useState(false);
+  const [suggesting, setSuggesting] = useState(false);
   const [running, setRunning] = useState<string[] | null | false>(false); // false: closed; null: every enabled question
   const openId = route.params.get('prompt');
   const runId = route.params.get('run');
@@ -52,6 +54,8 @@ export function Prompts() {
         </p>
         {owner && (
           <span className="flex gap-2">
+            <Button onClick={() => setSuggesting(true)} disabled={!s.installEnabled || !s.brand || prompts.data.length >= 50}
+              title={!s.brand ? 'Name the brand in Setup first' : undefined}><Sparkles size={14} />Suggest questions</Button>
             <Button onClick={() => setAdding(true)} disabled={prompts.data.length >= 50}><MessageSquarePlus size={14} />Add a question</Button>
             <Button variant="primary" disabled={!canRun} onClick={() => setRunning(null)}
               title={!s.enabled ? 'Turn monitoring on in Setup first' : live ? 'A run is going' : !enabledCount ? 'Add a question first' : undefined}>
@@ -67,12 +71,19 @@ export function Prompts() {
         </Card>
       )}
       {live && <LiveRun run={live} owner={owner} open={() => set({ run: live.id })} />}
+      <SuggestionsCard owner={owner} retry={() => setSuggesting(true)} />
 
       {prompts.data.length === 0 ? (
         <Card>
           <EmptyState icon={<MessageSquarePlus size={22} />} title="No questions yet"
-            action={owner && <Button variant="primary" onClick={() => setAdding(true)}>Add a question</Button>}>
-            Add the questions people ask AI assistants when they could find you: “best handmade mugs online”, “where to buy a vase in Stockholm”.
+            action={owner && (
+              <span className="flex gap-2">
+                <Button variant="primary" onClick={() => setAdding(true)}>Add a question</Button>
+                {s.installEnabled && s.brand && <Button onClick={() => setSuggesting(true)}><Sparkles size={14} />Suggest questions</Button>}
+              </span>
+            )}>
+            Add the questions people ask AI assistants when they could find you: “best handmade mugs online”, “where to buy a vase in Stockholm”. Or have
+            the agents’ model suggest some from your site, its search queries and goals.
           </EmptyState>
         </Card>
       ) : (
@@ -84,6 +95,7 @@ export function Prompts() {
       <RecentRuns runs={runs.data ?? []} open={(id) => set({ run: id })} />
 
       <AddPrompt open={adding} onClose={() => setAdding(false)} />
+      {owner && <SuggestDialog open={suggesting} onClose={() => setSuggesting(false)} />}
       <RunDialog promptIds={running === false ? null : running} open={running !== false} onClose={() => setRunning(false)} prompts={prompts.data} settings={s} />
       <PromptDrawer prompt={open} owner={owner} canRun={canRun} onClose={() => set({ prompt: null })} ask={(id) => setRunning([id])} />
       <RunDrawer id={runId} owner={owner} onClose={() => set({ run: null })} />
@@ -145,24 +157,6 @@ function PromptTable({ prompts, vis, owner, open, filters }: { prompts: AiPrompt
   );
 }
 
-function PromptFields({ v, set }: { v: AiPromptInput; set: (p: Partial<AiPromptInput>) => void }) {
-  return (
-    <div className="space-y-3">
-      <Field label="Question" hint="Up to 500 characters. Sent to the providers as written.">
-        <textarea className="field min-h-[5rem]" maxLength={500} value={v.text} autoFocus onChange={(e) => set({ text: e.target.value })}
-          placeholder="Where can I buy handmade ceramic mugs online?" />
-      </Field>
-      <div className="grid gap-3 sm:grid-cols-[1fr_120px_120px]">
-        <Field label="Topic (optional)" hint="Groups questions on the Visibility tab."><input className="field" maxLength={80} value={v.topic ?? ''} onChange={(e) => set({ topic: e.target.value })} placeholder="mugs" /></Field>
-        <Field label="Language (optional)" hint="The question’s, e.g. sv."><input className="field" maxLength={20} value={v.language ?? ''} onChange={(e) => set({ language: e.target.value })} placeholder="en" /></Field>
-        <Field label="Market (optional)" hint="Ask from this country."><input className="field uppercase" maxLength={2} value={v.market ?? ''} onChange={(e) => set({ market: e.target.value })} placeholder="SE" /></Field>
-      </div>
-    </div>
-  );
-}
-
-const cleanInput = (v: AiPromptInput): AiPromptInput => ({ text: v.text.trim(), topic: v.topic?.trim() || null, language: v.language?.trim() || null, market: v.market?.trim().toUpperCase() || null });
-
 function AddPrompt({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { project } = useProject();
   const create = useCreateAiPrompt(project.id);
@@ -215,8 +209,9 @@ function PromptDrawer({ prompt, owner, canRun, onClose, ask }: { prompt: AiPromp
             <div className="space-y-2">
               <p className="text-[15px] font-medium leading-snug">{prompt.text}</p>
               <p className="text-[12px] text-faint">
-                {[prompt.topic && `Topic: ${prompt.topic}`, prompt.language && languageName(prompt.language), prompt.market && `asked from ${marketName(prompt.market)}`, prompt.enabled ? 'asked every run' : 'paused', `added by ${prompt.createdBy ?? 'someone'} ${relTime(prompt.createdAt)}`].filter(Boolean).join(' · ')}
+                {[prompt.source === 'suggested' && 'Suggested', prompt.topic && `Topic: ${prompt.topic}`, prompt.language && languageName(prompt.language), prompt.market && `asked from ${marketName(prompt.market)}`, prompt.enabled ? 'asked every run' : 'paused', `added by ${prompt.createdBy ?? 'someone'} ${relTime(prompt.createdAt)}`].filter(Boolean).join(' · ')}
               </p>
+              {prompt.rationale && <p className="text-[12.5px] text-muted">Why it was suggested: {prompt.rationale}</p>}
               {owner && (
                 <div className="flex flex-wrap gap-2 pt-1">
                   <Button size="sm" variant="primary" disabled={!canRun} onClick={() => ask(prompt.id)}><Play size={13} />Ask now</Button>

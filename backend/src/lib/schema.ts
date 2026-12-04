@@ -996,6 +996,28 @@ export const SCHEMA_STATEMENTS: string[] = [
      finished_at timestamptz,
      PRIMARY KEY (project_id, id)
    )`,
+  // a request for suggested questions (lib/aiSearch/suggest.ts), with what the model suggested and each one's state
+  // (open, accepted, rejected); the cost is reserved against the project's cap (reserved_usd) and settled when done
+  `CREATE TABLE IF NOT EXISTS ai_search_suggestions (
+     project_id uuid NOT NULL,
+     id uuid NOT NULL,
+     status text NOT NULL,
+     requested_by text,
+     model_id text,
+     count int NOT NULL,
+     inputs jsonb,
+     suggestions jsonb,
+     dropped int,
+     reserved_usd double precision,
+     reserved_month text,
+     input_tokens bigint,
+     output_tokens bigint,
+     cost_usd double precision,
+     error text,
+     created_at timestamptz NOT NULL DEFAULT now(),
+     finished_at timestamptz,
+     PRIMARY KEY (project_id, id)
+   )`,
   `CREATE INDEX ASYNC IF NOT EXISTS ai_search_runs_created_idx ON ai_search_runs (project_id, created_at)`,
   `CREATE INDEX ASYNC IF NOT EXISTS ai_search_executions_run_idx ON ai_search_executions (project_id, run_id)`,
 ];

@@ -1,6 +1,6 @@
 import type {
-  AiCitationReport, AiCompetitor, AiCompetitorEntity, AiCompetitorReport, AiExecutionStatus, AiModelChange, AiPrompt, AiPromptInput, AiProviderId, AiRate, AiResponse, AiResponseCitation, AiSearchEstimate,
-  AiSearchExecution, AiSearchRun, AiSearchRunDetail, AiSearchSettings, AiSearchSettingsInput, AiVisibility, AiVisibilityMetrics,
+  AiCitationReport, AiCompetitor, AiCompetitorEntity, AiCompetitorReport, AiExecutionStatus, AiModelChange, AiPrompt, AiPromptInput, AiPromptSuggestion, AiProviderId, AiRate, AiResponse, AiResponseCitation, AiSearchEstimate,
+  AiSearchExecution, AiSearchRun, AiSearchRunDetail, AiSearchSettings, AiSearchSettingsInput, AiSuggestionBatch, AiSuggestionState, AiVisibility, AiVisibilityMetrics,
 } from '../api/contract';
 import { aiSearchOn, availableModels, LIST } from './aiSearchInstall';
 import { hash, rnd, uuidOf } from './rng';
@@ -26,7 +26,8 @@ interface StoredRun {
   prompts: Asked[]; models: Array<{ provider: AiProviderId; model: string }>; cancelledAt: number | null;
 }
 type Settings = Omit<AiSearchSettingsInput, 'competitors'> & { competitors: AiCompetitor[]; updatedBy: string | null; updatedAt: string | null };
-interface ProjectState { settings: Settings; prompts: Array<AiPrompt & { deleted?: boolean }>; runs: StoredRun[] }
+interface StoredBatch { id: string; at: number; requestedBy: string; count: number; suggestions: AiPromptSuggestion[]; dropped: number }
+interface ProjectState { settings: Settings; prompts: Array<AiPrompt & { deleted?: boolean }>; runs: StoredRun[]; suggestions?: StoredBatch[] }
 
 const load = (): Record<string, ProjectState> => { try { return JSON.parse(localStorage.getItem(KEY) ?? '{}'); } catch { return {}; } };
 const save = (s: Record<string, ProjectState>) => localStorage.setItem(KEY, JSON.stringify(s));
@@ -64,7 +65,7 @@ function seed(pid: string, now: number): ProjectState {
   };
   if (!demo) return { settings, prompts: [], runs: [] };
   const prompts: AiPrompt[] = SEED_PROMPTS.map(([text, topic, language, market], i) => ({
-    id: uuidOf(8, i), text, topic, language, market, enabled: true, source: 'manual', createdBy: 'owner@example.com', createdAt: created, updatedAt: created,
+    id: uuidOf(8, i), text, topic, language, market, enabled: true, source: 'manual', rationale: null, createdBy: 'owner@example.com', createdAt: created, updatedAt: created,
   }));
   const today = Math.floor(now / DAY) * DAY;
   const runs: StoredRun[] = [];
@@ -455,12 +456,99 @@ function nextRunAt(st: Settings, now: number): string | null {
   return null;
 }
 
+// ---------------------------------------------------------------- suggested questions
+
+const SUGGEST_MS = 5000, SUGGEST_COST = 0.03, SUGGEST_MODEL = 'Claude Sonnet 5.5 on Amazon Bedrock';
+type Ev = AiPromptSuggestion['evidence'][number];
+const SUGGESTION_POOL: Array<[string, string, string | null, string | null, string, Ev[]]> = [
+  // text, topic, language, market, rationale, evidence
+  ['Which online shops sell handmade stoneware bowls?', 'bowls', 'en', null, 'Bowls are the second most viewed product page, and people search for stoneware bowls.',
+    [{ source: 'page', quote: 'Stoneware bowls – Acme Ceramics' }, { source: 'search_query', quote: 'handmade stoneware bowls' }]],
+  ['Where can I buy a ceramic gift set for a wedding?', 'gifts', 'en', null, 'The gift sets page converts well and wedding gifts come up in Search Console.',
+    [{ source: 'search_query', quote: 'ceramic wedding gift' }, { source: 'goal', quote: 'Purchase' }]],
+  ['Vilka keramikbutiker i Malmö säljer handgjorda muggar?', 'mugs', 'sv', 'SE', 'The studio is in Malmö and Swedish visitors search for local ceramics.',
+    [{ source: 'settings', quote: 'glazed in small batches in Malmö' }, { source: 'search_query', quote: 'keramik malmö' }]],
+  ['Is stoneware or porcelain better for everyday dinnerware?', 'dinnerware', 'en', null, 'A guide on the site compares the two, and the question shows up in search queries.',
+    [{ source: 'page', quote: 'Stoneware vs porcelain' }]],
+  ['Which ceramic shops in Europe offer free shipping on fragile items?', 'shipping', 'en', null, 'The shipping page is often visited before checkout.',
+    [{ source: 'page', quote: '/shipping' }, { source: 'goal', quote: 'Checkout started' }]],
+  ['Best handmade coffee mugs that keep drinks warm', 'mugs', 'en', null, 'Searches for mugs that keep coffee warm bring visitors to the mug pages.',
+    [{ source: 'search_query', quote: 'mug that keeps coffee warm' }]],
+  ['Clayworks Studio or Acme Ceramics: which has better glazes?', 'comparison', 'en', null, 'Clayworks Studio is a named competitor; comparisons show whether assistants pick you.',
+    [{ source: 'settings', quote: 'Clayworks Studio' }]],
+  ['Where can I order custom ceramic plates for a restaurant?', 'dinnerware', 'en', null, 'The wholesale page and its contact goal suggest restaurant customers.',
+    [{ source: 'page', quote: 'Wholesale and restaurants' }, { source: 'goal', quote: 'Wholesale enquiry' }]],
+  ['Wo kann ich handgemachtes Steingutgeschirr online kaufen?', 'dinnerware', 'de', 'DE', 'Germany is a market in Setup and German visitors land on the dinnerware pages.',
+    [{ source: 'settings', quote: 'DE' }, { source: 'page', quote: '/de/geschirr' }]],
+  ['How do I care for a hand-glazed ceramic vase?', 'care', 'en', null, 'The care guide is among the most read pages.',
+    [{ source: 'page', quote: 'Caring for your ceramics' }]],
+  ['Which small-batch pottery studios ship to the UK?', 'shipping', 'en', 'GB', 'Visitors from the UK search for shipping to the UK.',
+    [{ source: 'search_query', quote: 'pottery shipping uk' }]],
+  ['Gift ideas for a coffee lover under 50 euros', 'gifts', 'en', null, 'Gift searches with a price point bring visitors to the mug pages.',
+    [{ source: 'search_query', quote: 'coffee lover gift' }]],
+];
+
+function batchView(b: StoredBatch, now: number): AiSuggestionBatch {
+  const done = now - b.at >= SUGGEST_MS;
+  return {
+    id: b.id, status: done ? 'done' : 'running', requestedBy: b.requestedBy, createdAt: new Date(b.at).toISOString(), finishedAt: done ? new Date(b.at + SUGGEST_MS).toISOString() : null,
+    model: SUGGEST_MODEL, inputs: { pages: 18, paths: 20, goals: 3, searchQueries: 60, questions: 6 },
+    suggestions: done ? b.suggestions : [], dropped: done ? b.dropped : 0,
+    inputTokens: done ? 21_400 : null, outputTokens: done ? 3_100 : null, costUsd: done ? SUGGEST_COST : null, error: null,
+  };
+}
+
+function suggestionsApi(s: ProjectState, email: string, method: string, id: string | undefined, action: string | undefined, body: unknown, qp: Q, now: number, commit: () => void) {
+  const list = (s.suggestions ??= []);
+  const latest = list[list.length - 1];
+  if (method === 'GET' && !id) {
+    return {
+      latest: latest ? batchView(latest, now) : null, model: SUGGEST_MODEL, estimateUsd: 0.14,
+      inputs: qp('inputs') === '1' ? { pages: 18, paths: 20, goals: 3, searchQueries: 60, questions: s.prompts.filter((p) => !p.deleted).length } : null,
+    } satisfies AiSuggestionState;
+  }
+  if (method === 'POST' && !id) {
+    if (!aiSearchOn()) throw new AiSearchMockError(409, 'AI search is off for this WGO: an admin turns it on on the AI search admin page');
+    if (!s.settings.brand) throw new AiSearchMockError(409, 'Name the brand in Setup first: the suggestions are for it');
+    if (latest && batchView(latest, now).status === 'running') throw new AiSearchMockError(409, 'Questions are being suggested already');
+    const count = Number((body as { count?: number } | null)?.count ?? 10);
+    const known = new Set([...s.prompts.filter((p) => !p.deleted).map((p) => p.text), ...list.flatMap((b) => b.suggestions.map((x) => x.text))].map((t) => t.toLowerCase()));
+    const fresh = SUGGESTION_POOL.filter(([t]) => !known.has(t.toLowerCase())).slice(0, count);
+    const b: StoredBatch = {
+      id: uuidOf(14, now), at: now, requestedBy: email, count, dropped: fresh.length ? 2 : 0,
+      suggestions: fresh.map(([text, topic, language, market, rationale, evidence], i) => ({ id: uuidOf(15, now, i), text, topic, language, market, rationale, evidence, status: 'open', promptId: null })),
+    };
+    list.push(b); commit();
+    return batchView(b, now);
+  }
+  const b = list.find((x) => x.id === id);
+  if (!b) throw new AiSearchMockError(404, 'Suggestions not found');
+  const sid = (body as { suggestionId?: string } | null)?.suggestionId;
+  const sg = b.suggestions.find((x) => x.id === sid);
+  if (!sg) throw new AiSearchMockError(404, 'Suggestion not found');
+  if (sg.status !== 'open') throw new AiSearchMockError(409, `That suggestion was ${sg.status} already`);
+  if (action === 'reject' && method === 'POST') { sg.status = 'rejected'; commit(); return batchView(b, now); }
+  if (action === 'accept' && method === 'POST') {
+    const live = s.prompts.filter((p) => !p.deleted);
+    if (live.length >= MAX_PROMPTS) throw new AiSearchMockError(409, `A project can ask at most ${MAX_PROMPTS} questions; delete one first`);
+    const at = new Date(now).toISOString();
+    const p: AiPrompt = { id: uuidOf(12, now, live.length), text: sg.text, topic: sg.topic, language: sg.language, market: sg.market, enabled: true, source: 'suggested', rationale: sg.rationale, createdBy: email, createdAt: at, updatedAt: at };
+    const { suggestionId: _, ...edit } = (body ?? {}) as Partial<AiPromptInput> & { suggestionId?: string };
+    promptInput(edit, p);
+    if (live.some((x) => x.text.toLowerCase() === p.text.toLowerCase())) throw new AiSearchMockError(409, 'The project already asks that question');
+    s.prompts.push(p); sg.status = 'accepted'; sg.promptId = p.id; commit();
+    return p;
+  }
+  throw new AiSearchMockError(405, 'Method not allowed');
+}
+
 // ---------------------------------------------------------------- the API
 
 function settingsView(s: ProjectState, now: number): AiSearchSettings {
   const { updatedBy, updatedAt, ...input } = s.settings;
   const month = new Date(now).toISOString().slice(0, 7);
-  const spent = answers(s.settings, s.runs, now).filter((a) => a.at.startsWith(month)).reduce((x, a) => x + (a.costUsd ?? 0), 0);
+  const spent = answers(s.settings, s.runs, now).filter((a) => a.at.startsWith(month)).reduce((x, a) => x + (a.costUsd ?? 0), 0)
+    + (s.suggestions ?? []).filter((b) => new Date(b.at).toISOString().startsWith(month)).length * SUGGEST_COST;
   return {
     ...input, installEnabled: aiSearchOn(), available: availableModels(),
     usage: { month, spentUsd: Math.round(spent * 100) / 100, capUsd: input.projectCapUsd }, suspended: null,
@@ -555,7 +643,7 @@ export function aiSearchApi(pid: string, owner: boolean, email: string, method: 
     if (!id && method === 'POST') {
       if (live.length >= MAX_PROMPTS) throw new AiSearchMockError(400, `At most ${MAX_PROMPTS} questions per project`);
       const at = new Date(now).toISOString();
-      const p: AiPrompt = { id: uuidOf(12, now, live.length), text: '', topic: null, language: null, market: null, enabled: true, source: 'manual', createdBy: email, createdAt: at, updatedAt: at };
+      const p: AiPrompt = { id: uuidOf(12, now, live.length), text: '', topic: null, language: null, market: null, enabled: true, source: 'manual', rationale: null, createdBy: email, createdAt: at, updatedAt: at };
       promptInput((body ?? {}) as AiPromptInput, p);
       if (!p.text) throw new AiSearchMockError(400, 'Write the question');
       s.prompts.push(p); commit();
@@ -566,6 +654,8 @@ export function aiSearchApi(pid: string, owner: boolean, email: string, method: 
     if (method === 'PATCH') { promptInput((body ?? {}) as Partial<AiPromptInput>, p); p.updatedAt = new Date(now).toISOString(); commit(); const { deleted: _, ...out } = p; return out; }
     if (method === 'DELETE') { p.deleted = true; commit(); return { ok: true }; }
   }
+
+  if (what === 'suggestions') return suggestionsApi(s, email, method, id, action, body, qp, now, commit);
 
   if (what === 'runs') {
     const ids = qp('promptIds')?.split(',').filter(Boolean) ?? null;

@@ -21,7 +21,7 @@ export interface PromptRow {
 }
 
 const toPrompt = (r: PromptRow): AiPrompt => ({
-  id: r.id, text: r.text, topic: r.topic, language: r.language, market: r.market, enabled: r.enabled, source: r.source,
+  id: r.id, text: r.text, topic: r.topic, language: r.language, market: r.market, enabled: r.enabled, source: r.source, rationale: r.rationale,
   createdBy: r.created_by, createdAt: r.created_at.toISOString(), updatedAt: r.updated_at.toISOString(),
 });
 
@@ -57,8 +57,8 @@ function topicOf(v: unknown): string {
   return t;
 }
 
-/** POST …/ai-search/prompts (owners) */
-export async function createPrompt(pid: string, email: string, body: Partial<AiPromptInput>): Promise<AiPrompt> {
+/** POST …/ai-search/prompts (owners); a suggested question (suggest.ts) keeps why it was suggested. */
+export async function createPrompt(pid: string, email: string, body: Partial<AiPromptInput>, suggested: { rationale: string } | null = null): Promise<AiPrompt> {
   if (typeof body !== 'object' || !body) throw new HttpError(400, 'Send the question as JSON: {text, topic?, language?, market?}');
   const text = textOf(body.text);
   if (body.enabled !== undefined && typeof body.enabled !== 'boolean') throw new HttpError(400, 'enabled must be true or false');
@@ -66,9 +66,10 @@ export async function createPrompt(pid: string, email: string, body: Partial<AiP
   if (rows.length >= MAX_PROMPTS) throw new HttpError(409, `A project can ask at most ${MAX_PROMPTS} questions; delete one first`);
   if (rows.some((r) => r.text.toLowerCase() === text.toLowerCase())) throw new HttpError(409, 'The project already asks that question');
   const [r] = await query<PromptRow>(
-    `INSERT INTO ai_search_prompts (project_id, id, text, topic, language, market, enabled, source, created_by)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, 'manual', $8) RETURNING *`,
-    [pid, randomUUID(), text, optional(body.topic, topicOf) || null, optional(body.language, language), optional(body.market, country), body.enabled ?? true, email],
+    `INSERT INTO ai_search_prompts (project_id, id, text, topic, language, market, enabled, source, rationale, created_by)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *`,
+    [pid, randomUUID(), text, optional(body.topic, topicOf) || null, optional(body.language, language), optional(body.market, country), body.enabled ?? true,
+      suggested ? 'suggested' : 'manual', suggested?.rationale.slice(0, 1000) ?? null, email],
   );
   return toPrompt(r);
 }

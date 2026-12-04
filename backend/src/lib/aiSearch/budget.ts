@@ -73,6 +73,21 @@ export async function reserve(pid: string, provider: string, c: Charge, now: num
   return 'cap';
 }
 
+/**
+ * Hold `usd` of the project's cap for work that isn't asking a provider (suggested questions): only the cap applies,
+ * and monitoring needn't be on. False when it would go over the cap (the project isn't suspended for it).
+ */
+export async function reserveProjectUsd(pid: string, usd: number, now: number): Promise<boolean> {
+  const month = monthOf(now);
+  return (await execute(
+    `UPDATE ai_search_settings
+        SET month = $2, month_spent_usd = (CASE WHEN month = $2 THEN month_spent_usd ELSE 0 END) + $3
+      WHERE project_id = $1
+        AND (project_cap_usd IS NULL OR (CASE WHEN month = $2 THEN month_spent_usd ELSE 0 END) + $3 <= project_cap_usd)`,
+    [pid, month, usd],
+  )) > 0;
+}
+
 /** Add `delta` (negative to release) to the provider's ledger of `month`; a ledger already in a later month is left alone. */
 export async function settleProvider(provider: string, month: string, delta: number): Promise<void> {
   if (!delta) return;
