@@ -1018,6 +1018,33 @@ export const SCHEMA_STATEMENTS: string[] = [
      finished_at timestamptz,
      PRIMARY KEY (project_id, id)
    )`,
+  // model-assisted analysis of each run's answers (lib/aiSearch/analysis.ts), off unless an owner turns it on
+  `ALTER TABLE ai_search_settings ADD COLUMN IF NOT EXISTS classify boolean`,
+  // analysing answers again (kind 'range': from the stored raw responses, with the settings of now) or classifying a
+  // run's answers (kind 'run'); one runs at a time per project, resuming from cursor when its function runs out of time
+  `CREATE TABLE IF NOT EXISTS ai_search_analyses (
+     project_id uuid NOT NULL,
+     id uuid NOT NULL,
+     kind text NOT NULL,
+     status text NOT NULL,
+     requested_by text,
+     run_id uuid,
+     range_from timestamptz,
+     range_to timestamptz,
+     classify boolean NOT NULL,
+     model_id text,
+     counts jsonb,
+     cursor_ts timestamptz,
+     cursor_id text,
+     cost_usd double precision,
+     error text,
+     created_at timestamptz NOT NULL DEFAULT now(),
+     started_at timestamptz,
+     beat_at timestamptz,
+     finished_at timestamptz,
+     PRIMARY KEY (project_id, id)
+   )`,
+  `CREATE INDEX ASYNC IF NOT EXISTS ai_search_analyses_status_idx ON ai_search_analyses (status)`,
   `CREATE INDEX ASYNC IF NOT EXISTS ai_search_runs_created_idx ON ai_search_runs (project_id, created_at)`,
   `CREATE INDEX ASYNC IF NOT EXISTS ai_search_executions_run_idx ON ai_search_executions (project_id, run_id)`,
 ];

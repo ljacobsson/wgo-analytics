@@ -305,12 +305,13 @@ export async function runSuggestions(pid: string, id: string, deps: Deps = DEFAU
   const row = await batchRow(pid, id);
   const cfg = await effectiveConfig();
   const usage: Usage = { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheWriteInputTokens: 0 };
-  const addUsage = (u?: Partial<Usage>) => {
+  /** the agent's usage covers all its invocations so far: each result's replaces the one before */
+  const setUsage = (u?: Partial<Usage>) => {
     if (!u) return;
-    usage.inputTokens += u.inputTokens ?? 0;
-    usage.outputTokens += u.outputTokens ?? 0;
-    usage.cacheReadInputTokens! += u.cacheReadInputTokens ?? 0;
-    usage.cacheWriteInputTokens! += u.cacheWriteInputTokens ?? 0;
+    usage.inputTokens = u.inputTokens ?? 0;
+    usage.outputTokens = u.outputTokens ?? 0;
+    usage.cacheReadInputTokens = u.cacheReadInputTokens ?? 0;
+    usage.cacheWriteInputTokens = u.cacheWriteInputTokens ?? 0;
   };
   let cost: number | null = 0;
   try {
@@ -333,10 +334,10 @@ export async function runSuggestions(pid: string, id: string, deps: Deps = DEFAU
     });
     const signal = AbortSignal.timeout(RUN_MS);
     const first = await agent.invoke(firstMessage(ctx, row.count), { limits: { turns: 3 }, cancelSignal: signal });
-    addUsage(first.metrics?.accumulatedUsage);
+    setUsage(first.metrics?.accumulatedUsage);
     if (!submitted && !signal.aborted) {
       const again = await agent.invoke('Call submit_suggestions now, with your suggestions.', { limits: { turns: 2 }, cancelSignal: signal });
-      addUsage(again.metrics?.accumulatedUsage);
+      setUsage(again.metrics?.accumulatedUsage);
     }
     cost = estimateCost(cfg.modelId, usage);
     if (!submitted) throw new HttpError(502, 'The model didn’t suggest any questions. Try again');

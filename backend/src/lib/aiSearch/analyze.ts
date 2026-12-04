@@ -17,7 +17,10 @@ import type { SearchCitation } from './providers';
  *   ordered list does, since a bulleted list or prose has no order to speak of.
  */
 
-/** 1: the brand's facts; 2: also each competitor's (`entities`). */
+/**
+ * 1: the brand's facts; 2: also each competitor's (`entities`). An answer analysed again (analysis.ts) gets the next
+ * number after its latest, so for one answer a higher version is always the newer analysis.
+ */
 export const ANALYSIS_VERSION = 2;
 
 export interface Subject {

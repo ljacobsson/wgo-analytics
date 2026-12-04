@@ -245,7 +245,7 @@ d('AI search reports (PostgreSQL)', async () => {
     const next = await get('responses', { limit: '3', before: r5.at });
     // r4 once, with its latest analysis
     expect(next.body.map((a: { id: string }) => a.id)).toEqual([ids.r4, ids.r3, ids.r2]);
-    expect(next.body[0].facts).toEqual({ brandMentioned: true, brandCited: false, brandRank: 2, method: 'match', analysisVersion: 2, competitors: null });
+    expect(next.body[0].facts).toEqual({ brandMentioned: true, brandCited: false, brandRank: 2, method: 'match', analysisVersion: 2, competitors: null, classification: null });
     expect(next.body[0].citations).toEqual([{ url: 'https://www.rival.io/tables', title: 'Title 1', position: 1, inline: false, own: false, competitorId: rival }]);
     const last = await get('responses', { limit: '3', before: next.body[2].at });
     expect(last.body.map((a: { id: string }) => a.id)).toEqual([ids.r1]);

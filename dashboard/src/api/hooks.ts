@@ -20,7 +20,7 @@ import type { ErasureInput, ErasureRequest, ServerKey } from './contract';
 import type { GoogleAppSettings, SearchQueryRow, SearchReport, SearchSetup, SearchSite } from './contract';
 import type {
   AiCitationReport, AiCompetitorReport, AiPrompt, AiPromptInput, AiResponse, AiSearchEstimate, AiSearchRun, AiSearchRunDetail, AiSearchSettings, AiSearchSettingsInput, AiVisibility,
-  AiSuggestionBatch, AiSuggestionState,
+  AiSuggestionBatch, AiSuggestionState, AiAnalysis, AiAnalysisEstimate,
 } from './contract';
 import type { AdsAccount, AdsAppSettings, AdsChange, AdsPlan, AdsPlanStatus, AdsReport, AdsSettingsInput, AdsSetup } from './contract';
 import { previousWindow, type TimeRange } from '../lib/time';
@@ -1014,6 +1014,41 @@ export const useAcceptAiSuggestion = (pid: string) =>
 export const useRejectAiSuggestion = (pid: string) =>
   useAiSuggestionMutation(pid, ({ batchId, suggestionId }: { batchId: string; suggestionId: string }) =>
     api<AiSuggestionBatch>(`${aiBase(pid)}/suggestions/${batchId}/reject`, { method: 'POST', body: { suggestionId } }));
+
+/** Analyses of the answers, polled while one is going; as one moves on, the reports are fetched again. */
+export function useAiAnalyses(pid: string, enabled = true) {
+  const qc = useQueryClient();
+  return useQuery({
+    queryKey: ['ai-search', pid, 'analyses'] as const,
+    queryFn: async () => {
+      const prev = qc.getQueryData<AiAnalysis[]>(['ai-search', pid, 'analyses']);
+      const list = await api<AiAnalysis[]>(`${aiBase(pid)}/analyses`);
+      const key = (l: AiAnalysis[] | undefined) => (l ?? []).map((a) => `${a.id}:${a.status}:${a.counts.done}`).join();
+      if (prev && key(prev) !== key(list)) {
+        for (const k of ['responses', 'visibility', 'competitors', 'citations', 'settings']) void qc.invalidateQueries({ queryKey: ['ai-search', pid, k] });
+      }
+      return list;
+    },
+    enabled, staleTime: 10_000,
+    refetchInterval: (q) => (q.state.data?.some((a) => AI_LIVE(a.status as AiSearchRun['status'])) ? 3_000 : false),
+  });
+}
+export const useAiAnalysisEstimate = (pid: string, p: { from: string; to: string; classify: boolean }, enabled = true) =>
+  useQuery({
+    queryKey: ['ai-search', pid, 'analysis-estimate', p.from, p.to, p.classify] as const,
+    queryFn: () => api<AiAnalysisEstimate>(`${aiBase(pid)}/analyses/estimate`, { params: { from: p.from, to: p.to, ...(p.classify ? { classify: '1' } : {}) } }),
+    enabled, staleTime: 30_000, placeholderData: keepPreviousData,
+  });
+export function useStartAiAnalysis(pid: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { from: string; to: string; classify: boolean }) => api<AiAnalysis>(`${aiBase(pid)}/analyses`, { method: 'POST', body }),
+    onSuccess: (a) => {
+      qc.setQueryData<AiAnalysis[]>(['ai-search', pid, 'analyses'], (l) => [a, ...(l ?? []).filter((x) => x.id !== a.id)]);
+      void qc.invalidateQueries({ queryKey: ['ai-search', pid, 'analyses'] });
+    },
+  });
+}
 
 export const useAiEstimate = (pid: string, promptIds: string[] | null, enabled = true) =>
   useQuery({

@@ -108,12 +108,14 @@ export const TABLES: Record<RawTable, TableDef> = {
     ],
   },
   // one row per URL an AI response cited; inline: cited in the text rather than only listed as a source; own: the
-  // project's domain; competitor_id: a competitor's (ai_search_settings.competitors)
+  // project's domain; competitor_id: a competitor's (ai_search_settings.competitors). Analysing an answer again writes
+  // its citations again with that analysis_version (NULL: the first analysis); readers take the answer's latest.
   ai_citations: {
     name: 'ai_citations', time: 'ts', key: ['id'], sort: ['ts'],
     columns: [
       ['ts', ts], ['id', s], ['response_id', s], ['prompt_id', s], ['topic', s], ['provider', s], ['model', s],
       ['url', s], ['host', s], ['path', s], ['title', s], ['position', i], ['inline', i], ['own', i], ['competitor_id', s],
+      ['analysis_version', i],
     ],
   },
 };

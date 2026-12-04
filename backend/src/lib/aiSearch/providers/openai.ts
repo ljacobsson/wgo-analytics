@@ -222,3 +222,6 @@ function retryAfter(res: Response): number | undefined {
   const at = Date.parse(h);
   return Number.isFinite(at) ? Math.min(Math.max(at - Date.now(), 0), 600_000) : undefined;
 }
+
+/** A stored Responses API body read again (analysing an answer again). */
+export const parse = (raw: unknown, model: string) => parseResponse(raw, model);

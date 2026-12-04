@@ -17,6 +17,8 @@ import { RateCell } from './shared';
 
 const COLORS = ['var(--s1)', 'var(--s5)', 'var(--s3)', 'var(--s7)', 'var(--s2)', 'var(--s6)', 'var(--s4)', 'var(--s8)'];
 const COLS = 'grid-cols-[minmax(180px,1.8fr)_repeat(4,minmax(74px,0.6fr))_minmax(150px,1.2fr)_minmax(92px,0.7fr)]';
+// with a Recommended column, when answers were classified
+const COLS_REC = 'grid-cols-[minmax(180px,1.8fr)_repeat(5,minmax(74px,0.6fr))_minmax(150px,1.2fr)_minmax(92px,0.7fr)]';
 
 /** markers: the model changes, as on the Visibility trend. */
 export function CompetitorsCard({ f, markers }: { f: AiReportFilters; markers?: ChartMarker[] }) {
@@ -34,22 +36,27 @@ export function CompetitorsCard({ f, markers }: { f: AiReportFilters; markers?: 
       </Card>
     );
   }
+  const rec = c.entities.some((e) => e.recommended.denominator > 0);
+  const cols = rec ? COLS_REC : COLS;
   return (
     <Card className="overflow-x-auto">
       <CardHeader title="You and your competitors" sub="How often answers mention and cite each, where numbered lists place them, and each one’s share of all their mentions." />
-      <div className="min-w-[860px]">
-        <div className={`grid ${COLS} gap-4 border-b border-line px-4 py-2 text-[11.5px] font-medium text-faint`}>
-          <span />{['Answers', 'Mentioned', 'Cited', 'Avg. place'].map((h) => <span key={h} className="text-right">{h}</span>)}
+      <div className={rec ? 'min-w-[940px]' : 'min-w-[860px]'}>
+        <div className={`grid ${cols} gap-4 border-b border-line px-4 py-2 text-[11.5px] font-medium text-faint`}>
+          <span />{['Answers', 'Mentioned', ...(rec ? ['Recommended'] : []), 'Cited', 'Avg. place'].map((h) => (
+            <span key={h} className="text-right" title={h === 'Recommended' ? 'Of the answers the agents’ model read: the ones recommending each' : undefined}>{h}</span>
+          ))}
           <span>Share of voice</span><span className="text-right" title="Answers that mention the competitor but not you">Without you</span>
         </div>
         {c.entities.map((e, i) => (
-          <div key={e.id} className={cn(`grid ${COLS} items-center gap-4 border-b border-line/60 px-4 py-2.5 text-[13px] last:border-b-0`, e.brand && 'bg-[var(--hl)]')}>
+          <div key={e.id} className={cn(`grid ${cols} items-center gap-4 border-b border-line/60 px-4 py-2.5 text-[13px] last:border-b-0`, e.brand && 'bg-[var(--hl)]')}>
             <span className="flex min-w-0 items-center gap-2">
               <span className="h-2.5 w-2.5 shrink-0 rounded-sm" style={{ background: COLORS[i % COLORS.length] }} />
               <span className={cn('truncate', e.brand && 'font-medium')}>{e.name}</span>{e.brand && <span className="text-[11.5px] text-faint">you</span>}
             </span>
             <span className="text-right tnum text-muted">{fmtNum(e.responses)}</span>
             <RateCell r={e.mentioned} />
+            {rec && <RateCell r={e.recommended} />}
             <RateCell r={e.cited} className="text-muted" />
             <span className="text-right tnum text-muted" title={e.rank.n ? `over ${e.rank.n} numbered lists` : undefined}>{e.rank.average == null ? '–' : e.rank.average.toFixed(1)}</span>
             <span className="flex items-center gap-2">

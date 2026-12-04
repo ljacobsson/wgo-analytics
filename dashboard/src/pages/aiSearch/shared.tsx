@@ -1,5 +1,5 @@
 import { Fragment, type ReactNode } from 'react';
-import type { AiExecutionStatus, AiModelChange, AiPromptInput, AiRate, AiResponse, AiSearchRun } from '../../api/contract';
+import type { AiAnalysis, AiExecutionStatus, AiIssue, AiModelChange, AiPromptInput, AiRate, AiResponse, AiSearchRun, AiSentiment } from '../../api/contract';
 import type { AiReportFilters } from '../../api/hooks';
 import type { ChartMarker } from '../../charts/TimeChart';
 import { cn, fmtNum } from '../../lib/format';
@@ -20,6 +20,9 @@ export const EXEC_STATUS: Record<AiExecutionStatus, string> = {
 };
 export const RUN_TRIGGER: Record<AiSearchRun['trigger'], string> = { scheduled: 'scheduled', manual: 'Run now', mcp: 'from an AI assistant' };
 export const isLiveRun = (s: AiSearchRun['status']) => s === 'queued' || s === 'running';
+export const ANALYSIS_STATUS: Record<AiAnalysis['status'], string> = {
+  queued: 'Waiting', running: 'Analysing', done: 'Done', partial: 'Stopped at the cap', failed: 'Failed',
+};
 
 export const usd = (n: number | null | undefined) => (n == null ? '–' : n === 0 ? '$0' : n < 0.01 ? '< $0.01' : `$${n.toFixed(2)}`);
 
@@ -129,24 +132,82 @@ function inline(text: string): ReactNode[] {
 
 // ---------------------------------------------------------------- facts
 
-/** What WGO found in an answer, as plain text: "Mentioned, 2nd in a list. Cited." */
+/** What WGO found in an answer, as plain text: "Mentioned, 2nd in a numbered list, recommended · Your site cited". */
 export function FactsLine({ a, className }: { a: AiResponse; className?: string }) {
   if (a.status === 'failed') return <span className={cn('text-bad', className)}>No answer{a.errorCode ? ` (${a.errorCode.replace(/_/g, ' ')})` : ''}</span>;
   if (!a.facts) return <span className={cn('text-faint', className)}>Not checked: no brand was set when it was asked</span>;
   const f = a.facts;
+  const c = f.classification;
+  const issues = c?.issues.length ?? 0;
   return (
     <span className={className}>
       {f.brandMentioned ? <span className="text-good">Mentioned</span> : <span className="text-muted">Not mentioned</span>}
       {f.brandRank != null && <span className="text-muted">, {ordinal(f.brandRank)} in a numbered list</span>}
+      {c && f.brandMentioned && (c.recommended ? <span className="text-good">, recommended</span> : <span className="text-muted">, not recommended</span>)}
+      {c?.sentiment && c.sentiment !== 'neutral' && <span className="text-muted">, {c.sentiment} tone</span>}
       <span className="text-faint">{' · '}</span>
       {f.brandCited ? <span className="text-good">Your site cited</span> : <span className="text-muted">Your site not cited</span>}
-      {f.competitors?.some((c) => c.mentioned) && (
+      {f.competitors?.some((x) => x.mentioned) && (
         <span className="text-muted">
           {' · Also: '}
-          {f.competitors.filter((c) => c.mentioned).map((c) => `${c.name ?? 'a deleted competitor'}${c.rank != null ? ` (${ordinal(c.rank)})` : ''}`).join(', ')}
+          {f.competitors.filter((x) => x.mentioned).map((x) => {
+            const notes = [x.rank != null && ordinal(x.rank), x.recommended && 'recommended'].filter(Boolean);
+            return `${x.name ?? 'a deleted competitor'}${notes.length ? ` (${notes.join(', ')})` : ''}`;
+          }).join(', ')}
         </span>
       )}
+      {issues > 0 && <span className="text-warn">{' · '}{issues} possible {issues === 1 ? 'issue' : 'issues'}</span>}
     </span>
+  );
+}
+
+export const ISSUE_KIND: Record<AiIssue['kind'], string> = { inaccurate: 'Possibly inaccurate', outdated: 'Possibly outdated', missing: 'Left out' };
+export const TONES: Array<{ key: AiSentiment; label: string; color: string }> = [
+  { key: 'positive', label: 'Positive', color: 'var(--good)' },
+  { key: 'neutral', label: 'Neutral', color: 'var(--faint)' },
+  { key: 'mixed', label: 'Mixed', color: 'var(--warn)' },
+  { key: 'negative', label: 'Negative', color: 'var(--bad)' },
+];
+
+const Quote = ({ children }: { children: ReactNode }) => <span className="text-fg">“{children}”</span>;
+
+/** Something an answer may get wrong or leave out about the brand, with both quotes. */
+export function IssueItem({ i, className }: { i: AiIssue; className?: string }) {
+  return (
+    <div className={cn('space-y-0.5 text-[12.5px]', className)}>
+      <div><span className={cn('font-medium', i.kind === 'missing' ? 'text-muted' : 'text-warn')}>{ISSUE_KIND[i.kind]}:</span> {i.claim}</div>
+      {i.answerQuote && <div className="text-muted">The answer says <Quote>{i.answerQuote}</Quote></div>}
+      <div className="text-muted">Your description says <Quote>{i.sourceQuote}</Quote></div>
+    </div>
+  );
+}
+
+/** The agents' model's reading of an answer: whether it recommends the brand and the competitors, its quotes, the issues. */
+export function AnswerReading({ a }: { a: AiResponse }) {
+  const f = a.facts;
+  const c = f?.classification;
+  if (!f || !c) return null;
+  const judged = f.competitors?.filter((x) => x.mentioned && x.recommended != null) ?? [];
+  return (
+    <div className="space-y-2 rounded-lg border border-line px-3 py-2.5">
+      <div className="text-[11.5px] font-medium text-muted">How the agents’ model reads it</div>
+      <p className="text-[12.5px]">
+        {!f.brandMentioned ? 'It doesn’t mention the brand, so it doesn’t recommend it.' : <>
+          {c.recommended ? 'It recommends the brand' : 'It doesn’t recommend the brand'}{c.sentiment ? `, in a ${c.sentiment} tone` : ''}.
+          {c.confidence != null && <span className="text-faint"> The model’s confidence: {Math.round(c.confidence * 100)}%.</span>}
+        </>}
+      </p>
+      {c.evidence.length > 0 && (
+        <ul className="space-y-0.5 text-[12.5px] text-muted">{c.evidence.map((q) => <li key={q}>From the answer: <Quote>{q}</Quote></li>)}</ul>
+      )}
+      {judged.length > 0 && (
+        <p className="text-[12.5px] text-muted">
+          {judged.map((x) => `${x.name ?? 'A deleted competitor'}: ${x.recommended ? 'recommended' : 'not recommended'}${x.sentiment ? `, ${x.sentiment} tone` : ''}`).join('; ')}.
+        </p>
+      )}
+      {c.issues.map((i, k) => <IssueItem key={k} i={i} className="border-t border-line/60 pt-2" />)}
+      <p className="text-[11.5px] text-faint">Kept only with quotes found word for word in the answer{c.issues.length ? ' and in your description' : ''}. A model can misread an answer: check the quotes.</p>
+    </div>
   );
 }
 

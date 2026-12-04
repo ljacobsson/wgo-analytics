@@ -1035,6 +1035,9 @@ export interface AiSearchSettingsInput {
   hour: number; // 0-23, in tz
   tz: string; // IANA time zone
   projectCapUsd: number | null; // optional monthly cap for this project, in dollars, on top of the provider budgets
+  // after each run, have the agents' model classify the answers that mention the brand or a competitor: whether they
+  // recommend it, their tone, and what they get wrong about the brand. Its cost counts towards the project's cap
+  classify: boolean;
 }
 export interface AiSearchSettings extends Omit<AiSearchSettingsInput, 'competitors'> {
   competitors: AiCompetitor[];
@@ -1043,6 +1046,7 @@ export interface AiSearchSettings extends Omit<AiSearchSettingsInput, 'competito
   usage: { month: string; spentUsd: number; capUsd: number | null };
   suspended: { at: string; reason: string } | null; // 'cap': this project's cap is used up for the month
   nextRunAt: string | null;
+  analysisModel: { label: string; perAnswerUsd: number | null }; // what classifying uses, and about what one answer costs
   updatedBy: string | null;
   updatedAt: string | null;
 }
@@ -1118,6 +1122,38 @@ export interface AiPromptSuggestion {
   promptId: string | null; // the question made from it
 }
 
+// Analysing answers again: a range of answers read again from their stored raw responses, with the settings of now
+// (a new competitor, alias or domain), optionally classified too; and each run's classification (kind 'run', when
+// classify is on). One at a time per project; each answer gets a new analysis version, the earlier stay.
+// GET  /api/projects/{pid}/ai-search/analyses                     -> AiAnalysis[] (newest first, up to 10)
+// GET  /api/projects/{pid}/ai-search/analyses/estimate?from&to&classify=1 -> AiAnalysisEstimate
+// POST /api/projects/{pid}/ai-search/analyses {from?, to?, classify?} (owners; default the last 30 days)
+//      -> AiAnalysis (409 while one is going or when AI search is off)
+export type AiAnalysisStatus = 'queued' | 'running' | 'done' | 'partial' | 'failed';
+export interface AiAnalysis {
+  id: string;
+  kind: 'run' | 'range';
+  status: AiAnalysisStatus; // partial: the project's cap stopped classifying
+  requestedBy: string | null;
+  runId: string | null;
+  from: string | null;
+  to: string | null;
+  classify: boolean;
+  model: string | null;
+  counts: { total: number; done: number; classified: number; skipped: number; failed: number };
+  costUsd: number | null;
+  error: string | null;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+}
+export interface AiAnalysisEstimate {
+  answers: number; // answered in the range
+  unavailable: number; // of those, without a stored raw response (they're skipped)
+  toClassify: number; // mentioning the brand or a competitor: each one model call
+  estimateUsd: number | null; // null: the model has no price
+  model: string;
+}
 // Runs: each asks every enabled prompt (or the given ones) of every enabled provider model in the settings, through a
 // queue. Owners start (Run now) and cancel them; members read them.
 // GET  /api/projects/{pid}/ai-search/runs?limit             -> AiSearchRun[] (newest first, up to 100)
@@ -1201,12 +1237,31 @@ export interface AiResponse {
   searchCalls: number | null;
   latencyMs: number | null;
   facts: {
-    brandMentioned: boolean; brandCited: boolean; brandRank: number | null; method: 'match'; analysisVersion: number;
-    // each competitor's facts, as the settings had them when the answer was analysed; null before analysis version 2.
-    // name: as the settings name it now (null: deleted since)
-    competitors: Array<{ id: string; name: string | null; mentioned: boolean; cited: boolean; rank: number | null }> | null;
+    brandMentioned: boolean; brandCited: boolean; brandRank: number | null; method: 'match';
+    analysisVersion: number; // goes up each time the answer is analysed again
+    // each competitor's facts, as the settings had them when the answer was analysed; null when it was analysed before
+    // competitors were compared. name: as the settings name it now (null: deleted since)
+    competitors: Array<{
+      id: string; name: string | null; mentioned: boolean; cited: boolean; rank: number | null;
+      recommended: boolean | null; sentiment: AiSentiment | null; // when classified and it's mentioned
+    }> | null;
+    // model-assisted (the agents' model), null when the answer wasn't classified. An answer that doesn't mention the
+    // brand doesn't recommend it (no model call); evidence: quotes found word for word in the answer
+    classification: {
+      recommended: boolean; sentiment: AiSentiment | null; confidence: number | null; evidence: string[];
+      issues: AiIssue[]; // what the answer gets wrong or leaves out about the brand, against its description in Setup
+    } | null;
   } | null;
   citations: AiResponseCitation[];
+}
+export type AiSentiment = 'positive' | 'neutral' | 'negative' | 'mixed';
+/** Something an answer gets wrong or leaves out about the brand, quoted on both sides (each found word for word). */
+export interface AiIssue {
+  kind: 'inaccurate' | 'outdated' | 'missing';
+  claim: string; // the model's words: what's wrong or missing
+  answerQuote: string | null; // from the answer (null for 'missing')
+  sourceQuote: string; // from the brand's description in Setup
+  confidence: number; // 0-1, the model's own
 }
 /** A share with what it's a share of. rate is null when the denominator is below 5: too few answers to say. */
 export interface AiRate {
@@ -1221,6 +1276,7 @@ export interface AiVisibilityMetrics {
   sourced: AiRate; // answers that cited or consulted a page of the project's domains
   searched: AiRate; // answers for which the model searched the web
   rank: { average: number | null; n: number }; // the brand's average position, over answers that rank it in an ordered list
+  recommended: AiRate; // answers recommending the brand, of the classified answers (model-assisted)
 }
 // GET /api/projects/{pid}/ai-search/visibility?provider&model&topic&language&market&promptId&from&to -> AiVisibility
 export interface AiVisibility extends AiVisibilityMetrics {
@@ -1240,7 +1296,13 @@ export interface AiVisibility extends AiVisibilityMetrics {
     byModel: Array<{ provider: AiProviderId; model: string; points: AiVisibilityPoint[] }>;
   };
   modelChanges: AiModelChange[]; // to mark on the trends: an answer can change because the model did
+  classified: number; // answers classified by the model (recommended's denominator)
+  sentiment: Record<AiSentiment, number>; // classified answers mentioning the brand, by how they speak of it
+  issues: AiIssueReport[]; // the latest 20 issues in the window, newest first
   limitations: string[];
+}
+export interface AiIssueReport extends AiIssue {
+  responseId: string; promptId: string; prompt: string; provider: AiProviderId; model: string; at: string;
 }
 export interface AiVisibilityPoint { t: string; responses: number; mentioned: number; cited: number }
 /**
@@ -1268,6 +1330,7 @@ export interface AiCompetitorEntity {
   rank: { average: number | null; n: number }; // its average place in numbered lists
   shareOfVoice: number | null; // its mentions / all entities' mentions (null under 5 answers or without mentions)
   mentionedWithoutBrand: number; // competitors: answers mentioning it but not the brand
+  recommended: AiRate; // answers recommending it, of the classified answers that looked for it
 }
 export interface AiCompetitorReport {
   from: string;

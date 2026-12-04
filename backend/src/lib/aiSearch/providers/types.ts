@@ -101,6 +101,8 @@ export interface ProviderModule {
   listModels(key: string): Promise<string[]>;
   /** asks one question with web search available; throws ProviderError */
   search(key: string, req: SearchRequest): Promise<SearchResult>;
+  /** a stored raw response (SearchResult.raw) read again, for analysing it again; throws ProviderError */
+  parse(raw: unknown, model: string): Omit<SearchResult, 'config' | 'raw' | 'latencyMs'>;
 }
 
 /** Each provider call is cut off after this (the plan, 4.2). */

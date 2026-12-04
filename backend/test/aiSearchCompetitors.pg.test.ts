@@ -110,10 +110,10 @@ d('AI search competitors (PostgreSQL)', async () => {
     const c = res.body;
     expect(c).toMatchObject({ responses: 5, unanalysed: 1 });
     expect(c.entities).toEqual([
-      { id: 'brand', name: 'Pingis', brand: true, responses: 5, mentioned: r(3, 5, 0.6), cited: r(1, 5, 0.2), rank: { average: 2, n: 3 }, shareOfVoice: 0.4286, mentionedWithoutBrand: 0 },
-      { id: rival, name: 'Rival', brand: false, responses: 5, mentioned: r(3, 5, 0.6), cited: r(1, 5, 0.2), rank: { average: 1.5, n: 2 }, shareOfVoice: 0.4286, mentionedWithoutBrand: 1 },
+      { id: 'brand', name: 'Pingis', brand: true, responses: 5, mentioned: r(3, 5, 0.6), cited: r(1, 5, 0.2), rank: { average: 2, n: 3 }, recommended: r(0, 0, null), shareOfVoice: 0.4286, mentionedWithoutBrand: 0 },
+      { id: rival, name: 'Rival', brand: false, responses: 5, mentioned: r(3, 5, 0.6), cited: r(1, 5, 0.2), rank: { average: 1.5, n: 2 }, recommended: r(0, 0, null), shareOfVoice: 0.4286, mentionedWithoutBrand: 1 },
       // only in the answers analysed after it was added; under five, no share of voice
-      { id: other, name: 'Other Co', brand: false, responses: 4, mentioned: r(1, 4, null), cited: r(0, 4, null), rank: { average: 2, n: 1 }, shareOfVoice: null, mentionedWithoutBrand: 0 },
+      { id: other, name: 'Other Co', brand: false, responses: 4, mentioned: r(1, 4, null), cited: r(0, 4, null), rank: { average: 2, n: 1 }, recommended: r(0, 0, null), shareOfVoice: null, mentionedWithoutBrand: 0 },
     ]);
     expect(c.byTopic).toEqual([
       { topic: 'clubs', responses: 3, mentioned: { brand: r(2, 3, null), [rival]: r(2, 3, null), [other]: r(1, 3, null) } },
@@ -133,10 +133,10 @@ d('AI search competitors (PostgreSQL)', async () => {
     const list = await AIM.responses(pid, { limit: '20' });
     const a1 = list.find((a) => a.id === ids.a1)!;
     expect(a1.facts?.competitors).toEqual([
-      { id: rival, name: 'Rival', mentioned: true, cited: true, rank: 2 },
-      { id: other, name: 'Other Co', mentioned: false, cited: false, rank: null },
+      { id: rival, name: 'Rival', mentioned: true, cited: true, rank: 2, recommended: null, sentiment: null },
+      { id: other, name: 'Other Co', mentioned: false, cited: false, rank: null, recommended: null, sentiment: null },
     ]);
-    expect(list.find((a) => a.id === ids.a5)!.facts?.competitors?.find((x) => x.mentioned)).toEqual({ id: '00000000-0000-4000-8000-000000000000', name: null, mentioned: true, cited: false, rank: null });
+    expect(list.find((a) => a.id === ids.a5)!.facts?.competitors?.find((x) => x.mentioned)).toEqual({ id: '00000000-0000-4000-8000-000000000000', name: null, mentioned: true, cited: false, rank: null, recommended: null, sentiment: null });
     // analysed before competitors were compared
     expect(list.find((a) => a.id === ids.a6)!.facts).toMatchObject({ analysisVersion: 1, competitors: null });
     const latest = await AIM.latestByPrompt(pid, {});

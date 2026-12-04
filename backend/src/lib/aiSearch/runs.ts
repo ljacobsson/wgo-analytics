@@ -15,6 +15,7 @@ import { lastSlot } from '../siteReviews';
 import { chargeOf } from './budget';
 import { reservation } from './cost';
 import { monthOf, providerRows, providerUsable, usedThisMonth, type ProviderRow } from './install';
+import { enqueueRunClassification } from './analysis';
 import { promptRows, type PromptRow } from './prompts';
 import { isProviderId } from './providers';
 
@@ -266,10 +267,14 @@ export async function finishRun(pid: string, runId: string): Promise<void> {
     return;
   }
   const status: AiSearchRunStatus = c.cancelled === c.total ? 'cancelled' : c.done === c.total ? 'done' : c.done === 0 ? 'failed' : 'partial';
-  await execute(
+  const ended = await execute(
     `UPDATE ai_search_runs SET status = $3, counts = $4::jsonb, cost_usd = $5, finished_at = now() WHERE project_id = $1 AND id = $2 AND status IN ${ACTIVE}`,
     [pid, runId, status, JSON.stringify(c), t.cost],
   );
+  // its answers are classified next, when classifying is on (the monitor hands the job over)
+  if (ended && c.done) {
+    await enqueueRunClassification(pid, runId).catch((err) => console.warn(JSON.stringify({ msg: 'queueing a run’s classification failed', run: runId, error: String(err) })));
+  }
 }
 
 // ---------------------------------------------------------------- the schedule

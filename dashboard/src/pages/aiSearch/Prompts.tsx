@@ -12,7 +12,7 @@ import { useTime } from '../../lib/time';
 import { Button, Card, CardHeader, Dialog, Drawer, EmptyState, ErrorState, Skeleton, Switch, useToast } from '../../ui/kit';
 import { useSentinel } from '../../ui/useSentinel';
 import { SuggestDialog, SuggestionsCard } from './Suggestions';
-import { AnswerText, cleanInput, EXEC_STATUS, FactsLine, FilterSelect, isLiveRun, languageName, marketName, PromptFields, RateCell, reportFilters, RUN_STATUS, RUN_TRIGGER, usd } from './shared';
+import { AnswerReading, AnswerText, cleanInput, EXEC_STATUS, FactsLine, FilterSelect, isLiveRun, languageName, marketName, PromptFields, RateCell, reportFilters, RUN_STATUS, RUN_TRIGGER, usd } from './shared';
 
 /**
  * The questions a project asks AI assistants (members see them, owners change them), Run now, the answers to each
@@ -268,6 +268,7 @@ function Answer({ a, open: initial }: { a: AiResponse; open: boolean }) {
       {open && (
         <div className="space-y-3 border-t border-line px-4 py-3">
           {a.text ? <AnswerText text={a.text} /> : <p className="text-[12.5px] text-faint">{a.status === 'failed' ? 'The provider didn’t answer.' : 'No text.'}</p>}
+          <AnswerReading a={a} />
           {a.citations.length > 0 && (
             <div>
               <div className="mb-1 text-[11.5px] font-medium text-muted">Sources ({a.citations.length}{own.length ? `, ${own.length} yours` : ''})</div>
@@ -284,7 +285,7 @@ function Answer({ a, open: initial }: { a: AiResponse; open: boolean }) {
           )}
           <p className="text-[11.5px] text-faint">
             {[a.modelVersion && `Model version ${a.modelVersion}`, a.searchCalls != null && `${a.searchCalls} web ${a.searchCalls === 1 ? 'search' : 'searches'}`, a.costUsd != null && `about ${usd(a.costUsd)}`,
-              a.facts && 'found by matching the brand’s names and domains in the text'].filter(Boolean).join(' · ')}.
+              a.facts && 'mentions, citations and places found by matching the brand’s names and domains in the text'].filter(Boolean).join(' · ')}.
             {' '}The answer is the provider’s text, shown as it came.
           </p>
         </div>

@@ -1,31 +1,34 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Plus, X } from 'lucide-react';
-import type { AiProviderId, AiSearchSchedule, AiSearchSettings, AiSearchSettingsInput } from '../../api/contract';
-import { useAiSearchSettings, useSaveAiSearchSettings } from '../../api/hooks';
-import { fmtDateTime, relTime } from '../../lib/format';
+import type { AiAnalysis, AiProviderId, AiSearchSchedule, AiSearchSettings, AiSearchSettingsInput } from '../../api/contract';
+import { useAiAnalyses, useAiAnalysisEstimate, useAiSearchSettings, useSaveAiSearchSettings, useStartAiAnalysis } from '../../api/hooks';
+import { fmtDateTime, fmtNum, relTime } from '../../lib/format';
 import { useProject } from '../../lib/project';
 import { Button, Card, CardHeader, ErrorState, Field, Segmented, Skeleton, Switch, useToast } from '../../ui/kit';
-import { usd } from './shared';
+import { ANALYSIS_STATUS, usd } from './shared';
 
 /**
  * A project's AI search settings (owners): monitoring on or off, the brand and competitors to look for in answers,
- * the models to ask, where to ask from, the schedule and an optional monthly cap.
+ * the models to ask, where to ask from, the schedule and an optional monthly cap; whether the agents' model reads the
+ * answers; and analysing stored answers again.
  */
 
 interface CompetitorDraft { id?: string; name: string; aliases: string; domains: string }
 interface Draft {
-  brand: string; aliases: string; domains: string; competitors: CompetitorDraft[];
+  brand: string; aliases: string; domains: string; description: string; competitors: CompetitorDraft[]; classify: boolean;
   models: string[]; // "provider:model"
   country: string; city: string;
   schedule: AiSearchSchedule; weekday: number; hour: number; tz: string;
   cap: string;
 }
 
+/** Cents to a tenth: "$0.015" for what one answer costs to read. */
+const fineUsd = (n: number) => (n > 0 && n < 0.1 ? `$${n.toFixed(3)}` : usd(n));
 const listOf = (s: string) => s.split(/[,\n]/).map((x) => x.trim()).filter(Boolean);
 const keyOf = (provider: string, model: string) => `${provider}:${model}`;
 
 const draftOf = (s: AiSearchSettings): Draft => ({
-  brand: s.brand, aliases: s.aliases.join(', '), domains: s.domains.join(', '),
+  brand: s.brand, aliases: s.aliases.join(', '), domains: s.domains.join(', '), description: s.description, classify: s.classify,
   competitors: s.competitors.map((c) => ({ id: c.id, name: c.name, aliases: c.aliases.join(', '), domains: c.domains.join(', ') })),
   models: s.providers.filter((p) => p.enabled).map((p) => keyOf(p.provider, p.model)),
   country: s.location?.country ?? '', city: s.location?.city ?? '',
@@ -35,6 +38,7 @@ const draftOf = (s: AiSearchSettings): Draft => ({
 
 function inputOf(d: Draft): Partial<AiSearchSettingsInput> | string {
   if (d.brand.trim().length > 100) return 'The brand is at most 100 characters';
+  if (d.description.trim().length > 4000) return 'The description is at most 4,000 characters';
   const cap = d.cap.trim() ? Number(d.cap) : null;
   if (cap !== null && (!Number.isFinite(cap) || cap <= 0)) return 'The monthly cap is an amount in dollars, or empty for none';
   if (d.city.trim() && !d.country.trim()) return 'Give the country of the city';
@@ -43,7 +47,7 @@ function inputOf(d: Draft): Partial<AiSearchSettingsInput> | string {
   const unnamed = d.competitors.find((c) => !c.name.trim() && (c.aliases.trim() || c.domains.trim()));
   if (unnamed) return 'Each competitor needs a name';
   return {
-    brand: d.brand.trim(), aliases: listOf(d.aliases), domains: listOf(d.domains),
+    brand: d.brand.trim(), aliases: listOf(d.aliases), domains: listOf(d.domains), description: d.description.trim(), classify: d.classify,
     competitors: d.competitors.filter((c) => c.name.trim()).map((c) => ({ ...(c.id ? { id: c.id } : {}), name: c.name.trim(), aliases: listOf(c.aliases), domains: listOf(c.domains) })),
     providers: d.models.map((k) => { const [provider, ...m] = k.split(':'); return { provider: provider as AiProviderId, model: m.join(':'), enabled: true }; }),
     location: d.country.trim() ? { country: d.country.trim().toUpperCase(), ...(d.city.trim() ? { city: d.city.trim() } : {}) } : null,
@@ -125,6 +129,12 @@ function SetupForm({ s }: { s: AiSearchSettings }) {
           <Field label="Your domains" hint="Separated by commas. Subdomains count too: a citation of shop.example.com is yours when example.com is here.">
             <input className="field font-mono text-[12px]" value={d.domains} placeholder="example.com" onChange={(e) => set({ domains: e.target.value })} />
           </Field>
+          <div className="sm:col-span-2">
+            <Field label="Description" hint="What the brand is and offers, in a few sentences. Answers are checked against it for what they get wrong, and suggested questions start from it.">
+              <textarea className="field min-h-[4.5rem]" maxLength={4000} value={d.description} onChange={(e) => set({ description: e.target.value })}
+                placeholder="Acme Ceramics makes handmade stoneware mugs and bowls in Malmö, and ships across the EU." />
+            </Field>
+          </div>
         </div>
         <div className="space-y-2 border-t border-line px-4 py-4">
           <div className="text-[11.5px] font-medium text-muted">Competitors</div>
@@ -196,6 +206,20 @@ function SetupForm({ s }: { s: AiSearchSettings }) {
         </div>
       </Card>
 
+      <Card>
+        <CardHeader title="Reading the answers"
+          sub="The agents’ model reads each new answer that mentions you or a competitor: whether it recommends each, in what tone, and what it may get wrong or leave out about you against the description."
+          right={<Switch checked={d.classify} onChange={(v) => set({ classify: v })} label={<span className="text-[12.5px] text-fg">{d.classify ? 'On' : 'Off'}</span>} />} />
+        <div className="space-y-1.5 px-4 pb-4 text-[12.5px] text-muted">
+          <p>
+            {s.analysisModel.label}: {s.analysisModel.perAnswerUsd != null ? `about ${fineUsd(s.analysisModel.perAnswerUsd)} an answer, counted towards this project’s monthly cap` : 'WGO has no price for this model, so its cost isn’t counted'}.
+            {' '}An answer that mentions nobody isn’t sent: it recommends nobody.
+          </p>
+          <p className="text-faint">Only the question, the answer and the brand’s names and description are sent to the model, never visitor data. What it says is kept only with quotes found word for word in the answer.</p>
+          {d.classify && !d.description.trim() && <p className="flex items-center gap-1.5 text-warn"><AlertTriangle size={13} />Describe the brand above to find what answers get wrong about it.</p>}
+        </div>
+      </Card>
+
       {/* one save for the cards above; it stays in view while the form is changed */}
       <Card className={dirty ? 'sticky bottom-3 z-10 shadow-lg' : ''}>
         <div className="flex flex-wrap items-center gap-3 px-4 py-3">
@@ -207,6 +231,83 @@ function SetupForm({ s }: { s: AiSearchSettings }) {
           </span>
         </div>
       </Card>
+
+      <AnalysesCard s={s} dirty={dirty} />
     </div>
+  );
+}
+
+const DAY = 86400e3;
+const RANGES = [7, 30, 90, 400];
+const date = (iso: string) => new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+const liveAnalysis = (a: AiAnalysis) => a.status === 'queued' || a.status === 'running';
+
+/** Reading stored answers again with the saved settings (and optionally the model), and the latest analyses. */
+function AnalysesCard({ s, dirty }: { s: AiSearchSettings; dirty: boolean }) {
+  const { project } = useProject();
+  const toast = useToast();
+  const [days, setDays] = useState(30);
+  const [classify, setClassify] = useState(false);
+  const range = useMemo(() => {
+    const to = Math.floor(Date.now() / 60e3) * 60e3;
+    return { from: new Date(to - days * DAY).toISOString(), to: new Date(to).toISOString() };
+  }, [days]);
+  const est = useAiAnalysisEstimate(project.id, { ...range, classify }, s.installEnabled);
+  const list = useAiAnalyses(project.id);
+  const start = useStartAiAnalysis(project.id);
+  const going = list.data?.some((a) => a.kind === 'range' && liveAnalysis(a));
+  const e = est.data;
+  const go = () => start.mutate({ ...range, classify }, {
+    onSuccess: () => toast({ title: 'Analysing the answers again', body: 'The reports update as it goes.', tone: 'good' }),
+    onError: (er) => toast({ title: 'Couldn’t start the analysis', body: (er as Error).message, tone: 'bad' }),
+  });
+  return (
+    <Card>
+      <CardHeader title="Analyse answers again"
+        sub="Reads the stored answers again with the saved settings: a competitor, other name or domain added since is found in earlier answers. Earlier analyses are kept." />
+      <div className="space-y-3 px-4 pb-4">
+        <div className="flex flex-wrap items-end gap-4">
+          <Field label="Answers from">
+            <select className="field !w-auto" value={days} onChange={(ev) => setDays(Number(ev.target.value))}>
+              {RANGES.map((n) => <option key={n} value={n}>the last {n} days</option>)}
+            </select>
+          </Field>
+          <label className="flex h-9 items-center gap-2 text-[12.5px]">
+            <input type="checkbox" checked={classify} onChange={(ev) => setClassify(ev.target.checked)} />Also have the agents’ model read them
+          </label>
+          <Button variant="primary" className="ml-auto" disabled={!s.installEnabled || !e?.answers || going || dirty || start.isPending} onClick={go}>Analyse</Button>
+        </div>
+        <p className="text-[12.5px] text-muted">
+          {dirty ? <span className="text-warn">Save the settings first: answers are analysed with the saved ones.</span>
+            : going ? 'An analysis is going: one runs at a time.'
+            : !e ? 'Counting the answers…'
+            : !e.answers ? 'No answers in this range.'
+            : <>
+              {fmtNum(e.answers)} answers{e.unavailable ? `, ${fmtNum(e.unavailable)} of them without a stored response (they stay as they are)` : ''}. Reading them again costs nothing.
+              {classify && (e.toClassify
+                ? ` ${fmtNum(e.toClassify)} mention you or a competitor and go to ${e.model}: ${e.estimateUsd != null ? `about ${usd(e.estimateUsd)}, counted towards this project’s monthly cap` : 'WGO has no price for this model, so the cost isn’t counted'}.`
+                : ' None mentions you or a competitor, so the model isn’t asked.')}
+            </>}
+        </p>
+        {!!list.data?.length && (
+          <div className="divide-y divide-line/60 border-t border-line">
+            {list.data.map((a) => (
+              <div key={a.id} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 py-2 text-[12.5px]">
+                <span className="min-w-[220px] flex-1">
+                  {a.kind === 'run' ? 'A run’s answers, read by the model' : `Answers from ${date(a.from!)} to ${date(a.to!)}${a.classify ? ', also read by the model' : ''}`}
+                </span>
+                <span className={a.status === 'failed' ? 'text-bad' : a.status === 'partial' ? 'text-warn' : liveAnalysis(a) ? 'text-accent' : 'text-muted'}>{ANALYSIS_STATUS[a.status]}</span>
+                <span className="tnum text-muted">
+                  {fmtNum(a.counts.done)} of {fmtNum(a.counts.total)}{a.classify ? `, ${fmtNum(a.counts.classified)} read` : ''}{a.counts.skipped ? `, ${fmtNum(a.counts.skipped)} skipped` : ''}{a.counts.failed ? `, ${fmtNum(a.counts.failed)} not read` : ''}
+                </span>
+                {a.costUsd != null && a.classify && <span className="tnum text-faint">{usd(a.costUsd)}</span>}
+                <span className="text-faint">{relTime(a.createdAt)}</span>
+                {a.error && <span className="basis-full text-[12px] text-muted">{a.error}</span>}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </Card>
   );
 }

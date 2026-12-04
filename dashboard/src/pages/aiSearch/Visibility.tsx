@@ -3,19 +3,20 @@ import { Info, MessageSquareText } from 'lucide-react';
 import { AI_PROVIDERS, type AiVisibility, type AiVisibilityMetrics, type AiVisibilityPoint } from '../../api/contract';
 import { useAiSearchSettings, useAiVisibility, type AiReportFilters } from '../../api/hooks';
 import { TimeChart } from '../../charts/TimeChart';
-import { cn, fmtNum } from '../../lib/format';
+import { cn, fmtDateTime, fmtNum } from '../../lib/format';
 import { useProject } from '../../lib/project';
 import { useRoute, useSetParams } from '../../lib/router';
 import { useTime } from '../../lib/time';
 import { Button, Card, CardHeader, EmptyState, ErrorState, Segmented, Skeleton } from '../../ui/kit';
 import { fmtRate } from '../Goals';
 import { CompetitorsCard } from './Competitors';
-import { changeMarkers, FilterSelect, languageName, marketName, ModelChanges, RateCell, RateTile, reportFilters } from './shared';
+import { changeMarkers, FilterSelect, IssueItem, languageName, marketName, ModelChanges, RateCell, RateTile, reportFilters, TONES } from './shared';
 
 /**
  * How visible the brand is in AI answers over the time range: the share of answers that mention it, cite the
  * project's site or used its pages, its average place in numbered lists, per day (overall, per provider or model,
- * with the model changes marked) and per provider, model, topic, language, market and question.
+ * with the model changes marked) and per provider, model, topic, language, market and question. With classifying on,
+ * also how often answers recommend it, their tone and what they may get wrong about it (the agents' model's reading).
  */
 
 const filtered = (f: AiReportFilters) => !!(f.provider || f.model || f.topic || f.language || f.market);
@@ -63,6 +64,12 @@ export function Visibility() {
         <Kpis data={data} />
         <TrendCard data={data} />
         <CompetitorsCard f={f} markers={markers} />
+        {data.classified > 0 ? <ReadingCard data={data} open={(promptId) => set({ tab: 'prompts', prompt: promptId })} /> : !s.classify && project.role === 'owner' && (
+          <Card className="flex flex-wrap items-center gap-2 px-4 py-3 text-[12.5px] text-muted">
+            <span className="mr-auto">Turn on reading the answers in Setup to see whether they recommend you, their tone, and what they may get wrong about you.</span>
+            <button className="text-accent hover:underline cursor-pointer" onClick={() => set({ tab: 'setup' })}>Setup</button>
+          </Card>
+        )}
         {data.byProvider.length > 1 && (
           <Breakdown title="By provider" sub="Each provider’s models together." rows={data.byProvider.map((r) => ({ key: r.provider, label: providerLabel(r.provider), m: r, onClick: toggle('provider', r.provider) }))} />
         )}
@@ -100,9 +107,14 @@ function Filters({ data, f, set }: { data: AiVisibility; f: AiReportFilters; set
 }
 
 function Kpis({ data }: { data: AiVisibility }) {
+  const classified = data.classified > 0;
   return (
-    <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
+    <div className={cn('grid grid-cols-2 gap-3 md:grid-cols-3', classified ? 'xl:grid-cols-6' : 'xl:grid-cols-5')}>
       <RateTile label="Mentioned" r={data.mentioned} tip="Answers with the brand’s name, another name of it or one of its domains in the text, outside links." />
+      {classified && (
+        <RateTile label="Recommended" r={data.recommended}
+          tip="Of the answers the agents’ model read: the ones recommending the brand as a good choice. An answer that doesn’t mention the brand doesn’t recommend it." />
+      )}
       <RateTile label="Your site cited" r={data.cited} tip="Answers that cite a page of your domains in their text." />
       <RateTile label="Your pages used" r={data.sourced} tip="Answers that cited or consulted at least one page of your domains while searching." />
       <Card className="p-4">
@@ -116,6 +128,47 @@ function Kpis({ data }: { data: AiVisibility }) {
         <div className="mt-0.5 text-[12px] text-faint">{data.failed ? `${fmtNum(data.failed)} more weren’t answered and aren’t counted` : 'every question was answered'}; {fmtRate(data.searched.rate)} searched the web</div>
       </Card>
     </div>
+  );
+}
+
+/** The agents' model's reading of the answers: their tone about the brand, and what they may get wrong about it. */
+function ReadingCard({ data, open }: { data: AiVisibility; open: (promptId: string) => void }) {
+  const total = TONES.reduce((x, t) => x + data.sentiment[t.key], 0);
+  return (
+    <Card>
+      <CardHeader title="How answers speak of you"
+        sub={`The agents’ model’s reading of ${fmtNum(data.classified)} answers. Tone is over the ${fmtNum(total)} that mention you.`} />
+      <div className="space-y-4 px-4 pb-4">
+        {total > 0 && (
+          <div>
+            <div className="flex h-2 overflow-hidden rounded-full bg-[var(--hl)]">
+              {TONES.map((t) => (data.sentiment[t.key] ? <span key={t.key} style={{ width: `${(data.sentiment[t.key] / total) * 100}%`, background: t.color }} /> : null))}
+            </div>
+            <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[12px] text-muted">
+              {TONES.map((t) => (
+                <span key={t.key} className="flex items-center gap-1.5">
+                  <span className="h-2 w-2 rounded-sm" style={{ background: t.color }} />{t.label}<span className="tnum text-fg">{fmtNum(data.sentiment[t.key])}</span>
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+        <div>
+          <div className="mb-1.5 text-[12px] font-medium text-muted">Possible inaccuracies{data.issues.length ? `, the latest ${data.issues.length}` : ''}</div>
+          {data.issues.length === 0 ? <p className="text-[12.5px] text-faint">None found: no answer read so far contradicts or leaves out something in your description.</p> : (
+            <div className="divide-y divide-line/60">
+              {data.issues.map((i, k) => (
+                <button key={`${i.responseId}-${k}`} className="block w-full py-2.5 text-left hover:bg-[var(--hl)] cursor-pointer" onClick={() => open(i.promptId)}>
+                  <IssueItem i={i} />
+                  <div className="mt-1 truncate text-[11.5px] text-faint">{i.prompt} · <span className="font-mono">{i.model}</span> · {fmtDateTime(i.at)}</div>
+                </button>
+              ))}
+            </div>
+          )}
+          <p className="mt-2 text-[11.5px] text-faint">Checked against the description in Setup, each with quotes found word for word in the answer and the description. A model can misread an answer: check the quotes before acting on one.</p>
+        </div>
+      </div>
+    </Card>
   );
 }
 

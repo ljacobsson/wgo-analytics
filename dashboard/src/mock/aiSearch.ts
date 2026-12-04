@@ -1,6 +1,7 @@
 import type {
-  AiCitationReport, AiCompetitor, AiCompetitorEntity, AiCompetitorReport, AiExecutionStatus, AiModelChange, AiPrompt, AiPromptInput, AiPromptSuggestion, AiProviderId, AiRate, AiResponse, AiResponseCitation, AiSearchEstimate,
-  AiSearchExecution, AiSearchRun, AiSearchRunDetail, AiSearchSettings, AiSearchSettingsInput, AiSuggestionBatch, AiSuggestionState, AiVisibility, AiVisibilityMetrics,
+  AiAnalysis, AiAnalysisEstimate, AiCitationReport, AiCompetitor, AiCompetitorEntity, AiCompetitorReport, AiExecutionStatus, AiIssue, AiIssueReport, AiModelChange, AiPrompt, AiPromptInput,
+  AiPromptSuggestion, AiProviderId, AiRate, AiResponse, AiResponseCitation, AiSearchEstimate, AiSearchExecution, AiSearchRun, AiSearchRunDetail, AiSearchSettings, AiSearchSettingsInput,
+  AiSentiment, AiSuggestionBatch, AiSuggestionState, AiVisibility, AiVisibilityMetrics,
 } from '../api/contract';
 import { aiSearchOn, availableModels, LIST } from './aiSearchInstall';
 import { hash, rnd, uuidOf } from './rng';
@@ -19,6 +20,7 @@ const STEP_MS = 900;
 const MIN_ANSWERS = 5;
 const MAX_PROMPTS = 50;
 const BRAND = 'Acme Ceramics', HOST = 'shop.acme.example';
+const DESCRIPTION = 'Acme Ceramics makes handmade stoneware mugs and bowls, glazed in small batches in Malmö. Ships across the EU and to the UK, with free returns within 30 days.';
 
 interface Asked { id: string; text: string; topic: string | null; language: string | null; market: string | null }
 interface StoredRun {
@@ -27,7 +29,8 @@ interface StoredRun {
 }
 type Settings = Omit<AiSearchSettingsInput, 'competitors'> & { competitors: AiCompetitor[]; updatedBy: string | null; updatedAt: string | null };
 interface StoredBatch { id: string; at: number; requestedBy: string; count: number; suggestions: AiPromptSuggestion[]; dropped: number }
-interface ProjectState { settings: Settings; prompts: Array<AiPrompt & { deleted?: boolean }>; runs: StoredRun[]; suggestions?: StoredBatch[] }
+interface StoredAnalysis { id: string; at: number; requestedBy: string; from: number; to: number; classify: boolean }
+interface ProjectState { settings: Settings; prompts: Array<AiPrompt & { deleted?: boolean }>; runs: StoredRun[]; suggestions?: StoredBatch[]; analyses?: StoredAnalysis[] }
 
 const load = (): Record<string, ProjectState> => { try { return JSON.parse(localStorage.getItem(KEY) ?? '{}'); } catch { return {}; } };
 const save = (s: Record<string, ProjectState>) => localStorage.setItem(KEY, JSON.stringify(s));
@@ -53,14 +56,14 @@ function seed(pid: string, now: number): ProjectState {
   const demo = pid === 'prj_demo';
   const created = new Date(now - 30 * DAY).toISOString();
   const settings: Settings = {
-    enabled: demo, brand: demo ? BRAND : '', aliases: demo ? ['Acme'] : [], domains: demo ? [HOST] : [], description: '', markets: [], languages: [],
+    enabled: demo, brand: demo ? BRAND : '', aliases: demo ? ['Acme'] : [], domains: demo ? [HOST] : [], description: demo ? DESCRIPTION : '', markets: [], languages: [],
     location: demo ? { country: 'SE', city: 'Stockholm' } : null, segments: '',
     competitors: demo ? [
       { id: uuidOf(7, 1), name: 'Clayworks Studio', aliases: ['Clayworks'], domains: ['clayworks.example'] },
       { id: uuidOf(7, 2), name: 'Kiln & Co', aliases: [], domains: ['kilnandco.example'] },
     ] : [],
     providers: demo ? [{ provider: 'openai', model: 'gpt-5-mini', enabled: true }, { provider: 'openai', model: 'gpt-4.1-mini', enabled: true }] : [],
-    schedule: demo ? 'daily' : 'off', weekday: 1, hour: 7, tz: demo ? 'Europe/Stockholm' : tz(), projectCapUsd: demo ? 20 : null,
+    schedule: demo ? 'daily' : 'off', weekday: 1, hour: 7, tz: demo ? 'Europe/Stockholm' : tz(), projectCapUsd: demo ? 20 : null, classify: demo,
     updatedBy: demo ? 'owner@example.com' : null, updatedAt: demo ? created : null,
   };
   if (!demo) return { settings, prompts: [], runs: [] };
@@ -150,7 +153,9 @@ function answerOf(e: Exec, now: number): AiResponse {
   const items: Array<[string, string, string]> = [...others];
   const pos = mentioned ? Math.min(items.length, Math.floor(r(3) * r(3) * 4)) : -1; // early more often
   const ownPage = OWN_PAGES[hash(e.i) % OWN_PAGES.length];
-  if (mentioned) items.splice(pos, 0, [BRAND, HOST, 'Handmade stoneware mugs and bowls, glazed in small batches in Malmö; ships across the EU.']);
+  // now and then an answer gets the brand wrong (the classification finds it against the description)
+  const wrong = r(30) < 0.12;
+  if (mentioned) items.splice(pos, 0, [BRAND, HOST, wrong ? 'Handmade stoneware from a studio in Stockholm; ships within Sweden only.' : 'Handmade stoneware mugs and bowls, glazed in small batches in Malmö; ships across the EU.']);
   const citations: AiResponseCitation[] = [];
   const cite = (host: string, path: string, inline: boolean) => {
     const url = `https://${host}${path}`;
@@ -178,7 +183,10 @@ function answerOf(e: Exec, now: number): AiResponse {
   return {
     ...base, modelVersion: versionOf(e.model, e.run.at, now), status: 'ok', errorCode: null, text,
     costUsd: usdOf(e.model, u.input, u.output, u.searches), inputTokens: u.input, outputTokens: u.output, searchCalls: u.searches,
-    facts: { brandMentioned: rankIndex >= 0, brandCited: inlineFirst.some((c) => c.own && c.inline), brandRank: list && rankIndex >= 0 ? rankIndex + 1 : null, method: 'match', analysisVersion: 2, competitors: [] },
+    facts: {
+      brandMentioned: rankIndex >= 0, brandCited: inlineFirst.some((c) => c.own && c.inline), brandRank: list && rankIndex >= 0 ? rankIndex + 1 : null, method: 'match', analysisVersion: 2,
+      competitors: [], classification: null,
+    },
     citations: inlineFirst,
   };
 }
@@ -199,17 +207,51 @@ function competitorFacts(a: AiResponse, s: Settings): NonNullable<AiResponse['fa
     return {
       id: c.id, name: c.name, mentioned: has(text), rank: i >= 0 ? i + 1 : null,
       cited: a.citations.some((x) => x.inline && c.domains.some((d) => new URL(x.url).hostname.replace(/^www\./, '').endsWith(d))),
+      recommended: null, sentiment: null,
     };
   });
 }
 
+const CLASSIFY_MODEL = 'Claude Sonnet 5.5 on Amazon Bedrock', CLASSIFY_USD = 0.015;
+
+/** How the agents' model reads an answer, made up from its seed like the answer: recommended, tone, quotes and issues. */
+function classify(e: Exec, f: NonNullable<AiResponse['facts']>, text: string): NonNullable<AiResponse['facts']> {
+  const r = (k: number) => rnd(e.run.seed, e.i, 300 + k);
+  const tone = (rec: boolean, k: number): AiSentiment => (rec ? (r(k) < 0.9 ? 'positive' : 'mixed') : r(k) < 0.7 ? 'neutral' : r(k) < 0.9 ? 'mixed' : 'negative');
+  const competitors = f.competitors?.map((c) => {
+    if (!c.mentioned) return c;
+    const rec = c.rank != null ? c.rank <= 2 : r(c.name?.length ?? 1) < 0.4;
+    return { ...c, recommended: rec, sentiment: tone(rec, 20 + (c.name?.length ?? 0)) };
+  }) ?? null;
+  if (!f.brandMentioned) return { ...f, competitors, classification: { recommended: false, sentiment: null, confidence: null, evidence: [], issues: [] } };
+  const wrong = text.includes('ships within Sweden only');
+  const rec = !wrong && (f.brandRank != null ? f.brandRank <= 2 : r(1) < 0.55);
+  const issues: AiIssue[] = wrong ? [
+    { kind: 'inaccurate', claim: 'The answer says the studio is in Stockholm; the description says Malmö.', answerQuote: 'from a studio in Stockholm', sourceQuote: 'glazed in small batches in Malmö', confidence: 0.86 },
+    { kind: 'outdated', claim: 'The answer says it only ships within Sweden; it ships across the EU and to the UK.', answerQuote: 'ships within Sweden only', sourceQuote: 'Ships across the EU and to the UK', confidence: 0.81 },
+  ] : r(2) < 0.2 ? [
+    { kind: 'missing', claim: 'The answer leaves out the free returns, which matter when buying fragile items online.', answerQuote: null, sourceQuote: 'with free returns within 30 days', confidence: 0.64 },
+  ] : [];
+  return {
+    ...f, competitors,
+    classification: {
+      recommended: rec, sentiment: tone(rec, 3), confidence: Math.round((0.7 + r(4) * 0.25) * 100) / 100,
+      evidence: [wrong ? 'Handmade stoneware from a studio in Stockholm' : 'Handmade stoneware mugs and bowls, glazed in small batches in Malmö'], issues,
+    },
+  };
+}
+
+/** Whether answers show the model's reading: classifying is on, or a range was analysed with it. */
+const classifying = (s: ProjectState, now: number) => !!s.settings.classify || (s.analyses ?? []).some((a) => a.classify && now - a.at >= ANALYZE_MS);
+
 /** Every finished answer (oldest runs first), with competitors as the settings name them now. */
-function answers(s: Settings, runs: StoredRun[], now: number): AiResponse[] {
+function answers(s: Settings, runs: StoredRun[], now: number, classified = false): AiResponse[] {
   return runs.flatMap((run) => execsOf(run).filter((e) => ['done', 'failed'].includes(statusOf(e, now)))
     .map((e) => {
       const a = answerOf(e, now);
+      const facts = a.facts && { ...a.facts, competitors: competitorFacts(a, s) };
       return {
-        ...a, facts: a.facts && { ...a.facts, competitors: competitorFacts(a, s) },
+        ...a, facts: facts && classified ? classify(e, facts, a.text ?? '') : facts,
         citations: a.citations.map((c) => ({ ...c, competitorId: competitorIdOf(s, c.url) })),
       };
     }));
@@ -251,6 +293,7 @@ function metrics(rows: AiResponse[]): AiVisibilityMetrics {
     sourced: rate(a.filter((r) => r.citations.some((c) => c.own)).length, a.length),
     searched: rate(a.filter((r) => (r.searchCalls ?? 0) > 0).length, a.length),
     rank: { average: ranks.length ? Math.round((ranks.reduce((x, y) => x + y, 0) / ranks.length) * 100) / 100 : null, n: ranks.length },
+    recommended: rate(a.filter((r) => r.facts!.classification?.recommended).length, a.filter((r) => r.facts!.classification).length),
   };
 }
 
@@ -269,6 +312,7 @@ const LIMITATIONS = [
   'Answers come from the providers’ APIs with web search. The apps people use can answer differently: they know the person, remember earlier chats and may use other models.',
   'A mention is the brand’s name, an alias or a domain in the answer’s text, as written. A misspelling isn’t found, and a mention isn’t a recommendation: the answer may mention the brand to advise against it.',
   'A rank is only given when the answer is a numbered list.',
+  'Recommended, tone and possible inaccuracies are the agents’ model’s reading of each answer (when classifying is on in Setup), kept only with quotes found word for word in the answer. A model can misread an answer: check the quotes.',
   'Each question was asked once per run: answers vary from one asking to the next, so compare over several runs.',
 ];
 
@@ -290,6 +334,12 @@ function visibility(list: AiResponse[], qp: Q, now: number): AiVisibility {
       byModel: groups(rows, (r) => [r.provider, r.model] as const).map(([[provider, model], l]) => ({ provider, model, points: pointsOf(l) })),
     },
     modelChanges: modelChanges(rows),
+    classified: rows.filter((r) => r.status !== 'failed' && r.facts?.classification).length,
+    sentiment: Object.fromEntries((['positive', 'neutral', 'negative', 'mixed'] as AiSentiment[])
+      .map((x) => [x, rows.filter((r) => r.status !== 'failed' && r.facts?.classification?.sentiment === x).length])) as Record<AiSentiment, number>,
+    issues: [...rows].sort((a, b) => b.at.localeCompare(a.at)).flatMap((r) => (r.facts?.classification?.issues ?? []).map((i): AiIssueReport => ({
+      ...i, responseId: r.id, promptId: r.promptId, prompt: r.prompt, provider: r.provider, model: r.model, at: r.at,
+    }))).slice(0, 20),
     limitations: LIMITATIONS,
   };
 }
@@ -353,7 +403,7 @@ function competitorReport(s: Settings, list: AiResponse[], qp: Q, now: number): 
   const { w, rows } = scoped(list, qp, now);
   const a = rows.filter((r) => r.status !== 'failed' && r.facts?.competitors);
   const facts = (r: AiResponse, id: string) => (id === 'brand'
-    ? { mentioned: r.facts!.brandMentioned, cited: r.facts!.brandCited, rank: r.facts!.brandRank }
+    ? { mentioned: r.facts!.brandMentioned, cited: r.facts!.brandCited, rank: r.facts!.brandRank, recommended: r.facts!.classification?.recommended ?? null }
     : r.facts!.competitors!.find((c) => c.id === id) ?? null);
   const ids = ['brand', ...s.competitors.map((c) => c.id)];
   const mentions = (l: AiResponse[], id: string) => l.filter((r) => facts(r, id)?.mentioned).length;
@@ -365,6 +415,7 @@ function competitorReport(s: Settings, list: AiResponse[], qp: Q, now: number): 
     return {
       id, name, brand: id === 'brand', responses: seen.length, mentioned: rate(m, seen.length), cited: rate(seen.filter((r) => facts(r, id)!.cited).length, seen.length),
       rank: { average: ranks.length ? Math.round((ranks.reduce((x, y) => x + y, 0) / ranks.length) * 100) / 100 : null, n: ranks.length },
+      recommended: rate(seen.filter((r) => r.facts!.classification && facts(r, id)!.recommended).length, seen.filter((r) => r.facts!.classification).length),
       shareOfVoice: seen.length >= MIN_ANSWERS && all ? Math.round((m / all) * 1e4) / 1e4 : null,
       mentionedWithoutBrand: id === 'brand' ? 0 : seen.filter((r) => facts(r, id)!.mentioned && !r.facts!.brandMentioned).length,
     };
@@ -542,6 +593,64 @@ function suggestionsApi(s: ProjectState, email: string, method: string, id: stri
   throw new AiSearchMockError(405, 'Method not allowed');
 }
 
+// ---------------------------------------------------------------- analysing answers again
+
+const ANALYZE_MS = 6000;
+const mentionsAnyone = (a: AiResponse) => !!a.facts && (a.facts.brandMentioned || !!a.facts.competitors?.some((c) => c.mentioned));
+
+function analysisView(s: ProjectState, a: StoredAnalysis, now: number): AiAnalysis {
+  const list = answers(s.settings, s.runs, now).filter((r) => r.status !== 'failed' && Date.parse(r.at) >= a.from && Date.parse(r.at) < a.to);
+  const share = Math.min(1, (now - a.at) / ANALYZE_MS);
+  const done = Math.floor(list.length * share);
+  const classified = a.classify ? Math.floor(list.length * share) : 0;
+  const calls = a.classify ? Math.floor(list.filter(mentionsAnyone).length * share) : 0;
+  return {
+    id: a.id, kind: 'range', status: share < 1 ? 'running' : 'done', requestedBy: a.requestedBy, runId: null,
+    from: new Date(a.from).toISOString(), to: new Date(a.to).toISOString(), classify: a.classify, model: a.classify ? CLASSIFY_MODEL : null,
+    counts: { total: list.length, done, classified, skipped: 0, failed: 0 }, costUsd: a.classify ? Math.round(calls * CLASSIFY_USD * 1e4) / 1e4 : null, error: null,
+    createdAt: new Date(a.at).toISOString(), startedAt: new Date(a.at + 500).toISOString(), finishedAt: share < 1 ? null : new Date(a.at + ANALYZE_MS).toISOString(),
+  };
+}
+
+/** With classifying on, each of the latest finished runs had its answers classified. */
+function runAnalyses(s: ProjectState, now: number): AiAnalysis[] {
+  if (!s.settings.classify) return [];
+  return s.runs.map((run) => runOf(run, now)).filter((r) => r.finishedAt && r.counts.done).slice(-3).map((r) => {
+    const list = answers(s.settings, s.runs.filter((x) => x.id === r.id), now, true).filter((a) => a.status !== 'failed');
+    const at = Date.parse(r.finishedAt!) + 60e3;
+    return {
+      id: uuidOf(16, hash(at)), kind: 'run', status: now < at + 30e3 ? 'running' : 'done', requestedBy: null, runId: r.id, from: null, to: null, classify: true, model: CLASSIFY_MODEL,
+      counts: { total: list.length, done: list.length, classified: list.length, skipped: 0, failed: 0 }, costUsd: Math.round(list.filter(mentionsAnyone).length * CLASSIFY_USD * 1e4) / 1e4,
+      error: null, createdAt: new Date(at).toISOString(), startedAt: new Date(at).toISOString(), finishedAt: new Date(at + 30e3).toISOString(),
+    } satisfies AiAnalysis;
+  });
+}
+
+function analysesApi(s: ProjectState, email: string, method: string, id: string | undefined, body: unknown, qp: Q, now: number, commit: () => void) {
+  const list = (s.analyses ??= []);
+  if (method === 'GET' && id === 'estimate') {
+    const w = window(qp, now);
+    const classify = qp('classify') === '1';
+    const rows = answers(s.settings, s.runs, now).filter((r) => r.status !== 'failed' && Date.parse(r.at) >= w.from && Date.parse(r.at) < w.to);
+    const toClassify = classify ? rows.filter(mentionsAnyone).length : 0;
+    return { answers: rows.length, unavailable: 0, toClassify, estimateUsd: Math.round(toClassify * CLASSIFY_USD * 1e4) / 1e4, model: CLASSIFY_MODEL } satisfies AiAnalysisEstimate;
+  }
+  if (method === 'GET' && !id) {
+    return [...list.map((a) => analysisView(s, a, now)), ...runAnalyses(s, now)].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 10);
+  }
+  if (method === 'POST' && !id) {
+    if (!aiSearchOn()) throw new AiSearchMockError(409, 'AI search is off for this WGO: an admin turns it on on the AI search admin page');
+    if (!s.settings.brand) throw new AiSearchMockError(409, 'Name the brand in Setup first: answers are analysed for it');
+    if (list.some((a) => now - a.at < ANALYZE_MS)) throw new AiSearchMockError(409, 'Answers are being analysed again already');
+    const b = (body ?? {}) as { from?: string; to?: string; classify?: boolean };
+    const w = window((k) => (k === 'from' ? b.from : k === 'to' ? b.to : null), now);
+    const a: StoredAnalysis = { id: uuidOf(17, now), at: now, requestedBy: email, from: w.from, to: Math.min(w.to, now), classify: !!b.classify };
+    list.push(a); commit();
+    return analysisView(s, a, now);
+  }
+  throw new AiSearchMockError(405, 'Method not allowed');
+}
+
 // ---------------------------------------------------------------- the API
 
 function settingsView(s: ProjectState, now: number): AiSearchSettings {
@@ -550,7 +659,7 @@ function settingsView(s: ProjectState, now: number): AiSearchSettings {
   const spent = answers(s.settings, s.runs, now).filter((a) => a.at.startsWith(month)).reduce((x, a) => x + (a.costUsd ?? 0), 0)
     + (s.suggestions ?? []).filter((b) => new Date(b.at).toISOString().startsWith(month)).length * SUGGEST_COST;
   return {
-    ...input, installEnabled: aiSearchOn(), available: availableModels(),
+    ...input, classify: input.classify ?? false, installEnabled: aiSearchOn(), available: availableModels(), analysisModel: { label: CLASSIFY_MODEL, perAnswerUsd: CLASSIFY_USD },
     usage: { month, spentUsd: Math.round(spent * 100) / 100, capUsd: input.projectCapUsd }, suspended: null,
     nextRunAt: aiSearchOn() ? nextRunAt(s.settings, now) : null, updatedBy, updatedAt,
   };
@@ -579,6 +688,8 @@ function saveSettings(s: ProjectState, b: Partial<AiSearchSettingsInput>, email:
   if (b.brand !== undefined) n.brand = text(b.brand, 'The brand', 100);
   if (b.aliases !== undefined) n.aliases = b.aliases.map((a) => text(a, 'An alias', 100)).filter(Boolean).slice(0, 10);
   if (b.domains !== undefined) n.domains = [...new Set(b.domains.map(domain))];
+  if (b.description !== undefined) n.description = text(b.description, 'The description', 4000);
+  if (b.classify !== undefined) n.classify = !!b.classify;
   if (b.location !== undefined) n.location = b.location ? { country: country(b.location.country), ...(b.location.city?.trim() ? { city: text(b.location.city, 'The city', 100) } : {}) } : null;
   if (b.competitors !== undefined) {
     if (b.competitors.length > 20) throw new AiSearchMockError(400, 'competitors: at most 20');
@@ -656,6 +767,7 @@ export function aiSearchApi(pid: string, owner: boolean, email: string, method: 
   }
 
   if (what === 'suggestions') return suggestionsApi(s, email, method, id, action, body, qp, now, commit);
+  if (what === 'analyses') return analysesApi(s, email, method, id, body, qp, now, commit);
 
   if (what === 'runs') {
     const ids = qp('promptIds')?.split(',').filter(Boolean) ?? null;
@@ -686,7 +798,7 @@ export function aiSearchApi(pid: string, owner: boolean, email: string, method: 
   }
 
   if (method === 'GET' && !id && (what === 'responses' || what === 'visibility' || what === 'citations' || what === 'competitors')) {
-    const list = answers(s.settings, s.runs, now);
+    const list = answers(s.settings, s.runs, now, classifying(s, now));
     if (what === 'competitors') return competitorReport(s.settings, list, qp, now);
     if (what === 'visibility') return visibility(list, qp, now);
     if (what === 'citations') return citationReport(s.settings, list, qp, now);
