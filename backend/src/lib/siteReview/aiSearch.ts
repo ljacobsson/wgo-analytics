@@ -6,6 +6,7 @@ import { query } from '../db';
 import { listGoals } from '../goals';
 import { aiSearchOn } from '../installSettings';
 import { listFindings } from '../siteReviews';
+import { defang } from '../untrusted';
 import { TRAFFIC_DAYS } from './traffic';
 
 /**
@@ -36,8 +37,8 @@ export interface AiSearchBrief {
 
 export const rateText = (r: AiRate) => (r.denominator ? `${r.numerator}/${r.denominator}${r.rate === null ? '' : ` (${Math.round(r.rate * 100)}%)`}` : 'no answers');
 const pct = (v: number | null) => (v === null ? '–' : `${Math.round(v * 100)}%`);
-const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}… (cut)` : s);
-const quote = (s: string) => `"${s.replace(/\s+/g, ' ').trim()}"`;
+const cut = (s: string, n: number) => (s.length > n ? `${defang(s.slice(0, n))}… (cut)` : defang(s));
+const quote = (s: string) => `"${defang(s.replace(/\s+/g, ' ').trim())}"`;
 
 export function visibilityText(v: AiVisibility, c: AiCompetitorReport): string {
   if (!v.responses) return `No analysed answers from ${v.from.slice(0, 10)} to ${v.to.slice(0, 10)}${v.failed ? ` (${v.failed} questions weren't answered)` : ''}: nothing to say about AI visibility yet.`;
@@ -61,7 +62,7 @@ export function visibilityText(v: AiVisibility, c: AiCompetitorReport): string {
     `By question (question id: text):\n${v.byPrompt.slice(0, QUESTIONS).map((p) => `- ${p.promptId}: ${quote(p.prompt)}: ${p.responses} answers; brand mentioned ${rateText(p.mentioned)}, cited ${rateText(p.cited)}`).join('\n')}`,
     v.modelChanges.length ? `Model changes (a rate can move because the model did): ${v.modelChanges.map((m) => `${m.at.slice(0, 10)} ${m.provider}/${m.model} ${m.kind === 'version' ? `${m.from} → ${m.to}` : 'first asked'}`).join('; ')}` : '',
     v.issues.length
-      ? `<ai_answers>\nPossible inaccuracies about the brand (a model's reading of answers against the brand's description, with quotes):\n${v.issues.slice(0, 10).map((i) => `- ${i.kind}: ${i.claim}${i.answerQuote ? `; the answer says ${quote(i.answerQuote)}` : ''}; the description says ${quote(i.sourceQuote)} (answer ${i.responseId})`).join('\n')}\n</ai_answers>`
+      ? `<ai_answers>\nPossible inaccuracies about the brand (a model's reading of answers against the brand's description, with quotes):\n${v.issues.slice(0, 10).map((i) => `- ${i.kind}: ${defang(i.claim)}${i.answerQuote ? `; the answer says ${quote(i.answerQuote)}` : ''}; the description says ${quote(i.sourceQuote)} (answer ${i.responseId})`).join('\n')}\n</ai_answers>`
       : '',
     `Limits of these numbers: ${v.limitations.join(' ')}`,
   ];
@@ -76,7 +77,7 @@ export function answersText(list: AiResponse[]): string {
     return [
       `Answer ${i + 1} (${a.id}): ${a.provider}/${a.model}, ${a.at.slice(0, 16).replace('T', ' ')}, to ${quote(a.prompt)}${a.topic ? ` [topic ${a.topic}]` : ''}`,
       f ? `Found: brand ${f.brandMentioned ? 'mentioned' : 'not mentioned'}, ${f.brandCited ? 'the site cited' : 'the site not cited'}${f.brandRank ? `, place ${f.brandRank}` : ''}; competitors: ${rivals?.length ? rivals.join(', ') : 'none'}` : 'Not analysed.',
-      a.citations.length ? `Sources:\n${a.citations.slice(0, 12).map((c) => `  ${c.position}. ${c.url} (${c.own ? 'the site' : c.competitorId ? 'a competitor' : 'other'}, ${c.inline ? 'cited in the text' : 'consulted'})`).join('\n')}` : 'No sources.',
+      a.citations.length ? `Sources:\n${a.citations.slice(0, 12).map((c) => `  ${c.position}. ${defang(c.url)} (${c.own ? 'the site' : c.competitorId ? 'a competitor' : 'other'}, ${c.inline ? 'cited in the text' : 'consulted'})`).join('\n')}` : 'No sources.',
       `Text:\n${a.text ? cut(a.text, ANSWER_MAX) : `(none: ${a.status})`}`,
     ].join('\n');
   });
@@ -87,8 +88,8 @@ export function citationsText(r: Awaited<ReturnType<typeof AIM.citations>>): str
   if (!r.responses) return 'No answers in the window.';
   return [
     `From ${r.from.slice(0, 10)} to ${r.to.slice(0, 10)}, ${r.citing} of ${r.responses} answers cited or consulted sources.`,
-    `<ai_answers>\nMost cited sites:\n${r.domains.slice(0, DOMAINS).map((d) => `- ${d.host} (${d.own ? 'the site' : d.competitor ? `competitor ${d.competitor}` : 'other'}): ${d.responses} answers, cited in the text in ${d.inline}`).join('\n')}`,
-    `The site's pages they cite:\n${r.ownPages.slice(0, DOMAINS).map((p) => `- ${p.path}${p.title ? ` "${p.title}"` : ''}: ${p.responses} answers, in the text in ${p.inline}`).join('\n') || '(none)'}\n</ai_answers>`,
+    `<ai_answers>\nMost cited sites:\n${r.domains.slice(0, DOMAINS).map((d) => `- ${defang(d.host)} (${d.own ? 'the site' : d.competitor ? `competitor ${d.competitor}` : 'other'}): ${d.responses} answers, cited in the text in ${d.inline}`).join('\n')}`,
+    `The site's pages they cite:\n${r.ownPages.slice(0, DOMAINS).map((p) => `- ${defang(p.path)}${p.title ? ` ${quote(p.title)}` : ''}: ${p.responses} answers, in the text in ${p.inline}`).join('\n') || '(none)'}\n</ai_answers>`,
     r.competitors.length ? `Competitors' sites: ${r.competitors.map((c) => `${c.name} in ${c.responses} answers`).join(', ')}` : '',
   ].filter(Boolean).join('\n\n');
 }
