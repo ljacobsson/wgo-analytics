@@ -12,6 +12,7 @@ import { forgetFileLists } from '../store/cache';
 import { rawQuery } from '../store/duck';
 import { latest, latestCitations } from './metrics';
 import { doneKey } from './opportunities';
+import { measureOutcomes } from './outcomes';
 import { redactSecrets } from './redact';
 
 /**
@@ -476,6 +477,8 @@ export async function runOpportunityChecks(pid: string, checkId: string, o: { fe
         `UPDATE site_findings SET status = 'resolved', status_by = NULL, status_note = 'Not found by a later AI search check', status_at = now(), last_review_id = $3
           WHERE project_id = $1 AND id = ANY($2::uuid[]) AND status = 'open'`, [pid, gone, checkId]);
     }
+    // deployed changes: their answers before and after, now with this run's
+    await measureOutcomes(pid, now).catch((err) => console.warn(JSON.stringify({ msg: 'measuring ai search outcomes failed', projectId: pid, error: redactSecrets(String(err)) })));
     return tally;
   } finally {
     await setJobState(doneKey(pid), new Date()).catch(() => undefined);

@@ -9,7 +9,8 @@ import { mockSite } from './site';
  * public site yet. A crawl plays out over ~9 seconds and a review over ~14 seconds, then both are done.
  */
 
-const KEY = 'wgo-mock-site-review-4';
+const KEY = 'wgo-mock-site-review-5';
+const rate = (numerator: number, denominator: number) => ({ numerator, denominator, rate: denominator >= 5 ? Math.round((numerator / denominator) * 1e4) / 1e4 : null });
 const DAY = 86400e3;
 const CRAWL_MS = 9_000;
 const REVIEW_MS = 14_000;
@@ -174,9 +175,24 @@ function aiFindings(pid: string, f: MakeFinding): SiteFinding[] {
       'These crawlers fetch pages so the assistants can answer from them and cite them:\n- OAI-SearchBot (ChatGPT search): the whole site\n- PerplexityBot (Perplexity search): the whole site',
       'Let these crawlers in (robots.txt: their own User-agent group with Allow: /, or take them out of the rule that blocks them), unless keeping them out is intended. They aren’t the training crawlers (GPTBot, ClaudeBot): those can stay blocked.',
       2, {
-        ...run, status: 'done', statusNote: 'Its pull request was merged', statusAt: ago(3 * DAY), refs: { responses: [], prompts: [], metrics: { crawlers: 2, wholeSite: 2 } },
+        ...run, status: 'done', statusNote: 'Its pull request was merged', statusAt: ago(31 * DAY), refs: { responses: [], prompts: [], metrics: { crawlers: 2, wholeSite: 2 } },
         fix: { runId: 'demo-ai-1', status: 'pr_opened', prUrl: 'https://github.com/acme/storefront/pull/57', prNumber: 57, prState: 'merged' },
-        outcome: { runId: 'demo-ai-1', prNumber: 57, prUrl: 'https://github.com/acme/storefront/pull/57', mergedAt: ago(3 * DAY), deployedAt: ago(3 * DAY - 2 * 3600e3), release: '2026.12.01-3', basis: 'release' },
+        outcome: {
+          runId: 'demo-ai-1', prNumber: 57, prUrl: 'https://github.com/acme/storefront/pull/57', mergedAt: ago(31 * DAY), deployedAt: ago(30 * DAY), release: '2026.11.04-1', basis: 'release',
+          measurement: {
+            measuredAt: ago(2 * 3600e3), final: true, days: 28, before: { from: ago(58 * DAY), to: ago(30 * DAY) }, after: { from: ago(30 * DAY), to: ago(2 * DAY) },
+            metric: 'sourced', scope: 'all', target: { questions: 12, before: rate(41, 268), after: rate(83, 274) }, control: null, verdict: 'improved', z: 4.12,
+            confounders: {
+              modelChanges: [{ at: ago(19 * DAY), kind: 'version', provider: 'openai', model: 'gpt-5-mini', from: '2026-08-07', to: '2026-11-12' }],
+              questionEdits: { added: 1, removed: 0, edited: 0, target: 0 },
+            },
+            visits: {
+              goal: { id: 'g_signup', name: 'Signed up' }, page: null,
+              before: { days: 14, sessions: 96, conversions: 4, pageSessions: null, pageConversions: null, allSessions: 15_120 },
+              after: { days: 14, sessions: 171, conversions: 9, pageSessions: null, pageConversions: null, allSessions: 15_480 },
+            },
+          },
+        },
       }),
     f('fnd_ai_4', 'ai_visibility', 'medium', '/pricing', '/pricing converts, but AI answers never cite it',
       '46 visits that started on /pricing in the last 14 days converted (any goal), of 610. Of 312 answers in the last 30 days, 118 cited the site’s pages, none this one.',
@@ -185,7 +201,18 @@ function aiFindings(pid: string, f: MakeFinding): SiteFinding[] {
     f('fnd_ai_5', 'ai_visibility', 'medium', '/blog', '/blog shows next to no text without JavaScript',
       'Fetched without running JavaScript, as the assistants’ crawlers read it, /blog has 4 words of text; the rest is drawn by scripts.',
       'Render the page’s main content on the server (server-side rendering or static generation), so crawlers that don’t run JavaScript can read and cite it.',
-      1, { ...run, status: 'resolved', statusNote: 'Not found by a later AI search check', statusAt: ago(5 * 3600e3), refs: { responses: [], prompts: [], metrics: { words: 4 } } }),
+      1, {
+        ...run, status: 'resolved', statusNote: 'Not found by a later AI search check', statusAt: ago(5 * 3600e3), refs: { responses: [], prompts: [], metrics: { words: 4 } },
+        fix: { runId: 'demo-ai-2', status: 'pr_opened', prUrl: 'https://github.com/acme/storefront/pull/61', prNumber: 61, prState: 'merged' },
+        outcome: {
+          runId: 'demo-ai-2', prNumber: 61, prUrl: 'https://github.com/acme/storefront/pull/61', mergedAt: ago(7 * DAY), deployedAt: ago(6 * DAY + 3 * 3600e3), release: '2026.11.28-2', basis: 'release',
+          measurement: {
+            measuredAt: ago(5 * 3600e3), final: false, days: 6, before: { from: ago(12 * DAY), to: ago(6 * DAY) }, after: { from: ago(6 * DAY), to: ago(0) },
+            metric: 'page', scope: 'all', target: { questions: 12, before: rate(0, 58), after: rate(2, 61) }, control: null, verdict: 'too_early', z: null,
+            confounders: { modelChanges: [], questionEdits: { added: 0, removed: 0, edited: 0, target: 0 } }, visits: null,
+          },
+        },
+      }),
   ];
 }
 

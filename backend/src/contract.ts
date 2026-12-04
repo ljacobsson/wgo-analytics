@@ -353,12 +353,15 @@ export interface DestinationInput {
 //   match:       every new row matching `filters` (checked as data arrives)
 //   site_review: a site review finished (scope 'events', no filters, no metric or window); `condition`
 //                { reviews: 'done' } notifies about finished reviews, { reviews: 'all' } about failed ones too
+//   ai_visibility: an AI visibility finding's before/after measurement is final (scope 'events', no filters, metric or
+//                window); `condition` { outcomes: 'all' } notifies about every one, { outcomes: 'changes' } only when
+//                answers improved or regressed
 //   threshold: a number over the last `windowMinutes` crosses a value (checked every minute)
 //   anomaly:   a number over the last `windowMinutes` is unusual for that time of day, compared with the same window
 //              on each of the previous 7 days (checked every minute)
 // threshold and anomaly notify when they start firing and when they resolve; the cooldown is the least time between
 // two "firing" notifications.
-export type TriggerKind = 'match' | 'threshold' | 'anomaly' | 'site_review';
+export type TriggerKind = 'match' | 'threshold' | 'anomaly' | 'site_review' | 'ai_visibility';
 export type TriggerAgg = 'count' | 'sessions' | 'session_rate' | 'avg' | 'p75' | 'p95';
 export interface TriggerMetric {
   agg: TriggerAgg; // count of matching rows; sessions with a match; share of all sessions with a match (events, 0..1);
@@ -368,7 +371,8 @@ export interface TriggerMetric {
 export type TriggerCondition =
   | { op: 'above' | 'below'; value: number } // threshold ("below 1" over 30 minutes: nothing arrived)
   | { direction: 'up' | 'down' | 'either'; sensitivity: 'low' | 'medium' | 'high' } // anomaly
-  | { reviews: 'done' | 'all' }; // site_review: finished reviews, or failed ones too
+  | { reviews: 'done' | 'all' } // site_review: finished reviews, or failed ones too
+  | { outcomes: 'all' | 'changes' }; // ai_visibility: every final measurement, or only improved and regressed ones
 export const TRIGGER_WINDOWS = [5, 15, 30, 60, 360, 1440] as const;
 
 // A trigger's own Slack message: Slack Block Kit blocks (https://api.slack.com/block-kit, max 50; header, section,
@@ -404,6 +408,13 @@ export const SLACK_TEMPLATE_VARIABLES: ReadonlyArray<{ name: string; description
   { name: 'review.overview', description: 'The agent’s overview of the review (Markdown, may be long)', kinds: ['site_review'] },
   { name: 'review.error', description: 'Why a failed review failed', kinds: ['site_review'] },
   { name: 'findings_list', description: 'The new findings (up to 5, most important first), one bullet each', kinds: ['site_review'] },
+  { name: 'outcome.verdict', description: 'improved, no_clear_change, regressed or too_few_answers', kinds: ['ai_visibility'] },
+  { name: 'outcome.summary', description: 'What the answers did before and after the change, and what else changed meanwhile', kinds: ['ai_visibility'] },
+  { name: 'finding.title', description: 'The finding the change was for', kinds: ['ai_visibility'] },
+  { name: 'finding.path', description: 'Its page, or / for the whole site', kinds: ['ai_visibility'] },
+  { name: 'pr.number', description: 'The merged pull request’s number', kinds: ['ai_visibility'] },
+  { name: 'pr.url', description: 'The merged pull request', kinds: ['ai_visibility'] },
+  { name: 'release', description: 'The release it went out with (empty when the site sends none)', kinds: ['ai_visibility'] },
 ];
 
 export interface TriggerInput {
@@ -480,6 +491,20 @@ export interface TriggerWebhookPayload {
   baseline?: TriggerStatus['baseline'];
   explanation?: string; // events count metrics: what the change comes from (see GET /explain)
   siteReview?: SiteReviewNotice; // site_review triggers (events is then empty; url links to the review)
+  aiOutcome?: AiOutcomeNotice; // ai_visibility triggers (events is then empty; url links to the opportunities)
+}
+/** A final before/after measurement of an AI visibility finding, as an ai_visibility trigger reports it. */
+export interface AiOutcomeNotice {
+  findingId: string;
+  title: string;
+  path: string;
+  prNumber: number;
+  prUrl: string;
+  deployedAt: string;
+  release: string | null;
+  verdict: AiOutcomeMeasurement['verdict'];
+  summary: string; // plain text: the numbers before and after, the control questions and what else changed
+  measurement: AiOutcomeMeasurement;
 }
 /** A finished site review, as a site_review trigger reports it. */
 export interface SiteReviewNotice {
@@ -2844,6 +2869,41 @@ export interface SiteFindingOutcome {
   deployedAt: string | null; // null: waiting for the first release after the merge
   release: string | null; // the web release it went out with
   basis: 'release' | 'no_releases' | 'no_new_release' | null; // how deployedAt was found; null while waiting
+  measurement?: AiOutcomeMeasurement | null; // ai_visibility findings, once deployed: AI answers before and after
+}
+
+/**
+ * AI answers before and after a deployed change (an ai_visibility finding), measured after each AI search run until
+ * both windows are 28 days long. The windows are equal and either side of the deployment. The verdict compares the
+ * finding's own questions with control questions in topics the change didn't target (difference in differences, 95%);
+ * it says what changed after the change, never that the change caused it.
+ */
+export interface AiOutcomeMeasurement {
+  measuredAt: string;
+  final: boolean; // both windows reached 28 days: not measured again
+  days: number; // each window's length so far
+  before: { from: string; to: string };
+  after: { from: string; to: string };
+  metric: 'mentioned' | 'sourced' | 'page'; // the answers counted: naming the brand, citing or consulting the site, citing the finding's page
+  scope: 'questions' | 'all'; // the finding's own questions, or all of them (it wasn't about particular questions)
+  target: AiOutcomeSide;
+  control: AiOutcomeSide | null; // questions in topics the change didn't target; null: none (scope 'all', or no such questions)
+  verdict: 'improved' | 'no_clear_change' | 'regressed' | 'too_early' | 'too_few_answers';
+  z: number | null; // the test statistic behind the verdict; null with too_early or too_few_answers
+  confounders: {
+    modelChanges: AiModelChange[]; // new models and versions in either window: answers can change because the model did
+    questionEdits: { added: number; removed: number; edited: number; target: number }; // questions added, deleted or edited (or switched on or off) in the windows; target: of the finding's own
+  };
+  visits: { before: AiOutcomeVisits | null; after: AiOutcomeVisits | null; goal: { id: string; name: string } | null; page: string | null } | null; // up to 14 days either side, within the raw data kept
+}
+export interface AiOutcomeSide { questions: number; before: AiRate; after: AiRate }
+export interface AiOutcomeVisits {
+  days: number; // days of raw data counted
+  sessions: number; // visits from AI assistants
+  conversions: number | null; // …converting to the goal (null: no goal)
+  pageSessions: number | null; // …starting on the finding's page (null: not one page)
+  pageConversions: number | null;
+  allSessions: number; // all visits, for the overall trend
 }
 // GET   /api/projects/{pid}/site-review/findings?status=open&category&reviewId&ids=a,b -> SiteFinding[] (severity, then impact)
 // PATCH /api/projects/{pid}/site-review/findings SiteFindingsUpdate -> SiteFinding[]  (any member)

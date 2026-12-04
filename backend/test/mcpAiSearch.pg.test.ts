@@ -203,6 +203,39 @@ d('MCP AI search tools (PostgreSQL)', async () => {
     expect(c.data.competitors).toEqual([expect.objectContaining({ name: 'Rival', responses: 1, inline: 1 })]);
   });
 
+  it('explains a deployed AI visibility finding before and after, with findingId', async () => {
+    const insert = async (category: string, outcome: object | null) => {
+      const id = randomUUID();
+      await query(`INSERT INTO site_findings (project_id, id, key, review_id, last_review_id, category, severity, path, title, evidence, suggestion, impact, source, status, outcome)
+                   VALUES ($1, $2, $3, $4, $4, $5, 'high', '/', 'AI answers about Clubs name Rival', 'e', 's', 1, 'ai_search', 'done', $6)`,
+      [pid, id, `t:${id}`, randomUUID(), category, outcome && JSON.stringify(outcome)]);
+      return id;
+    };
+    const r = (numerator: number, denominator: number) => ({ numerator, denominator, rate: numerator / denominator });
+    const deployment = { runId: randomUUID(), prNumber: 57, prUrl: 'https://github.com/acme/site/pull/57', mergedAt: '2026-10-01T10:00:00.000Z', deployedAt: '2026-10-01T12:00:00.000Z', release: '1.4.0', basis: 'release' };
+    const measurement = {
+      measuredAt: '2026-11-02T00:00:00.000Z', final: true, days: 28, before: { from: '2026-09-03T12:00:00.000Z', to: '2026-10-01T12:00:00.000Z' }, after: { from: '2026-10-01T12:00:00.000Z', to: '2026-10-29T12:00:00.000Z' },
+      metric: 'mentioned', scope: 'questions', target: { questions: 2, before: r(3, 30), after: r(18, 30) }, control: { questions: 1, before: r(5, 15), after: r(6, 15) },
+      verdict: 'improved', z: 3.9, confounders: { modelChanges: [], questionEdits: { added: 0, removed: 0, edited: 0, target: 0 } }, visits: null,
+    };
+    const measured = await insert('ai_visibility', { ...deployment, measurement });
+    const waiting = await insert('ai_visibility', { ...deployment, deployedAt: null, basis: null });
+    const unmerged = await insert('ai_visibility', null);
+    const typo = await insert('language', null);
+
+    const m = await tool('get_ai_visibility', { projectId: pid, findingId: measured });
+    expect(m.isError).toBe(false);
+    expect(m.data).toMatchObject({ finding: { id: measured, path: '/' }, deployment: { prNumber: 57, release: '1.4.0' }, measurement: { verdict: 'improved', days: 28 } });
+    expect(m.data.summary).toMatch(/^Improved after the deployment\. Of the answers to the finding's 2 questions, 60% named Pingis in the 28 days after/);
+    expect(m.data.summary).toContain('not that the change caused it');
+    expect((await tool('get_ai_visibility', { projectId: pid, findingId: waiting })).data).toMatchObject({ measurement: null, summary: 'Waiting for the first release after the merge.' });
+    expect((await tool('get_ai_visibility', { projectId: pid, findingId: unmerged })).data).toMatchObject({ outcome: null, note: expect.stringMatching(/No GitHub Agent pull request/) });
+    expect((await tool('get_ai_visibility', { projectId: pid, findingId: typo })).text).toMatch(/isn’t about AI visibility/);
+    expect((await tool('get_ai_visibility', { projectId: pid, findingId: randomUUID() })).text).toMatch(/No finding/);
+    expect((await tool('get_ai_visibility', { projectId: pid, findingId: measured }, STRANGER)).isError).toBe(true);
+    await query('DELETE FROM site_findings WHERE project_id = $1', [pid]);
+  });
+
   it('answers nothing to someone outside the project', async () => {
     for (const name of ['get_ai_visibility', 'list_ai_prompts', 'list_ai_responses', 'get_ai_citations', 'start_ai_visibility_check']) {
       const r = await tool(name, { projectId: pid }, STRANGER);

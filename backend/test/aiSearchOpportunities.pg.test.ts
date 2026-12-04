@@ -10,7 +10,7 @@
 import { randomUUID } from 'node:crypto';
 import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from 'aws-lambda';
 import { Client } from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { FetchText } from '../src/lib/siteReview/browser';
 
 const BASE = process.env.DATABASE_URL;
@@ -247,6 +247,97 @@ d('AI search opportunities (PostgreSQL)', async () => {
       const s = await AIO.status(pid);
       if (s.checkedAt && s.startedAt && s.checkedAt >= s.startedAt) break;
       await new Promise((r) => setTimeout(r, 200));
+    }
+  });
+
+  it('measures deployed changes before and after, against control questions, and notifies once final', async () => {
+    const OUT = await import('../src/lib/aiSearch/outcomes');
+    const T = await import('../src/lib/triggers');
+    const p2 = (await call('POST', '/api/projects', { name: 'Mugs' })).body.id as string;
+    expect((await call('PATCH', `/api/projects/${p2}/ai-search/settings`, { brand: 'Acme', domains: ['acme.test'] })).status).toBe(200);
+    const MUGS = randomUUID(), MUGS2 = randomUUID(), CARE = randomUUID(), LATE = randomUUID();
+    const D = now - 30 * DAY; // deployed 30 days ago: both windows are 28 days, final
+    await query(`INSERT INTO ai_search_prompts (project_id, id, text, topic, source, created_at, updated_at) VALUES
+      ($1, $2, 'Best stoneware mugs?', 'Mugs', 'manual', $6, $6), ($1, $3, 'Mugs that keep coffee hot?', 'mugs', 'manual', $6, $7),
+      ($1, $4, 'How to care for glaze?', 'Care', 'manual', $6, $6), ($1, $5, 'Mug gift ideas?', 'Gifts', 'manual', $8, $8)`,
+    [p2, MUGS, MUGS2, CARE, LATE, new Date(now - 90 * DAY), new Date(D + 3 * DAY), new Date(D + 2 * DAY)]);
+    // answers: the mugs questions name Acme in 3 of 30 before and 18 of 30 after; care stays at about a third; gifts
+    // was only asked after; gpt-5-mini changed version at the deployment; 10 answers after cite /mugs
+    const rows: Array<{ project_id: string } & Record<string, unknown>> = [], cites: Array<{ project_id: string } & Record<string, unknown>> = [];
+    const ask = (prompt: string, topic: string, at: number, brand: boolean, version: string, cite?: string) => {
+      const id = randomUUID();
+      rows.push({
+        project_id: p2, ts: new Date(at), id, run_id: randomUUID(), prompt_id: prompt, prompt: 'q', topic, language: null, market: null,
+        provider: 'openai', model: 'gpt-5-mini', model_version: version, status: 'ok', error_code: null, text: 'a', search_config: null,
+        input_tokens: 1, output_tokens: 1, search_calls: 1, cost_usd: 0.01, latency_ms: 1, analysis_version: 2,
+        brand_mentioned: brand ? 1 : 0, brand_cited: 0, brand_rank: null, citation_count: cite ? 1 : 0, entities: [{ id: 'brand', mentioned: brand, cited: false, rank: null }],
+      });
+      if (cite) {
+        const u = new URL(cite);
+        cites.push({ project_id: p2, ts: new Date(at), id: randomUUID(), response_id: id, prompt_id: prompt, topic, provider: 'openai', model: 'gpt-5-mini', url: cite, host: u.hostname, path: u.pathname, title: null, position: 1, inline: 1, own: 1, competitor_id: null });
+      }
+    };
+    for (let i = 0; i < 15; i++) {
+      const before = D - 27 * DAY + i * DAY, after = D + DAY + i * DAY;
+      ask(MUGS, 'Mugs', before, i < 2, '2026-08'); ask(MUGS2, 'mugs', before + HOUR, i < 1, '2026-08');
+      ask(MUGS, 'Mugs', after, i < 9, '2026-11', i < 10 ? 'https://acme.test/mugs/' : undefined); ask(MUGS2, 'mugs', after + HOUR, i < 9, '2026-11');
+      ask(CARE, 'Care', before + 2 * HOUR, i < 5, '2026-08'); ask(CARE, 'Care', after + 2 * HOUR, i < 6, '2026-11');
+      ask(LATE, 'Gifts', after + 3 * HOUR, true, '2026-11');
+    }
+    await writeRows('ai_responses', rows);
+    await writeRows('ai_citations', cites);
+
+    // the findings: a topic gap and a page, both deployed 30 days ago; one deployed 5 days ago; one not deployed yet
+    const finding = async (o: { path: string; source: string; refs: object | null; deployedAt: number | null; category?: string }) => {
+      const id = randomUUID();
+      const outcome = { runId: randomUUID(), prNumber: 57, prUrl: 'https://github.com/acme/site/pull/57', mergedAt: new Date((o.deployedAt ?? now) - HOUR).toISOString(),
+        deployedAt: o.deployedAt === null ? null : new Date(o.deployedAt).toISOString(), release: o.deployedAt === null ? null : '1.4.0', basis: o.deployedAt === null ? null : 'release' };
+      await query(`INSERT INTO site_findings (project_id, id, key, review_id, last_review_id, category, severity, path, title, evidence, suggestion, impact, source, status, refs, outcome)
+                   VALUES ($1, $2, $3, $4, $4, $5, 'high', $6, $7, 'e', 's', 1, $8, 'done', $9, $10)`,
+      [p2, id, `t:${id}`, randomUUID(), o.category ?? 'ai_visibility', o.path, `About ${o.path}`, o.source, o.refs && JSON.stringify(o.refs), JSON.stringify(outcome)]);
+      return id;
+    };
+    const gap = await finding({ path: '/', source: 'ai_search', refs: { responses: [], prompts: [MUGS, MUGS2], metrics: { answers: 30, brandAnswers: 3, competitorAnswers: 20 } }, deployedAt: D });
+    const page = await finding({ path: '/mugs', source: 'agent', refs: null, deployedAt: D });
+    const recent = await finding({ path: '/', source: 'ai_search', refs: { responses: [], prompts: [CARE], metrics: { answers: 10, brandAnswers: 3 } }, deployedAt: now - 5 * DAY });
+    const waiting = await finding({ path: '/', source: 'ai_search', refs: null, deployedAt: null });
+    const typo = await finding({ path: '/', source: 'agent', refs: null, deployedAt: D, category: 'language' });
+
+    const sent: string[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (_u: string | URL, init?: RequestInit) => { sent.push(String(init?.body)); return new Response('ok', { status: 200 }); }));
+    try {
+      await T.createTrigger(p2, OWNER, { name: 'AI outcomes', kind: 'ai_visibility', filters: [], destination: { type: 'webhook', url: 'https://example.com/outcomes' }, cooldownSeconds: 0 }, 'https://wgo.example.com');
+      expect(await OUT.measureOutcomes(p2, now)).toEqual({ measured: 3, final: 2 });
+      const get = async (id: string) => (await call('GET', `/api/projects/${p2}/site-review/findings`, undefined, OWNER, { ids: id, status: 'all' })).body[0];
+
+      const g = (await get(gap)).outcome.measurement;
+      expect(g).toMatchObject({
+        final: true, days: 28, metric: 'mentioned', scope: 'questions', verdict: 'improved',
+        target: { questions: 2, before: { numerator: 3, denominator: 30 }, after: { numerator: 18, denominator: 30 } },
+        control: { questions: 1, before: { numerator: 5, denominator: 15 }, after: { numerator: 6, denominator: 15 } }, // care; not gifts (one window), not the other mugs question
+        confounders: { questionEdits: { added: 1, removed: 0, edited: 1, target: 1 } },
+      });
+      expect(g.before.to).toBe(new Date(D).toISOString());
+      expect(g.confounders.modelChanges).toEqual([expect.objectContaining({ kind: 'version', model: 'gpt-5-mini', from: '2026-08', to: '2026-11' })]);
+      expect(g.z).toBeGreaterThan(1.96);
+
+      // a page, all questions, no control: /mugs/ in the citations counts as /mugs
+      expect((await get(page)).outcome.measurement).toMatchObject({
+        metric: 'page', scope: 'all', control: null, verdict: 'improved', target: { questions: 3, before: { numerator: 0, denominator: 45 }, after: { numerator: 10, denominator: 45 } },
+      });
+      expect((await get(recent)).outcome.measurement).toMatchObject({ final: false, days: 5, verdict: 'too_early', z: null });
+      expect((await get(waiting)).outcome.measurement).toBeUndefined();
+      expect((await get(typo)).outcome.measurement).toBeUndefined();
+
+      // the final ones were reported once, and aren't measured again
+      const notices = sent.map((b) => JSON.parse(b) as { aiOutcome: { findingId: string; verdict: string; summary: string } });
+      expect(notices.map((n) => n.aiOutcome.findingId).sort()).toEqual([gap, page].sort());
+      expect(notices.find((n) => n.aiOutcome.findingId === gap)!.aiOutcome.summary).toContain('Of the answers to the finding\'s 2 questions, 60% named Acme in the 28 days after the deployment and 10% in the 28 days before (18/30, was 3/30).');
+      expect(await OUT.measureOutcomes(p2, now + HOUR)).toEqual({ measured: 1, final: 0 });
+      expect(sent).toHaveLength(2);
+
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 });

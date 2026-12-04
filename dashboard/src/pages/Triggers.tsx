@@ -86,7 +86,7 @@ export function describeAggregate(t: Pick<Trigger, 'metric' | 'condition' | 'win
   const what = m.agg === 'count' ? `matching ${SCOPE_ROWS[t.scope]}s` : m.agg === 'sessions' ? 'sessions with a match' : m.agg === 'session_rate' ? 'share of sessions with a match' : `${m.agg} of ${m.field}`;
   const c = t.condition;
   const v = (n: number) => (m.agg === 'session_rate' ? `${+(n * 100).toFixed(2)}%` : String(n));
-  if ('reviews' in c) return '';
+  if ('reviews' in c || 'outcomes' in c) return '';
   const cond = 'op' in c ? `${c.op} ${v(c.value)}` : `unusually ${c.direction === 'up' ? 'high' : c.direction === 'down' ? 'low' : 'high or low'}`;
   return `Fires when the ${what} over ${windowLabel(t.windowMinutes)} is ${cond}`;
 }
@@ -97,9 +97,16 @@ const reviewsOf = (t: Pick<Trigger, 'condition'>): 'done' | 'all' => (t.conditio
 const describeReviewTrigger = (t: Pick<Trigger, 'condition'>) =>
   reviewsOf(t) === 'all' ? 'Fires when a site review finishes or fails' : 'Fires when a site review finishes';
 
+const OUTCOME_NAME = 'AI search change measured';
+const outcomesOf = (t: Pick<Trigger, 'condition'>): 'all' | 'changes' => (t.condition && 'outcomes' in t.condition ? t.condition.outcomes : 'all');
+const describeOutcomeTrigger = (t: Pick<Trigger, 'condition'>) =>
+  outcomesOf(t) === 'changes'
+    ? 'Fires when AI answers improved or got worse in the 28 days after a GitHub Agent change for AI visibility was deployed'
+    : 'Fires when the 28-day before/after measurement of a GitHub Agent change for AI visibility is done';
+
 function TriggerDialog({ open, initial, prefill, onClose }: { open: boolean; initial: Trigger | null; prefill: Prefill; onClose: () => void }) {
   const { project } = useProject();
-  const siteReviews = useFeatures().siteReview;
+  const { siteReview: siteReviews, aiSearch } = useFeatures();
   const destinations = useDestinations(project.id);
   const save = useSaveTrigger(project.id);
   const toast = useToast();
@@ -120,6 +127,7 @@ function TriggerDialog({ open, initial, prefill, onClose }: { open: boolean; ini
   const [direction, setDirection] = useState<'up' | 'down' | 'either'>('up');
   const [sensitivity, setSensitivity] = useState<'low' | 'medium' | 'high'>('medium');
   const [reviews, setReviews] = useState<'done' | 'all'>('done');
+  const [outcomes, setOutcomes] = useState<'all' | 'changes'>('all');
   const [slackTemplate, setSlackTemplate] = useState<SlackTemplate | null>(null);
   const [designing, setDesigning] = useState(false);
   const hasVisitCond = scope === 'events' && filters.some((f) => isVisitField(f.field));
@@ -146,15 +154,16 @@ function TriggerDialog({ open, initial, prefill, onClose }: { open: boolean; ini
     if (c && 'op' in c) { setOp(c.op); setValue(String(initial?.metric?.agg === 'session_rate' ? +(c.value * 100).toFixed(4) : c.value)); } else { setOp('above'); setValue('10'); }
     if (c && 'direction' in c) { setDirection(c.direction); setSensitivity(c.sensitivity); } else { setDirection('up'); setSensitivity('medium'); }
     setReviews(c && 'reviews' in c ? c.reviews : 'done');
+    setOutcomes(c && 'outcomes' in c ? c.outcomes : 'all');
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
   // a new trigger defaults to the first saved destination once they've loaded
   useEffect(() => { if (open && !initial && destKey === 'url' && !url && destinations.data?.[0]) setDestKey(keyOf(destinations.data[0].ref)); }, [destinations.data]); // eslint-disable-line react-hooks/exhaustive-deps
   // the name follows the conditions until you type one yourself
-  useEffect(() => { if (open && !nameTouched) setName(kind === 'site_review' ? REVIEW_NAME : filters.length ? suggestName(scope, filters) : ''); }, [filters, scope, kind]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (open && !nameTouched) setName(kind === 'site_review' ? REVIEW_NAME : kind === 'ai_visibility' ? OUTCOME_NAME : filters.length ? suggestName(scope, filters) : ''); }, [filters, scope, kind]); // eslint-disable-line react-hooks/exhaustive-deps
   const changeKind = (k: TriggerKind) => {
     setKind(k);
-    // a site review trigger watches no rows
-    if (k === 'site_review') { setScope('events'); setFilters([]); }
+    // site review and AI search triggers watch no rows
+    if (k === 'site_review' || k === 'ai_visibility') { setScope('events'); setFilters([]); }
   };
   const changeScope = (s: FilterScope) => {
     if (s === scope) return;
@@ -178,7 +187,7 @@ function TriggerDialog({ open, initial, prefill, onClose }: { open: boolean; ini
   };
   const aggregateValid = !isAggregate || ((!needsField || !!field) && (kind === 'anomaly' || (value.trim() !== '' && Number.isFinite(numValue))));
   const preview = useTriggerPreview(project.id, open && isAggregate && aggregateValid ? { kind, scope, filters, ...aggregate! } : null);
-  const definition: Pick<TriggerInput, 'metric' | 'condition' | 'windowMinutes'> = kind === 'site_review' ? { condition: { reviews } } : aggregate ?? {};
+  const definition: Pick<TriggerInput, 'metric' | 'condition' | 'windowMinutes'> = kind === 'site_review' ? { condition: { reviews } } : kind === 'ai_visibility' ? { condition: { outcomes } } : aggregate ?? {};
 
   const destination = destinationOf(destKey, url);
   const projectDests = destinations.data?.filter((d) => d.level === 'project') ?? [];
@@ -189,6 +198,7 @@ function TriggerDialog({ open, initial, prefill, onClose }: { open: boolean; ini
   const valid = name.trim() && (filters.length || kind !== 'match') && destination && aggregateValid;
   const kinds: Array<readonly [TriggerKind, string]> = [['match', 'On each match'], ['threshold', 'When a number crosses a value'], ['anomaly', 'When a number is unusual']];
   if (siteReviews || kind === 'site_review') kinds.push(['site_review', 'When a site review finishes']);
+  if (aiSearch || kind === 'ai_visibility') kinds.push(['ai_visibility', 'When an AI search change is measured']);
   const slackBound = (key: string) =>
     key === 'url' ? isSlackUrl(url)
       : key.startsWith('slack:') ? true
@@ -214,7 +224,7 @@ function TriggerDialog({ open, initial, prefill, onClose }: { open: boolean; ini
       footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button variant="primary" disabled={!valid || save.isPending} onClick={submit}>{initial ? 'Save' : 'Create trigger'}</Button></>}>
       <div className="space-y-4">
         <Field label="Name"><input autoFocus className="field" value={name} onChange={(e) => { setName(e.target.value); setNameTouched(true); }} placeholder="Checkout API failing" /></Field>
-        {kind !== 'site_review' && <div>
+        {kind !== 'site_review' && kind !== 'ai_visibility' && <div>
           <div className="mb-1.5 text-[12px] font-medium text-muted">Watch</div>
           <div className="inline-flex rounded-lg border border-line bg-[var(--hl)] p-0.5" title={initial ? 'A trigger’s scope can’t be changed' : undefined}>
             {SCOPES.map((s) => (
@@ -226,11 +236,11 @@ function TriggerDialog({ open, initial, prefill, onClose }: { open: boolean; ini
         </div>}
         <div>
           <div className="mb-1.5 text-[12px] font-medium text-muted">Fire</div>
-          <div className="inline-flex rounded-lg border border-line bg-[var(--hl)] p-0.5" title={initial ? 'A trigger’s kind can’t be changed' : undefined}>
+          <div className="inline-flex flex-wrap rounded-lg border border-line bg-[var(--hl)] p-0.5" title={initial ? 'A trigger’s kind can’t be changed' : undefined}>
             {kinds.map(([k, label]) => (
               <button key={k} disabled={(!!initial && k !== kind) || (k === 'match' && hasVisitCond && kind !== 'match')} onClick={() => changeKind(k)}
                 title={k === 'match' && hasVisitCond ? 'Visit conditions look at a whole visit; an “on each match” trigger checks each event alone' : undefined}
-                className={cn('rounded-md px-3 py-1 text-[12.5px] font-medium', kind === k ? 'bg-[var(--raised)] text-fg shadow-sm' : 'text-muted enabled:hover:text-fg enabled:cursor-pointer disabled:opacity-40')}>{label}</button>))}
+                className={cn('whitespace-nowrap rounded-md px-3 py-1 text-[12.5px] font-medium', kind === k ? 'bg-[var(--raised)] text-fg shadow-sm' : 'text-muted enabled:hover:text-fg enabled:cursor-pointer disabled:opacity-40')}>{label}</button>))}
           </div>
           {!initial && isAggregate && (
             <p className="mt-2 text-[12px] text-muted">Start from: {PRESETS.map((p, i) => (
@@ -247,6 +257,20 @@ function TriggerDialog({ open, initial, prefill, onClose }: { open: boolean; ini
                 </label>))}
             </div>
             {!siteReviews && <p className="text-[11.5px] text-faint">Site reviews are off for this WGO, so it won’t fire until an admin turns them on.</p>}
+          </div>
+        ) : kind === 'ai_visibility' ? (
+          <div className="space-y-2 rounded-lg border border-line p-3">
+            <p className="text-[12.5px] text-muted">
+              Sent once for each AI visibility finding whose GitHub Agent pull request was merged and deployed, when its before/after measurement is done:
+              the AI answers in the 28 days before the deployment and the 28 after, next to questions in other topics, and what else changed meanwhile.
+            </p>
+            <div className="flex flex-wrap gap-x-5 gap-y-1.5 text-[12.5px]">
+              {([['all', 'Every measurement'], ['changes', 'Only when answers improved or got worse']] as const).map(([v, label]) => (
+                <label key={v} className="flex cursor-pointer items-center gap-2">
+                  <input type="radio" name="trigger-outcomes" className="accent-[var(--accent)]" checked={outcomes === v} onChange={() => setOutcomes(v)} />{label}
+                </label>))}
+            </div>
+            {!aiSearch && <p className="text-[11.5px] text-faint">AI search is off for this WGO, so it won’t fire until an admin turns it on.</p>}
           </div>
         ) : <div>
           <div className="mb-1.5 text-[12px] font-medium text-muted">{kind === 'match' ? `When a new ${SCOPE_ROWS[scope]} matches all of` : `Look at ${SCOPE_ROWS[scope]}s matching (leave empty for all)`}</div>
@@ -326,14 +350,16 @@ function TriggerDialog({ open, initial, prefill, onClose }: { open: boolean; ini
                 <div className="text-[12.5px] font-medium">{slackTemplate ? 'Your own Slack message' : 'Default Slack message'}</div>
                 <div className="text-[11.5px] text-faint">
                   {slackTemplate ? `${slackTemplate.blocks.length} block${slackTemplate.blocks.length === 1 ? '' : 's'}, with the trigger’s details filled in`
-                    : kind === 'site_review' ? 'Trigger name, the review’s counts, the most important new findings and a link to the review' : 'Trigger name, a summary, the latest matches and a link to WGO'}
+                    : kind === 'site_review' ? 'Trigger name, the review’s counts, the most important new findings and a link to the review'
+                      : kind === 'ai_visibility' ? 'Trigger name, the finding, the numbers before and after, and links to the pull request and WGO'
+                        : 'Trigger name, a summary, the latest matches and a link to WGO'}
                 </div>
               </div>
               <Button size="sm" onClick={() => setDesigning(true)}><Pencil size={12} />{slackTemplate ? 'Edit message' : 'Design message'}</Button>
             </div>
           )}
         </div>
-        <Field label="At most once per" hint={kind === 'match' ? 'Matches in between are counted and reported with the next notification' : kind === 'site_review' ? 'A review that ends sooner after the last notification isn’t reported' : 'If it keeps flapping, it notifies about firing at most this often'}>
+        <Field label="At most once per" hint={kind === 'match' ? 'Matches in between are counted and reported with the next notification' : kind === 'site_review' ? 'A review that ends sooner after the last notification isn’t reported' : kind === 'ai_visibility' ? 'A measurement done sooner after the last notification isn’t reported' : 'If it keeps flapping, it notifies about firing at most this often'}>
           <select className="field" value={cooldown} onChange={(e) => setCooldown(Number(e.target.value))}>
             {COOLDOWNS.map((c) => <option key={c.s} value={c.s}>{c.label}</option>)}
           </select>
@@ -391,6 +417,7 @@ function TriggerRow({ t, onEdit }: { t: Trigger; onEdit: () => void }) {
           <span className="text-[11.5px] text-faint">at most every {cooldownLabel(t.cooldownSeconds).toLowerCase().replace('every match', 'match')}</span>
         </div>
         {t.kind === 'site_review' ? <div className="text-[12.5px] text-muted">{describeReviewTrigger(t)}</div>
+          : t.kind === 'ai_visibility' ? <div className="text-[12.5px] text-muted">{describeOutcomeTrigger(t)}</div>
           : t.kind !== 'match' && <div className="text-[12.5px] text-muted">{describeAggregate(t)}</div>}
         {t.filters.length > 0 && <div className="text-[12px] text-muted">{t.kind !== 'match' && 'Counting rows where '}{t.filters.map(describeFilter).join(' and ')}</div>}
         {t.status && t.enabled && (
@@ -568,12 +595,13 @@ export function TriggersPage() {
   const [dialog, setDialog] = useState<{ open: boolean; t: Trigger | null; prefill: Prefill }>({ open: false, t: null, prefill: NO_PREFILL });
 
   // "Create trigger" from a filter bar, a table row or a goal lands here with ?new=1&scope=…&pf=<filters JSON>[&name=…]
-  // (older links: the events filters in ?f=); site review setup with ?new=1&kind=site_review
+  // (older links: the events filters in ?f=); site review setup with ?new=1&kind=site_review, AI search's with kind=ai_visibility
   const wantsNew = route.params.get('new') === '1';
   const prefill = useMemo((): Prefill => {
     const raw = route.params.get('scope');
     const scope: FilterScope = raw === 'logs' || raw === 'spans' ? raw : 'events';
-    if (route.params.get('kind') === 'site_review') return { scope: 'events', filters: [], kind: 'site_review' };
+    const k = route.params.get('kind');
+    if (k === 'site_review' || k === 'ai_visibility') return { scope: 'events', filters: [], kind: k };
     return { scope, filters: decodeFilters(route.params.get('pf') ?? route.params.get(FILTER_PARAM.events)), name: route.params.get('name') || undefined };
   }, [route.params]);
   useEffect(() => {

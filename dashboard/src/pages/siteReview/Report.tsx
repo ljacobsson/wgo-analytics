@@ -7,6 +7,7 @@ import { useCancelReview, useSiteFindings, useSiteReview, useSiteReviews, useSta
 import { copy, fmtDateTime, fmtNum, relTime } from '../../lib/format';
 import { useProject } from '../../lib/project';
 import { Button, Card, CardHeader, EmptyState, ErrorState, Segmented, Skeleton, useToast } from '../../ui/kit';
+import { Measurement } from './Outcome';
 import { CATEGORY_HINT, CATEGORY_LABEL, isLive, Markdown, SEVERITY, TRIGGER, usd } from './shared';
 
 export const MAX_FIX = 20;
@@ -97,13 +98,16 @@ export function deployText(o: SiteFindingOutcome): string {
   return `Taken as deployed when it was merged: ${o.basis === 'no_releases' ? 'the site sends no releases' : 'no new release came within 7 days'}.`;
 }
 
-function DeployLine({ o, pr }: { o: SiteFindingOutcome; pr: boolean }) {
+function DeployLine({ o, pr, path }: { o: SiteFindingOutcome; pr: boolean; path: string }) {
   return (
+    <>
     <p className="flex items-center gap-1.5 text-[12px] text-faint" title={o.deployedAt ? `Merged ${fmtDateTime(o.mergedAt)}, deployed ${fmtDateTime(o.deployedAt)}` : `Merged ${fmtDateTime(o.mergedAt)}`}>
       <Rocket size={12} className="shrink-0" />
       {pr && <><a href={o.prUrl} target="_blank" rel="noreferrer" className="text-accent hover:underline">Pull request #{o.prNumber}</a>, merged {relTime(o.mergedAt)}. </>}
       {deployText(o)}
     </p>
+    {o.measurement && <Measurement m={o.measurement} path={path} />}
+    </>
   );
 }
 
@@ -111,7 +115,7 @@ export function PrLine({ f }: { f: SiteFinding }) {
   const fix = f.fix;
   const o = f.outcome;
   // the outcome of an earlier pull request, when a later run replaced it
-  const earlier = o && o.runId !== fix?.runId ? <DeployLine o={o} pr /> : null;
+  const earlier = o && o.runId !== fix?.runId ? <DeployLine o={o} pr path={f.path} /> : null;
   if (!fix) return earlier;
   if (fix.status === 'queued' || fix.status === 'running') return <>{earlier}<p className="flex items-center gap-1.5 text-[12px] text-muted"><Loader2 size={12} className="animate-spin text-accent" />The GitHub Agent is working on this.</p></>;
   if (fix.prUrl) {
@@ -123,7 +127,7 @@ export function PrLine({ f }: { f: SiteFinding }) {
         <a href={fix.prUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 text-[12px] text-accent hover:underline">
           <Icon size={12} />Pull request #{fix.prNumber}, {fix.prState === 'merged' ? `merged${mine ? ` ${relTime(mine.mergedAt)}` : ''}` : fix.prState === 'closed' ? 'closed' : 'open, waiting for review'}<ExternalLink size={10} />
         </a>
-        {mine && <DeployLine o={mine} pr={false} />}
+        {mine && <DeployLine o={mine} pr={false} path={f.path} />}
       </>
     );
   }

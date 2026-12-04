@@ -382,7 +382,7 @@ export function handleApi(method: string, url: URL, body: unknown, email: string
           cooldownSeconds: input.cooldownSeconds ?? 300, enabled: input.enabled ?? true, signingSecret: 'whsec_' + hex(24, Date.now(), 7),
           createdBy: email, createdAt: new Date().toISOString(), lastFiredAt: null, fireCount: 0, lastStatus: null,
           kind: input.kind ?? 'match', metric: input.metric ?? null, windowMinutes: input.windowMinutes ?? null,
-          condition: input.condition ?? (input.kind === 'site_review' ? { reviews: 'done' } : null),
+          condition: input.condition ?? (input.kind === 'site_review' ? { reviews: 'done' } : input.kind === 'ai_visibility' ? { outcomes: 'all' } : null),
           status: input.kind === 'threshold' || input.kind === 'anomaly' ? { state: 'ok', since: new Date().toISOString(), lastValue: 3, lastEvaluatedAt: new Date().toISOString(), baseline: input.kind === 'anomaly' ? { median: 4, low: 0, high: 10, days: 7 } : null } : null,
           destinationLabel: labelOf(db, input.destination!), slackTemplate: input.slackTemplate ?? null,
         };

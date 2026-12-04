@@ -1,7 +1,7 @@
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { isIP } from 'node:net';
 import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
-import type { AnalyticsEvent, Filter, FilterScope, LogRecord, SiteReviewNotice, SlackTemplate, Span, Trigger, TriggerCondition, TriggerDestination, TriggerInput, TriggerKind, TriggerMetric, TriggerStatus, TriggerTestResult, TriggerWebhookPayload } from '../contract';
+import type { AiOutcomeNotice, AnalyticsEvent, Filter, FilterScope, LogRecord, SiteReviewNotice, SlackTemplate, Span, Trigger, TriggerCondition, TriggerDestination, TriggerInput, TriggerKind, TriggerMetric, TriggerStatus, TriggerTestResult, TriggerWebhookPayload } from '../contract';
 import { TRIGGER_WINDOWS } from '../contract';
 import { query } from './db';
 import { matchesAll, type MatchRow } from './filterMatch';
@@ -10,7 +10,7 @@ import { canPick, labelsFor, savedTarget, type Target } from './destinations';
 import { HttpError } from './http';
 import { isUuid } from './projects';
 import { channelTarget, postToSlack, type SlackChannelConfig } from './slack';
-import { sampleAggregate, sampleEvent, sampleRows, sampleSiteReview, slackMessage, slackTemplateProblem } from './slackTemplate';
+import { sampleAggregate, sampleAiOutcome, sampleEvent, sampleRows, sampleSiteReview, slackMessage, slackTemplateProblem } from './slackTemplate';
 
 export { describeAggregate, slackMessage } from './slackTemplate';
 
@@ -69,6 +69,10 @@ function validateFilters(filters: unknown, scope: FilterScope, kind: TriggerKind
     if (list.length) throw new HttpError(400, 'A site_review trigger has no filters: it fires when a site review of the project finishes');
     return [];
   }
+  if (kind === 'ai_visibility') {
+    if (list.length) throw new HttpError(400, 'An ai_visibility trigger has no filters: it fires when the before/after measurement of an AI visibility finding is final');
+    return [];
+  }
   // a threshold/anomaly trigger may watch every row of its scope ("no pageviews in 30 minutes")
   if (!list.length && kind === 'match') throw new HttpError(400, 'A trigger needs at least one filter');
   filterSql(list, scope, []); // rejects unknown fields with a 400
@@ -116,12 +120,12 @@ export function dashboardOrigin(origin: string | undefined): string | null {
   }
 }
 
-const KINDS: TriggerKind[] = ['match', 'threshold', 'anomaly', 'site_review'];
+const KINDS: TriggerKind[] = ['match', 'threshold', 'anomaly', 'site_review', 'ai_visibility'];
 const AGGS = ['count', 'sessions', 'session_rate', 'avg', 'p75', 'p95'] as const;
 
 function validateKind(v: unknown): TriggerKind {
   if (v === undefined || v === null) return 'match';
-  if (!KINDS.includes(v as TriggerKind)) throw new HttpError(400, 'kind must be match, threshold, anomaly or site_review');
+  if (!KINDS.includes(v as TriggerKind)) throw new HttpError(400, 'kind must be match, threshold, anomaly, site_review or ai_visibility');
   return v as TriggerKind;
 }
 
@@ -136,6 +140,12 @@ export function validateAggregate(kind: TriggerKind, scope: FilterScope, body: P
     const reviews = (body.condition as { reviews?: unknown } | undefined)?.reviews ?? 'done';
     if (reviews !== 'done' && reviews !== 'all') throw new HttpError(400, 'condition must be { reviews: "done" } (finished reviews) or { reviews: "all" } (failed ones too)');
     return { metric: null, condition: { reviews }, windowMinutes: null };
+  }
+  if (kind === 'ai_visibility') {
+    if (scope !== 'events') throw new HttpError(400, 'An ai_visibility trigger has no scope: leave it out');
+    const outcomes = (body.condition as { outcomes?: unknown } | undefined)?.outcomes ?? 'all';
+    if (outcomes !== 'all' && outcomes !== 'changes') throw new HttpError(400, 'condition must be { outcomes: "all" } (every final measurement) or { outcomes: "changes" } (only improved or regressed)');
+    return { metric: null, condition: { outcomes }, windowMinutes: null };
   }
   const m = body.metric as Partial<TriggerMetric> | undefined;
   if (!m || !AGGS.includes(m.agg as never)) throw new HttpError(400, `metric.agg must be one of ${AGGS.join(', ')}`);
@@ -197,7 +207,7 @@ export type { TriggerRow };
 const scopeOf = (r: { scope: FilterScope | null }): FilterScope => r.scope ?? 'events'; // NULL: created before scopes existed
 export const kindOf = (r: { kind?: TriggerKind | null }): TriggerKind => r.kind ?? 'match'; // NULL: created before kinds existed
 
-const statusOf = (r: TriggerRow): TriggerStatus | null => kindOf(r) === 'match' || kindOf(r) === 'site_review' ? null : {
+const statusOf = (r: TriggerRow): TriggerStatus | null => kindOf(r) === 'match' || kindOf(r) === 'site_review' || kindOf(r) === 'ai_visibility' ? null : {
   state: r.state, since: r.state_since?.toISOString() ?? null, lastValue: r.last_value, lastEvaluatedAt: r.last_evaluated_at?.toISOString() ?? null,
   baseline: r.baseline ? { median: r.baseline.median, low: r.baseline.low, high: r.baseline.high, days: r.baseline.days } : null,
 };
@@ -541,6 +551,40 @@ export async function notifySiteReview(pid: string, review: SiteReviewNotice): P
   return sent;
 }
 
+/** Dashboard link to a project's AI search opportunities. */
+const opportunitiesLink = (dashboard: string | null, pid: string) => (dashboard ? `${dashboard}/#/p/${pid}/ai-search?tab=opportunities` : '');
+
+/**
+ * An AI visibility finding's before/after measurement became final (lib/aiSearch/outcomes.ts): notify the project's
+ * enabled ai_visibility triggers, those that want only changes when the answers improved or regressed. Every
+ * measurement is reported once; the cooldown still applies (one that ends inside it isn't reported).
+ */
+export async function notifyAiOutcome(pid: string, outcome: AiOutcomeNotice): Promise<number> {
+  const rows = await query<TriggerRow>(`SELECT * FROM triggers WHERE project_id = $1 AND enabled AND kind = 'ai_visibility'`, [pid]);
+  let sent = 0;
+  for (const t of rows) {
+    const changed = outcome.verdict === 'improved' || outcome.verdict === 'regressed';
+    if (!changed && (t.condition as { outcomes?: string } | null)?.outcomes === 'changes') continue;
+    try {
+      const claimed = await query(
+        `UPDATE triggers SET last_fired_at = now(), fire_count = fire_count + 1, suppressed = 0
+          WHERE project_id = $1 AND id = $2 AND (last_fired_at IS NULL OR last_fired_at <= now() - make_interval(secs => cooldown_seconds)) RETURNING id`,
+        [pid, t.id]);
+      if (!claimed.length) {
+        await query('UPDATE triggers SET suppressed = suppressed + 1 WHERE project_id = $1 AND id = $2', [pid, t.id]);
+        continue;
+      }
+      const base = await payloadFor(t, { events: [] }, 1);
+      const status = await send(t, { ...base, kind: 'ai_visibility', aiOutcome: outcome, url: opportunitiesLink(t.dashboard_url, pid) });
+      await query('UPDATE triggers SET last_status = $3 WHERE project_id = $1 AND id = $2', [pid, t.id, status]);
+      sent++;
+    } catch (err) {
+      console.warn(JSON.stringify({ msg: 'ai search outcome notification failed', project: pid, trigger: t.id, error: String(err) }));
+    }
+  }
+  return sent;
+}
+
 /** The payload of a destination's "Send test": one example click, marked as a test. */
 export function samplePayload(pid: string, projectName: string | null): TriggerWebhookPayload {
   return {
@@ -561,6 +605,8 @@ export async function testTrigger(pid: string, id: string, body?: { slackTemplat
   if (kindOf(t) === 'site_review') {
     const [site] = await query<{ origin: string | null }>('SELECT origin FROM project_sites WHERE project_id = $1', [pid]);
     payload = { ...payload, ...sampleSiteReview(site?.origin ?? null), url: reviewLink(t.dashboard_url, pid) };
+  } else if (kindOf(t) === 'ai_visibility') {
+    payload = { ...payload, ...sampleAiOutcome(), url: opportunitiesLink(t.dashboard_url, pid) };
   } else if (kindOf(t) !== 'match') payload = { ...payload, ...sampleAggregate({ kind: kindOf(t), scope, metric: t.metric, condition: t.condition, windowMinutes: t.window_minutes }) };
   const status = await send({ ...t, slack_template: draft }, payload);
   await query('UPDATE triggers SET last_status = $3 WHERE project_id = $1 AND id = $2', [pid, id, `test: ${status}`]);
