@@ -101,6 +101,7 @@ d('AI search settings (PostgreSQL)', async () => {
     expect(i).toEqual({ enabled: false, providers: [
       expect.objectContaining({ provider: 'openai', label: 'OpenAI', configured: false, key: null, budget: null }),
       expect.objectContaining({ provider: 'anthropic', label: 'Anthropic', configured: false, key: null, budget: null }),
+      expect.objectContaining({ provider: 'gemini', label: 'Gemini', configured: false, key: null, budget: null }),
     ] });
     expect((await call('PATCH', '/api/install/ai-search', { enabled: 'yes' })).status).toBe(400);
     expect((await call('PATCH', '/api/install/ai-search', { enabled: true })).body.enabled).toBe(true);
@@ -110,8 +111,8 @@ d('AI search settings (PostgreSQL)', async () => {
   it('saves a key only with a budget, after OpenAI accepts it', async () => {
     vi.stubGlobal('fetch', openai);
     const put = (body: unknown) => call('PUT', providers, body);
-    expect((await put({ ...tokens, apiKey: undefined })).body.error).toMatch(/API key is required/);
-    expect((await put({ ...tokens, apiKey: 'not-a-key' })).body.error).toMatch(/doesn’t look like an OpenAI API key/);
+    expect((await put({ ...tokens, apiKey: undefined })).body.error).toMatch(/OpenAI needs an API key/);
+    expect((await put({ ...tokens, apiKey: 'not-a-key' })).body.error).toMatch(/doesn’t look like a valid OpenAI API key/);
     expect((await put({ ...tokens, budget: undefined })).body.error).toMatch(/monthly budget is required/);
     expect((await put({ ...tokens, budget: { unit: 'tokens', limit: 0 } })).status).toBe(400);
     expect((await put({ ...tokens, budget: { unit: 'euro', limit: 5 } })).status).toBe(400);
@@ -185,7 +186,7 @@ d('AI search settings (PostgreSQL)', async () => {
     expect(bad.ok).toBe(false);
     expect(bad.error).toMatch(/OpenAI rejected the key/);
     expect(JSON.stringify(bad)).not.toContain('BadKey');
-    expect((await call('POST', '/api/install/ai-search/providers/gemini/test', {})).status).toBe(404);
+    expect((await call('POST', '/api/install/ai-search/providers/perplexity/test', {})).status).toBe(404);
   });
 
   it('lets owners set a project up with the install’s models, and members read it', async () => {

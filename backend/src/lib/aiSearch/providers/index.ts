@@ -1,6 +1,7 @@
 import type { AiModelPrices, AiProviderId, AiProviderInfo } from '../../../contract';
 import { AI_PROVIDERS } from '../../../contract';
 import * as anthropic from './anthropic';
+import * as gemini from './gemini';
 import * as openai from './openai';
 import type { ProviderModule } from './types';
 
@@ -11,7 +12,7 @@ export * from './types';
  * question with web search, and knows the list prices of the models it has been checked against.
  */
 
-const MODULES: Record<AiProviderId, ProviderModule> = { openai, anthropic };
+const MODULES: Record<AiProviderId, ProviderModule> = { openai, anthropic, gemini };
 
 export const isProviderId = (p: string): p is AiProviderId => Object.hasOwn(MODULES, p);
 export const providerModule = (p: AiProviderId): ProviderModule => MODULES[p];

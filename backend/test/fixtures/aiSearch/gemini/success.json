@@ -1,0 +1,38 @@
+{
+  "id": "v1_ChdpbnRlcmFjdGlvbl8wMQ",
+  "object": "interaction",
+  "status": "completed",
+  "created": "2026-12-04T08:00:00Z",
+  "updated": "2026-12-04T08:00:09Z",
+  "model": "gemini-4-hydrogen",
+  "steps": [
+    { "type": "thought", "summary": [{ "type": "text", "text": "The person wants a tool for an agency." }], "signature": "c2ln" },
+    { "type": "model_output", "content": [{ "type": "text", "text": "Let me check what agencies use, like Basecamp." }] },
+    { "type": "google_search_call", "id": "call_1", "arguments": { "queries": ["best project management tool for small agencies", "agency project management software 2026"] }, "signature": "c2ln" },
+    { "type": "google_search_result", "call_id": "call_1", "is_error": false, "result": [{ "search_suggestions": "<div class=\"container\">…</div>" }], "signature": "c2ln" },
+    {
+      "type": "model_output",
+      "content": [
+        {
+          "type": "text",
+          "text": "Acme PM is built for agencies. Rival suits creative teams.",
+          "annotations": [
+            { "type": "url_citation", "url": "https://www.acme-pm.com/agencies", "title": "acme-pm.com", "start_index": 0, "end_index": 29 },
+            { "type": "url_citation", "url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQHreviews", "title": "example-reviews.com", "start_index": 0, "end_index": 29 },
+            { "type": "url_citation", "url": "https://vertexaisearch.cloud.google.com/grounding-api-redirect/AUZIYQHrival", "title": "rival.io", "start_index": 31, "end_index": 58 },
+            { "type": "url_citation", "url": "https://www.acme-pm.com/agencies", "title": "acme-pm.com", "start_index": 31, "end_index": 58 }
+          ]
+        }
+      ]
+    }
+  ],
+  "usage": {
+    "total_input_tokens": 1200,
+    "total_cached_tokens": 0,
+    "total_output_tokens": 310,
+    "total_thought_tokens": 420,
+    "total_tool_use_tokens": 6100,
+    "total_tokens": 8030,
+    "grounding_tool_count": [{ "type": "google_search", "count": 2 }]
+  }
+}

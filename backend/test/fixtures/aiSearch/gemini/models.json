@@ -1,0 +1,10 @@
+{
+  "models": [
+    { "name": "models/gemini-4-hydrogen", "baseModelId": "gemini-4-hydrogen", "displayName": "Gemini 4 Hydrogen", "supportedGenerationMethods": ["generateContent", "countTokens"] },
+    { "name": "models/gemini-3.8-flash", "displayName": "Gemini 3.8 Flash", "supportedGenerationMethods": ["generateContent"] },
+    { "name": "models/gemini-embedding-002", "baseModelId": "gemini-embedding-002", "supportedGenerationMethods": ["embedContent"] },
+    { "name": "models/gemini-4-live", "baseModelId": "gemini-4-live", "supportedGenerationMethods": ["generateContent", "bidiGenerateContent"] },
+    { "name": "models/gemini-3.1-flash-image-preview", "baseModelId": "gemini-3.1-flash-image-preview", "supportedGenerationMethods": ["generateContent"] }
+  ],
+  "nextPageToken": "page2"
+}

@@ -168,7 +168,7 @@ function validAlertAt(v: unknown): number[] {
 
 function validKey(p: AiProviderId, v: unknown): string {
   const key = typeof v === 'string' ? v.trim() : '';
-  if (!providerModule(p).keyPattern.test(key)) throw new HttpError(400, `That doesn’t look like an ${providerInfo(p).label} API key (${providerInfo(p).keyPlaceholder})`);
+  if (!providerModule(p).keyPattern.test(key)) throw new HttpError(400, `That doesn’t look like a valid ${providerInfo(p).label} API key (${providerInfo(p).keyPlaceholder})`);
   return key;
 }
 
@@ -190,7 +190,7 @@ export async function saveProvider(email: string, provider: string, body: Partia
   const [cur] = await query<ProviderRow>('SELECT * FROM ai_search_providers WHERE provider = $1', [p]);
 
   const key = body.apiKey !== undefined ? validKey(p, body.apiKey) : null;
-  if (!cur && !key) throw new HttpError(400, `An ${providerInfo(p).label} API key is required`);
+  if (!cur && !key) throw new HttpError(400, `${providerInfo(p).label} needs an API key`);
   if (body.enabled !== undefined && typeof body.enabled !== 'boolean') throw new HttpError(400, 'enabled must be true or false');
   const models = validModels(body.models);
   const budget = validBudget(body.budget);

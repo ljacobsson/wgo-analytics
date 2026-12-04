@@ -947,19 +947,21 @@ export interface AiTrafficReport {
 // WGO asks AI providers (through their APIs, with web search on) the questions a project sets up, and records what
 // they answer and cite. Off until an admin turns it on (InstallFeatures.aiSearch) and adds a provider key with a
 // monthly budget; then project owners set it up per project. API answers can differ from what the consumer apps show.
-export type AiProviderId = 'openai' | 'anthropic';
+export type AiProviderId = 'openai' | 'anthropic' | 'gemini';
 export interface AiProviderInfo {
   id: AiProviderId;
   label: string;
   keyPlaceholder: string;
   keyNote?: string; // what kind of key to create, when the provider has several
+  location: boolean; // whether its web search can be asked as from a place (AiLocation, a prompt's market)
   keysUrl: string; // where to create an API key
   usageUrl: string; // the provider's own usage and billing page (authoritative; WGO's costs are estimates)
   limitsUrl: string; // where to set a spending limit at the provider too
 }
 export const AI_PROVIDERS: AiProviderInfo[] = [
-  { id: 'openai', label: 'OpenAI', keyPlaceholder: 'sk-proj-…', keysUrl: 'https://platform.openai.com/api-keys', usageUrl: 'https://platform.openai.com/usage', limitsUrl: 'https://platform.openai.com/settings/organization/limits' },
-  { id: 'anthropic', label: 'Anthropic', keyPlaceholder: 'sk-ant-api03-…', keyNote: 'Use a key scoped to one workspace, not to the whole organization.', keysUrl: 'https://platform.claude.com/keys/api-keys', usageUrl: 'https://platform.claude.com/spending/api-usage', limitsUrl: 'https://platform.claude.com/spending/spend-limits' },
+  { id: 'openai', label: 'OpenAI', keyPlaceholder: 'sk-proj-…', keysUrl: 'https://platform.openai.com/api-keys', usageUrl: 'https://platform.openai.com/usage', limitsUrl: 'https://platform.openai.com/settings/organization/limits', location: true },
+  { id: 'anthropic', label: 'Anthropic', keyPlaceholder: 'sk-ant-api03-…', keyNote: 'Use a key scoped to one workspace, not to the whole organization.', keysUrl: 'https://platform.claude.com/keys/api-keys', usageUrl: 'https://platform.claude.com/spending/api-usage', limitsUrl: 'https://platform.claude.com/spending/spend-limits', location: true },
+  { id: 'gemini', label: 'Gemini', keyPlaceholder: 'AIza…', keysUrl: 'https://aistudio.google.com/api-keys', usageUrl: 'https://aistudio.google.com/usage', limitsUrl: 'https://aistudio.google.com/billing', location: false },
 ];
 /** US dollars: per million input and output tokens, and per web search call. */
 export interface AiModelPrices { inputPerMTok: number; outputPerMTok: number; perSearch: number }

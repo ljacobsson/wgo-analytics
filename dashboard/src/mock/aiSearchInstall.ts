@@ -20,6 +20,7 @@ const KEY = 'wgo.mock.aiSearchInstall';
 const PROVIDERS: Record<AiProviderId, { models: string[]; checkedOn: string; key: RegExp; rejected: string }> = {
   openai: { models: ['gpt-4.1', 'gpt-4.1-mini', 'gpt-5', 'gpt-5-mini'], checkedOn: '2026-12-03', key: /^sk-[A-Za-z0-9_-]{16,400}$/, rejected: 'OpenAI rejected the key: Incorrect API key provided: [redacted].' },
   anthropic: { models: ['claude-haiku-5-5', 'claude-opus-5-5', 'claude-sonnet-5-5'], checkedOn: '2026-12-04', key: /^sk-ant-[A-Za-z0-9_-]{16,400}$/, rejected: 'Anthropic rejected the key: invalid x-api-key' },
+  gemini: { models: ['gemini-3.8-flash', 'gemini-4-carbon', 'gemini-4-hydrogen'], checkedOn: '2026-12-04', key: /^[A-Za-z0-9_.-]{30,200}$/, rejected: 'Gemini rejected the key: API key not valid. Please pass a valid API key.' },
 };
 export const LIST: Record<string, AiModelPrices> = {
   'gpt-4.1': { inputPerMTok: 2, outputPerMTok: 8, perSearch: 0.01 },
@@ -29,6 +30,9 @@ export const LIST: Record<string, AiModelPrices> = {
   'claude-haiku-5-5': { inputPerMTok: 0.1, outputPerMTok: 0.5, perSearch: 0.01 },
   'claude-opus-5-5': { inputPerMTok: 4, outputPerMTok: 20, perSearch: 0.01 },
   'claude-sonnet-5-5': { inputPerMTok: 2, outputPerMTok: 10, perSearch: 0.01 },
+  'gemini-3.8-flash': { inputPerMTok: 1.5, outputPerMTok: 7.5, perSearch: 0.014 },
+  'gemini-4-carbon': { inputPerMTok: 4, outputPerMTok: 20, perSearch: 0.014 },
+  'gemini-4-hydrogen': { inputPerMTok: 1.5, outputPerMTok: 7.5, perSearch: 0.014 },
 };
 const listOf = (p: AiProviderId) => Object.fromEntries(PROVIDERS[p].models.map((m) => [m, LIST[m]]));
 
@@ -111,8 +115,8 @@ export function aiSearchInstallApi(method: string, parts: string[], body: unknow
   if (!action && method === 'PUT') {
     const b = (body ?? {}) as Partial<AiProviderInput>;
     const key = b.apiKey?.trim();
-    if (!cur && !key) throw new AiInstallMockError(400, `An ${label} API key is required`);
-    if (key !== undefined && !known.key.test(key)) throw new AiInstallMockError(400, `That doesn’t look like an ${label} API key (${keyPlaceholder})`);
+    if (!cur && !key) throw new AiInstallMockError(400, `${label} needs an API key`);
+    if (key !== undefined && !known.key.test(key)) throw new AiInstallMockError(400, `That doesn’t look like a valid ${label} API key (${keyPlaceholder})`);
     if (key?.includes('bad')) throw new AiInstallMockError(400, known.rejected);
     if (!b.models?.length) throw new AiInstallMockError(400, 'models must list 1 to 10 models');
     if (!b.budget || !(b.budget.limit > 0)) throw new AiInstallMockError(400, 'A monthly budget is required');

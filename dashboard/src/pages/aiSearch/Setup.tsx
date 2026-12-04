@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Plus, X } from 'lucide-react';
 import type { AiAnalysis, AiProviderId, AiSearchSchedule, AiSearchSettings, AiSearchSettingsInput } from '../../api/contract';
+import { AI_PROVIDERS } from '../../api/contract';
 import { useAiAnalyses, useAiAnalysisEstimate, useAiSearchSettings, useSaveAiSearchSettings, useStartAiAnalysis } from '../../api/hooks';
 import { fmtDateTime, fmtNum, relTime } from '../../lib/format';
 import { useProject } from '../../lib/project';
@@ -102,6 +103,8 @@ function SetupForm({ s }: { s: AiSearchSettings }) {
 
   // models the install offers, plus ones picked earlier that it no longer does
   const offered = s.available.flatMap((a) => a.models.map((m) => ({ key: keyOf(a.provider, m), label: `${a.label} ${m}`, ok: true })));
+  // providers whose web search can't be asked as from a place
+  const placeless = s.available.filter((a) => AI_PROVIDERS.find((p) => p.id === a.provider)?.location === false).map((a) => a.label);
   const gone = d.models.filter((k) => !offered.some((o) => o.key === k)).map((k) => ({ key: k, label: k.replace(':', ' '), ok: false }));
 
   return (
@@ -178,7 +181,7 @@ function SetupForm({ s }: { s: AiSearchSettings }) {
           </div>
           <div className="grid gap-4 sm:grid-cols-[120px_1fr]">
             <Field label="Ask from country"><input className="field uppercase" value={d.country} maxLength={2} placeholder="SE" onChange={(e) => set({ country: e.target.value })} /></Field>
-            <Field label="City (optional)" hint="Providers search as someone there. A question with its own market is asked from that country."><input className="field" value={d.city} placeholder="Stockholm" onChange={(e) => set({ city: e.target.value })} /></Field>
+            <Field label="City (optional)" hint={`Providers search as someone there. A question with its own market is asked from that country.${placeless.length ? ` ${placeless.join(' and ')} can’t be asked from a place: ${placeless.length > 1 ? 'they answer' : 'it answers'} as from nowhere in particular.` : ''}`}><input className="field" value={d.city} placeholder="Stockholm" onChange={(e) => set({ city: e.target.value })} /></Field>
           </div>
           <div className="grid gap-4 sm:grid-cols-[auto_1fr_1fr_1.4fr] sm:items-end">
             <div className="space-y-1">

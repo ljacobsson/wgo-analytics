@@ -35,7 +35,7 @@ const PROMPTS = values.prompt?.length ? values.prompt : [
 ];
 const MAX_OUTPUT = 2000, MAX_SEARCHES = 3;
 
-const DEFAULT_MODEL: Record<string, string> = { openai: 'gpt-5-mini', anthropic: 'claude-haiku-5-5' };
+const DEFAULT_MODEL: Record<string, string> = { openai: 'gpt-5-mini', anthropic: 'claude-haiku-5-5', gemini: 'gemini-4-hydrogen' };
 const provider = values.provider!;
 if (!isProviderId(provider)) fail(`--provider must be one of ${Object.keys(DEFAULT_MODEL).join(', ')}`);
 const { keyPattern, listModels, search } = providerModule(provider);
@@ -43,7 +43,7 @@ const { label, usageUrl } = providerInfo(provider);
 const env = `${provider.toUpperCase()}_API_KEY`;
 const key = process.env[env]?.trim();
 if (!key) fail(`Set ${env}`);
-if (!keyPattern.test(key)) fail(`${env} doesn’t look like an ${label} key`);
+if (!keyPattern.test(key)) fail(`${env} doesn’t look like a valid ${label} key`);
 const cap = Math.min(Number(values.cap), 1);
 if (!(cap > 0)) fail('--cap must be a number of dollars above 0 (at most 1)');
 const model = values.model ?? DEFAULT_MODEL[provider];
