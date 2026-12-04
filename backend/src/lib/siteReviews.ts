@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
 import {
-  FINDING_CATEGORIES, SITE_FINDING_CATEGORIES, type FixStep, type FixSummary, type PrState, type SiteCrawl, type SiteCrawlPage, type SiteFinding, type SiteFindingCategory,
+  SITE_FINDING_CATEGORIES, type FixStep, type FixSummary, type PrState, type SiteCrawl, type SiteCrawlPage, type SiteFinding, type SiteFindingCategory,
   type SiteFindingRefs, type SiteFindingSeverity, type SiteFindingStatus, type SiteFindingsUpdate, type SiteReview, type SiteReviewSettings, type SiteReviewSettingsInput,
   type SiteReviewStatus, type SiteReviewSummary, type SiteSchedule,
 } from '../contract';
@@ -426,7 +426,7 @@ export async function listFindings(pid: string, q: { status?: string; category?:
   }
   if (q.category) {
     const cats = q.category.split(',').filter(Boolean);
-    if (cats.some((c) => !FINDING_CATEGORIES.includes(c as SiteFindingCategory))) throw new HttpError(400, `category must be one of ${FINDING_CATEGORIES.join(', ')}`);
+    if (cats.some((c) => !SITE_FINDING_CATEGORIES.includes(c as SiteFindingCategory))) throw new HttpError(400, `category must be one of ${SITE_FINDING_CATEGORIES.join(', ')}`);
     where.push(`f.category = ANY($${params.push(cats)}::text[])`);
   }
   if (q.reviewId) {

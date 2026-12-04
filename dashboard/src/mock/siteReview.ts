@@ -9,7 +9,7 @@ import { mockSite } from './site';
  * public site yet. A crawl plays out over ~9 seconds and a review over ~14 seconds, then both are done.
  */
 
-const KEY = 'wgo-mock-site-review-2';
+const KEY = 'wgo-mock-site-review-3';
 const DAY = 86400e3;
 const CRAWL_MS = 9_000;
 const REVIEW_MS = 14_000;
@@ -140,6 +140,9 @@ function seed(origin: string | null, pid: string): State {
     f('fnd_13', 'conversion', 'high', '/signup', 'The form asks for a phone number, and most visitors who reach that field leave', 'Of 560 visitors, 62% who started the form left at the phone field (scroll depth and recordings agree).', 'Make the phone number optional or remove it.', 560, { status: 'done', statusBy: 'demo@wgo.dev', statusNote: 'Removed the field in a1b2c3d.', statusAt: ago(5 * DAY), ...old }),
     f('fnd_14', 'accessibility', 'low', '/pricing', 'The "Most popular" label has low contrast', 'White text on light orange (contrast 2.3:1, AA needs 4.5:1).', 'Use the darker orange from the brand palette for the label background.', 2100, { source: 'agent', status: 'resolved', statusAt: ago(3 * 3600e3), ...old }),
     f('fnd_15', 'content', 'medium', '/blog', 'The blog index has no way to find posts by topic', 'The /tag pages get traffic but the index does not link to them, and 40% of visitors leave the index without opening a post.', 'Show the tags above the list and link each post card to its tags.', 900),
+    f('fnd_16', 'ai_visibility', 'high', '/pricing', 'AI answers about mug care send people to Clayworks Studio, and /pricing never mentions care',
+      'Clayworks Studio is in 38 of 54 answers about “care” (70%), Acme Ceramics in 15 (28%). The 12 visits ChatGPT sent to /pricing in 14 days bounced 9 times; 2 converted. LCP on /pricing is 4.1 s on phones.',
+      'Add a short “Dishwasher and microwave safe?” section to /pricing with what the glaze allows (from your care sheet), link it to a full care page, and serve a smaller hero image so the page loads faster on phones.', 2100),
     ...aiFindings(pid, f),
   ];
   return { settings, crawl: { c: { id: 'crawl_seed', status: 'done', origin: o, pages: demoPages(), error: null, createdAt: ago(12 * 60e3), finishedAt: ago(12 * 60e3 - CRAWL_MS), expiresAt: new Date(Date.now() - 12 * 60e3 + 3 * 3600e3).toISOString() }, sim: false }, reviews, findings, finalized: ['rev_3', 'rev_2'] };

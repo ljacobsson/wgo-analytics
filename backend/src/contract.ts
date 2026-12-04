@@ -2708,12 +2708,11 @@ export interface SurveyResponsesPage {
 // findings. People implement them from an AI assistant over MCP, or hand them to the GitHub Agent (FixTarget kind
 // 'site'), which opens a draft pull request.
 
-// ai_visibility: how AI assistants answer about the brand (AI search's opportunity checks, lib/aiSearch/opportunities.ts)
+// ai_visibility: how AI assistants answer about the brand and what visits from them do. Reported by AI search's
+// opportunity checks (source ai_search, lib/aiSearch/opportunityChecks.ts) and by reviews with the category on: the
+// agent then reads AI search's answers, citations and AI traffic (the answers only when AI search is set up).
 export type SiteFindingCategory = 'language' | 'seo_geo' | 'content' | 'conversion' | 'accessibility' | 'performance' | 'broken' | 'ai_visibility';
-// what a site review can report
-export const SITE_FINDING_CATEGORIES: SiteFindingCategory[] = ['language', 'seo_geo', 'content', 'conversion', 'accessibility', 'performance', 'broken'];
-// every category a finding can have
-export const FINDING_CATEGORIES: SiteFindingCategory[] = [...SITE_FINDING_CATEGORIES, 'ai_visibility'];
+export const SITE_FINDING_CATEGORIES: SiteFindingCategory[] = ['language', 'seo_geo', 'content', 'conversion', 'accessibility', 'performance', 'broken', 'ai_visibility'];
 export type SiteFindingSeverity = 'high' | 'medium' | 'low';
 // open: to do; dismissed: a person said no (never reported again); done: a person (or a merged pull request) said
 // it's fixed; resolved: a later review found it fixed

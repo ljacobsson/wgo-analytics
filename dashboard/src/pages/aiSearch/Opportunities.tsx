@@ -12,8 +12,8 @@ import { FindingRow, MAX_FIX, NoteForm, type StatusFilter } from '../siteReview/
 import { Answer } from './Prompts';
 
 /**
- * AI search opportunities: what the fixed checks after each run found (site findings of category ai_visibility,
- * lib/aiSearch/opportunityChecks.ts), triaged like site review findings: mark done, dismiss, hand to the GitHub Agent
+ * AI search opportunities: site findings of category ai_visibility, from the fixed checks after each run
+ * (lib/aiSearch/opportunityChecks.ts) and from site reviews' agent, triaged like site review findings: mark done, dismiss, hand to the GitHub Agent
  * or copy for Claude Code. Each one can show the answers it rests on.
  */
 
@@ -68,7 +68,8 @@ function CheckStatus() {
       <p className="max-w-[860px] px-4 pb-4 text-[12.5px] leading-relaxed text-muted">
         Fixed checks, with no model and no cost: topics where answers name a competitor but rarely the brand, kinds of page competitors get cited for that the site doesn’t have,
         pages that convert but no answer cites, AI search crawlers that robots.txt keeps out, and pages with next to no text without JavaScript.
-        A check that no longer finds something resolves it; a dismissed one isn’t reported again.
+        A check that no longer finds something resolves it; a dismissed one isn’t reported again. Site reviews with AI visibility turned on add what their agent finds,
+        weighed against your conversions and page speed.
       </p>
     </Card>
   );

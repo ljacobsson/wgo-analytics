@@ -207,8 +207,7 @@ function Findings({ settings, latest, reviews }: { settings: SiteReviewSettings;
   const qc = useQueryClient();
   const [status, setStatus] = useState<StatusFilter>('open');
   const [category, setCategory] = useState<SiteFindingCategory | ''>('');
-  // AI search's findings (ai_visibility) have their own list, on the AI search page
-  const findings = useSiteFindings(project.id, { status, categories: category ? [category] : SITE_FINDING_CATEGORIES });
+  const findings = useSiteFindings(project.id, { status, categories: category ? [category] : undefined });
   const update = useUpdateFindings(project.id);
   const startFix = useStartFix(project.id);
   const [sel, setSel] = useState<Set<string>>(new Set());
@@ -224,7 +223,8 @@ function Findings({ settings, latest, reviews }: { settings: SiteReviewSettings;
     wasLive.current = live;
   }, [live, qc, project.id]);
 
-  const all = findings.data ?? [];
+  // what AI search's own checks found is listed on the AI search page (Opportunities), with the reviews' ai_visibility findings
+  const all = useMemo(() => (findings.data ?? []).filter((f) => f.source !== 'ai_search'), [findings.data]);
   const selected = useMemo(() => all.filter((f) => sel.has(f.id)), [all, sel]);
   const selectedOpen = selected.filter((f) => f.status === 'open');
   // one list per run: the run that first found each finding, newest first; inside a run, by category
