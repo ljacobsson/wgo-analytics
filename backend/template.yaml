@@ -383,7 +383,7 @@ Resources:
         AllowOrigins: ['*']
         AllowHeaders: [authorization, content-type, content-encoding, x-wgo-key, x-wgo-device,
                        mcp-protocol-version, mcp-method, mcp-name, mcp-session-id, last-event-id]
-        AllowMethods: [GET, POST, PATCH, DELETE, OPTIONS]
+        AllowMethods: [GET, POST, PUT, PATCH, DELETE, OPTIONS]
         ExposeHeaders: [www-authenticate]
         MaxAge: 86400
       DefaultRouteSettings:
