@@ -73,7 +73,7 @@ describe('recording filters', () => {
   const rec = (over: Partial<RecordingSummary> = {}): RecordingSummary => ({
     sessionId: 's', startedAt: '2026-11-18T10:00:00Z', endedAt: '2026-11-18T10:01:00Z', durationMs: 60_000, reason: 'sample',
     anonId: 'anon-1', userId: null, entryPath: '/', pages: 2, clicks: 4, rageClicks: 0, errors: 0, events: 4, active: true, paths: ['/', '/checkout/pay'],
-    browser: 'Chrome', os: 'macOS', device: 'desktop', country: 'SE', city: 'Stockholm', bot: null, ...over,
+    browser: 'Chrome', os: 'macOS', device: 'desktop', country: 'SE', city: 'Stockholm', bot: null, aiSource: null, ...over,
   });
   const ok = (q: Record<string, string>, over: Partial<RecordingSummary> = {}) => matchesFilters(rec(over), parseFilters(q));
 
@@ -103,6 +103,16 @@ describe('recording filters', () => {
     const c = (s: string, r: unknown[][]) => ({ id: 'x', t: 'replay', s, ts: 0, d: { r } });
     const batch = { k: 'k', e: [c('a', [[1, 0, 5, 5], [6, 10, 1], [4, 20, 800, 600]]), c('e', [[7, 0, 'button.buy', 400]]), c('b', [[1, 0, 5, 5], [3, 40, 0, 300]]), c('c', [[2, 0, 1, 1]]), c('d', [[5, 0, '#q', 0, 3]])] };
     expect([...interactedSessions(batch as never)].sort()).toEqual(['b', 'c', 'd', 'e']);
+  });
+
+  it('filters by the AI source the visit came from, or any AI source', () => {
+    expect(ok({ aiSource: 'chatgpt' })).toBe(false);
+    expect(ok({ aiSource: 'any' })).toBe(false);
+    expect(ok({ aiSource: 'chatgpt' }, { aiSource: 'chatgpt' })).toBe(true);
+    expect(ok({ aiSource: 'perplexity' }, { aiSource: 'chatgpt' })).toBe(false);
+    expect(ok({ aiSource: 'any' }, { aiSource: 'gemini' })).toBe(true);
+    expect(ok({}, { aiSource: 'gemini' })).toBe(true);
+    expect(parseFilters({ aiSource: 'not-a-source' }).aiSource).toBeUndefined(); // ignored
   });
 
   it('filters by length in seconds', () => {

@@ -179,10 +179,10 @@ export async function deleteExpired(projects: string[], cutoff: (pid: string, ta
 // ---------------------------------------------------------------- one-time move out of DSQL
 
 /** Rows deleted per statement: DSQL caps a transaction at 3,000 modified rows, secondary indexes included. */
-// replays, checks, visitor_days and lighthouse never lived in DSQL: their SELECT finds no table and moves on
-const DELETE_BATCH: Record<RawTable, number> = { events: 500, logs: 1000, spans: 1000, metric_points: 1000, replays: 1000, checks: 1000, visitor_days: 1000, lighthouse: 1000 };
-const KEY_TYPE: Record<RawTable, string> = { events: 'uuid', logs: 'uuid', spans: 'text', metric_points: 'uuid', replays: 'uuid', checks: 'uuid', visitor_days: 'text', lighthouse: 'uuid' };
-const KEY_COL: Record<RawTable, string> = { events: 'id', logs: 'id', spans: 'span_id', metric_points: 'id', replays: 'id', checks: 'id', visitor_days: 'person', lighthouse: 'id' };
+// replays, checks, visitor_days, lighthouse and the ai_* tables never lived in DSQL: their SELECT finds no table and moves on
+const DELETE_BATCH: Record<RawTable, number> = { events: 500, logs: 1000, spans: 1000, metric_points: 1000, replays: 1000, checks: 1000, visitor_days: 1000, lighthouse: 1000, ai_responses: 1000, ai_citations: 1000 };
+const KEY_TYPE: Record<RawTable, string> = { events: 'uuid', logs: 'uuid', spans: 'text', metric_points: 'uuid', replays: 'uuid', checks: 'uuid', visitor_days: 'text', lighthouse: 'uuid', ai_responses: 'uuid', ai_citations: 'uuid' };
+const KEY_COL: Record<RawTable, string> = { events: 'id', logs: 'id', spans: 'span_id', metric_points: 'id', replays: 'id', checks: 'id', visitor_days: 'person', lighthouse: 'id', ai_responses: 'id', ai_citations: 'id' };
 const MOVE_ROWS = 10_000;
 const LEGACY = 'legacy-raw-moved';
 

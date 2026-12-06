@@ -1,0 +1,1 @@
+{ "error": { "message": "Rate limit reached for gpt-5-mini in organization org-abc on tokens per min (TPM): Limit 200000, Used 199000, Requested 9000. Please try again in 2.7s.", "type": "tokens", "param": null, "code": "rate_limit_exceeded" } }

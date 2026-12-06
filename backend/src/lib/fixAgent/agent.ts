@@ -3,13 +3,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AfterToolCallEvent, Agent, BedrockModel, NullConversationManager, type Model } from '@strands-agents/sdk';
 import { AnthropicModel } from '@strands-agents/sdk/models/anthropic';
-import type { FixResult, FixStep } from '../../contract';
+import type { AiResponse, FixResult, FixStep } from '../../contract';
 import { execute, query } from '../db';
 import { apiKey, effectiveConfig, type EffectiveConfig } from '../fixConfig';
 import { runRow, runSettings, type RunSettings } from '../fixes';
 import { Repo } from '../github';
 import { HttpError } from '../http';
-import { buildBackendBrief, buildBrief, buildLighthouseBrief, buildSiteBrief, errorGroup } from './context';
+import { buildBackendBrief, buildBrief, buildLighthouseBrief, buildSiteBrief, errorGroup, siteBriefAi } from './context';
 import { resolveBackend } from './targets';
 import { firstMessage, LIGHTHOUSE_SYSTEM_PROMPT, SITE_SYSTEM_PROMPT, SYSTEM_PROMPT } from './prompt';
 import { listFindings } from '../siteReviews';
@@ -76,6 +76,7 @@ export async function makeModel(cfg: EffectiveConfig): Promise<Model> {
 export interface Deps {
   model: (cfg: EffectiveConfig) => Model | Promise<Model>;
   openRepo: (installationId: number, fullName: string) => Promise<Pick<Repo, 'defaultBranch' | 'head' | 'download' | 'commit' | 'openPr'>>;
+  aiAnswers?: (pid: string, ids: string[]) => Promise<AiResponse[]>; // the AI answers AI visibility findings rest on (default: the stored ones)
 }
 
 const DEFAULT_DEPS: Deps = {
@@ -97,7 +98,7 @@ async function finish(pid: string, id: string, fields: Record<string, unknown>):
   );
 }
 
-export function prBody(r: SubmittedResult, ctx: { message: string; detail: string; link: string | null; runId: string; modelId: string; site?: 'site review' | 'Lighthouse audits' }): string {
+export function prBody(r: SubmittedResult, ctx: { message: string; detail: string; link: string | null; runId: string; modelId: string; site?: 'site review' | 'AI search' | 'Lighthouse audits' }): string {
   if (ctx.site) {
     return [
       r.summary.trim(),
@@ -180,10 +181,13 @@ export async function runFixAgent(pid: string, runId: string, deps: Deps = DEFAU
     if (kind === 'site' && run.target?.kind === 'site') {
       const findings = await listFindings(pid, { ids: run.target.findingIds });
       if (findings.length) {
+        const ai = findings.some((f) => f.category === 'ai_visibility')
+          ? await siteBriefAi(pid, deps.aiAnswers && ((ids) => deps.aiAnswers!(pid, ids))) : undefined;
+        const aiOnly = findings.every((f) => f.category === 'ai_visibility');
         subject = {
-          brief: await buildSiteBrief(findings, ws), message: run.message ?? 'Site review findings',
+          brief: await buildSiteBrief(findings, ws, ai), message: run.message ?? 'Site review findings',
           detail: findings.map((f) => `${f.title} (${f.path})`).join('; ').slice(0, 1500),
-          linkPath: 'site-review',
+          linkPath: aiOnly ? 'ai-search?tab=opportunities' : 'site-review',
         };
       }
     } else if (kind === 'lighthouse' && run.target?.kind === 'lighthouse') {
@@ -262,14 +266,15 @@ export async function runFixAgent(pid: string, runId: string, deps: Deps = DEFAU
 
     const head = kind === 'site' ? `wgo-site/${runId.slice(0, 8)}` : kind === 'lighthouse' ? `wgo-lighthouse/${runId.slice(0, 8)}` : `wgo-fix/${run.fingerprint.replace(/[^A-Za-z0-9]/g, '').slice(0, 12) || 'error'}-${runId.slice(0, 8)}`;
     const title = (r.prTitle.trim() || (site ? subject.message : `Fix: ${subject.message}`)).replace(/\s+/g, ' ').slice(0, 120);
-    const why = kind === 'site' ? 'Implements findings from WGO\'s site review.' : kind === 'lighthouse' ? 'Fixes failing Lighthouse audits WGO found.' : `Fixes the WGO error ${run.fingerprint}.`;
+    const aiOnly = subject.linkPath.startsWith('ai-search');
+    const why = kind === 'site' ? (aiOnly ? 'Implements AI visibility findings from WGO\'s AI search.' : 'Implements findings from WGO\'s site review.') : kind === 'lighthouse' ? 'Fixes failing Lighthouse audits WGO found.' : `Fixes the WGO error ${run.fingerprint}.`;
     await repo.commit(base, head, `${title}\n\n${why}\nProposed by WGO's GitHub Agent (run ${runId}).`, changes);
     step('commit', `${changes.length} file${changes.length === 1 ? '' : 's'} on ${head}`);
     const origin = s.dashboardUrl || process.env.DASHBOARD_URL || null;
     const link = origin ? `${origin.replace(/\/$/, '')}/#/p/${pid}/${subject.linkPath}` : null;
     const pr = await repo.openPr({
       title, head, base: branch,
-      body: prBody(r, { message: subject.message, detail: subject.detail, link, runId, modelId: run.model_id, site: site ? (kind === 'site' ? 'site review' : 'Lighthouse audits') : undefined }),
+      body: prBody(r, { message: subject.message, detail: subject.detail, link, runId, modelId: run.model_id, site: site ? (kind === 'lighthouse' ? 'Lighthouse audits' : aiOnly ? 'AI search' : 'site review') : undefined }),
     });
     step('pull_request', `#${pr.number}`);
     await finish(pid, runId, { status: 'pr_opened', steps, result: { ...fixResult, prTitle: title }, branch: head, pr_number: pr.number, pr_url: pr.url, pr_state: 'open', ...costFields() });

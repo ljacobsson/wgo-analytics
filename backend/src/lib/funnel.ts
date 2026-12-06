@@ -1,4 +1,5 @@
 import type { DriverDim, DriverRow, Filter, FunnelStepResult, GoalFunnel, GoalStep, JourneyRow } from '../contract';
+import { PAGEVIEW_AI_SOURCE_SQL } from './aiSources';
 import { parseRange } from './analytics';
 import { filterSql, filtersFrom } from './filters';
 import { findGoal, goalSteps } from './goals';
@@ -12,7 +13,7 @@ import { rawQuery } from './store/duck';
  * needs a row per session.
  */
 
-export const DRIVER_DIMS: DriverDim[] = ['entry', 'page', 'source', 'campaign', 'device', 'browser', 'country', 'error'];
+export const DRIVER_DIMS: DriverDim[] = ['entry', 'page', 'source', 'campaign', 'ai', 'device', 'browser', 'country', 'error'];
 /** Segments smaller than this are too noisy to call better or worse. */
 export const MIN_SESSIONS = 20;
 const RANKED = 8;
@@ -172,6 +173,7 @@ async function sessionSegments(pid: string, r: { from: Date; to: Date }, p: Reco
                 CASE WHEN referrer IS NULL OR split_part(referrer, '/', 3) = split_part(url, '/', 3) THEN '' ELSE split_part(referrer, '/', 3) END
               END AS ref,
               ${ERROR_KEY} AS err,
+              ${PAGEVIEW_AI_SOURCE_SQL} AS ai,
               ${hit} AS hit
          FROM events WHERE ${RANGE}${F}),
      g AS (SELECT session_id, min(ts) AS goal_at FROM ev WHERE hit GROUP BY session_id),
@@ -180,6 +182,7 @@ async function sessionSegments(pid: string, r: { from: Date; to: Date }, p: Reco
        SELECT session_id, max(goal_at) AS goal_at,
               (array_agg(path ORDER BY ts) FILTER (WHERE type = 'pageview' AND path IS NOT NULL))[1] AS entry,
               (array_agg(ref ORDER BY ts) FILTER (WHERE ref IS NOT NULL))[1] AS source,
+              (array_agg(ai ORDER BY ts) FILTER (WHERE ai IS NOT NULL))[1] AS ai,
               max(device) AS device, max(browser) AS browser, max(country) AS country, max(utm_campaign) AS campaign,
               (array_agg(path ORDER BY ts) FILTER (WHERE type = 'pageview' AND path IS NOT NULL AND (goal_at IS NULL OR ts <= goal_at)))[1:8] AS pages
          FROM e GROUP BY session_id)
@@ -187,6 +190,7 @@ async function sessionSegments(pid: string, r: { from: Date; to: Date }, p: Reco
      UNION ALL ${seg('entry', `COALESCE(entry, '(no pageview)')`)}
      UNION ALL ${seg('source', `CASE WHEN source IS NULL THEN '(no pageview)' WHEN source = '' THEN '(direct)' ELSE source END`)}
      UNION ALL ${seg('campaign', `COALESCE(campaign, '(none)')`)}
+     UNION ALL ${seg('ai', `COALESCE(ai, '(none)')`)}
      UNION ALL ${seg('device', `COALESCE(device, 'Unknown')`)}
      UNION ALL ${seg('browser', `COALESCE(browser, 'Unknown')`)}
      UNION ALL ${seg('country', `COALESCE(country, 'Unknown')`)}

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { ArrowDown, ArrowLeft, ArrowUp, BellPlus, ChevronDown, ChevronRight, Filter as FilterIcon, ListTree, Plus, Route, Target, ThumbsDown, ThumbsUp, Trash2, Workflow } from 'lucide-react';
 import type { DriverDim, DriverRow, Filter, FunnelStepResult, Goal, GoalFunnel, GoalStep, JourneyRow } from '../api/contract';
 import { useGoalFunnel, useGoals, usePreviousConversions, useSaveGoal } from '../api/hooks';
+import { aiSourceLabel } from '../lib/aiSources';
 import { cn, fmtNum } from '../lib/format';
 import { describeFilter } from '../lib/filters';
 import { isKiosk } from '../lib/kiosk';
@@ -21,13 +22,17 @@ const MAX_STEPS = 6;
 const MIN_SESSIONS = 20; // as the server: smaller segments are never called better or worse
 
 const DIM_LABEL: Record<DriverDim, string> = {
-  entry: 'Landed on', page: 'Viewed', source: 'Came from', campaign: 'Campaign', device: 'Device', browser: 'Browser', country: 'Country', error: 'Hit error',
+  entry: 'Landed on', page: 'Viewed', source: 'Came from', campaign: 'Campaign', ai: 'AI assistant', device: 'Device', browser: 'Browser', country: 'Country', error: 'Hit error',
 };
 const DIM_TAB: Record<DriverDim, string> = {
-  entry: 'Entry page', page: 'Pages viewed', source: 'Source', campaign: 'Campaign', device: 'Device', browser: 'Browser', country: 'Country', error: 'Errors',
+  entry: 'Entry page', page: 'Pages viewed', source: 'Source', campaign: 'Campaign', ai: 'AI assistant', device: 'Device', browser: 'Browser', country: 'Country', error: 'Errors',
 };
 /** A campaign segment as a visit filter: its campaign, or the visits without one. */
 const campaignFilter = (key: string): Filter => (key === '(none)' ? { field: 'utmCampaign', op: 'not_set' } : { field: 'utmCampaign', op: 'eq', value: key });
+/** An AI assistant segment as a visit filter: visits from that assistant, or from none ("(none)"). */
+const aiFilter = (key: string): Filter => (key === '(none)' ? { field: 'aiSource', op: 'not_set' } : { field: 'aiSource', op: 'eq', value: key });
+/** How a segment's key reads: AI assistants by name. */
+const keyLabel = (r: Pick<DriverRow, 'dim' | 'key'>) => (r.dim !== 'ai' ? r.key : r.key === '(none)' ? 'Not from an AI assistant' : aiSourceLabel(r.key));
 const DIMS = Object.keys(DIM_TAB) as DriverDim[];
 
 /** 42s · 3m 10s · 2h 5m · 3d 4h */
@@ -46,6 +51,7 @@ const fmtImpact = (n: number) => `${n >= 0 ? '+' : '−'}${fmtNum(Math.abs(Math.
 function segmentFilter(r: Pick<DriverRow, 'dim' | 'key'>): Filter | null {
   if ((r.dim === 'device' || r.dim === 'browser' || r.dim === 'country') && r.key !== 'Unknown') return { field: r.dim, op: 'eq', value: r.key };
   if (r.dim === 'campaign') return campaignFilter(r.key);
+  if (r.dim === 'ai') return aiFilter(r.key);
   return null;
 }
 function segmentEvents(r: Pick<DriverRow, 'dim' | 'key' | 'at'>): Filter[] | null {
@@ -56,6 +62,8 @@ function segmentEvents(r: Pick<DriverRow, 'dim' | 'key' | 'at'>): Filter[] | nul
       return r.key.startsWith('(') && r.key !== '(direct)' ? null : [{ field: 'visitReferrer', op: 'eq', value: r.key }];
     case 'campaign':
       return [campaignFilter(r.key)];
+    case 'ai':
+      return [aiFilter(r.key)];
     case 'error': {
       const http = /^([A-Z]+) (\S+) (\d{1,3})$/.exec(r.key);
       const page: Filter[] = r.at != null ? [{ field: 'path', op: 'eq', value: r.at }] : [];
@@ -117,7 +125,7 @@ function DriverList({ rows, avg, kind }: { rows: DriverRow[]; avg: number; kind:
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
               <span className="shrink-0 text-faint">{DIM_LABEL[r.dim]}</span>
-              <span className="truncate font-medium" title={r.key}>{r.key}</span>
+              <span className="truncate font-medium" title={r.key}>{keyLabel(r)}</span>
               <SegmentActions r={r} />
             </div>
             <div className="mt-0.5 truncate text-[11.5px] text-muted tnum">
@@ -252,7 +260,7 @@ function DimTable({ data, avg }: { data: GoalFunnel; avg: number }) {
         return (
           <div key={r.key + (r.at ?? '')} className="group grid grid-cols-[minmax(0,1fr)_90px_90px_90px_70px_140px] items-center gap-3 border-b border-line/60 px-4 py-2 text-[12.5px] hover:bg-[var(--hl)]">
             <div className="flex min-w-0 items-center gap-1.5">
-              <span className="truncate" title={r.key}>{r.key}</span>
+              <span className="truncate" title={r.key}>{keyLabel(r)}</span>
               {r.at != null && <span className="shrink-0 font-mono text-[11px] text-faint">on {r.at}</span>}
               <SegmentActions r={r} />
             </div>

@@ -1,4 +1,5 @@
 import type { AnalyticsEvent, Filter, FilterScope, LogRecord, Span } from '../contract';
+import { pageviewAiSource } from './aiSources';
 import { COLUMNS } from './filters';
 
 /**
@@ -25,6 +26,8 @@ const referrerHost = (row: MatchRow): string | null => {
 
 function resolve(row: MatchRow, field: string, scope: FilterScope): unknown {
   if (scope === 'events' && field === 'referrerHost') return referrerHost(row);
+  // a visit's AI source is on its landing pageview; checked alone, each event only knows its own
+  if (scope === 'events' && (field === 'pageviewAiSource' || field === 'aiSource')) return pageviewAiSource(row as AnalyticsEvent);
   if (field in COLUMNS[scope]) return own(row, field);
   const dot = field.indexOf('.');
   const prefix = field.slice(0, dot), rest = field.slice(dot + 1);

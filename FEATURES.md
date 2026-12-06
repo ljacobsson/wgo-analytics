@@ -7,7 +7,7 @@
 WGO monitors your real users in the browser (clicks, pageviews, errors and Web Vitals) and collects traces, logs
 and metrics from your backends over OpenTelemetry. It all lands in one dashboard that updates as it happens.
 
-[Web analytics](#live-web-analytics) · [OpenTelemetry](#opentelemetry-metrics-traces-and-logs) · [Alerts](#know-when-something-breaks-and-why) · [GitHub Agent](#github-agent-let-ai-fix-your-errors-opt-in) · [Site review](#site-review-an-agent-that-reviews-your-website-opt-in) · [Costs](#see-what-it-costs) · [Android](#a-home-screen-widget-for-android) · [Wall screens](#your-dashboard-on-a-wall-screen) · [MCP](#ask-your-ai-assistant-with-mcp) · [Deploy it yourself](README.md#deploy-it-yourself)
+[Web analytics](#live-web-analytics) · [OpenTelemetry](#opentelemetry-metrics-traces-and-logs) · [Alerts](#know-when-something-breaks-and-why) · [GitHub Agent](#github-agent-let-ai-fix-your-errors-opt-in) · [Site review](#site-review-an-agent-that-reviews-your-website-opt-in) · [AI search (beta)](#ai-search-what-ai-assistants-answer-about-you-beta-opt-in) · [Costs](#see-what-it-costs) · [Android](#a-home-screen-widget-for-android) · [Wall screens](#your-dashboard-on-a-wall-screen) · [MCP](#ask-your-ai-assistant-with-mcp) · [Deploy it yourself](README.md#deploy-it-yourself)
 
 </div>
 
@@ -29,7 +29,7 @@ from your real users, without any extra code. Events show up within seconds.
   share of sessions that convert, how that changed since the previous period, and the trend.
 - 🪜 Open a goal to see how people reach it. Add the steps you expect (Pricing → Signup form → goal) to see
   how many sessions get through each one in order and where the rest leave. WGO also ranks what converts clearly
-  better or worse than average: entry pages, pages viewed, traffic sources, campaigns, devices, browsers and countries. It
+  better or worse than average: entry pages, pages viewed, traffic sources, campaigns, AI assistants, devices, browsers and countries. It
   shows the errors that cost conversions, compared with other visitors to the same page, and the most common
   journeys with their conversion rate.
 - 📣 See which campaigns bring visitors: each visit gets the utm_source, utm_medium and utm_campaign of the page it
@@ -39,6 +39,11 @@ from your real users, without any extra code. Events show up within seconds.
   beside the visits Google sent, per day, landing page and query, with how many bounced, converted on a goal or hit
   an error. WGO points out pages close to page one, pages that rank but don't get clicked, and pages where search
   visitors run into errors or leave.
+- 🤖 See the visits AI assistants send: people who followed a link in ChatGPT, Claude, Perplexity, Gemini, Copilot
+  and others, recognised by the page they came from. Compare each assistant with organic search and all traffic on
+  visits, pages per visit, bounce rate and conversions on a goal, see which pages those visits land on, and filter
+  any page, funnel or recording to them. WGO also says what it can't see: links copied out of an assistant arrive as
+  direct traffic, and Google's AI Overviews look like regular search results.
 - 💶 Connect Google Ads and see which campaigns pay off: spend, clicks and Google's conversions next to the goals the
   visitors of each campaign reached on your site, with a plain verdict per campaign (working, limited by budget,
   weak, not converting, too little data). Set a monthly budget and an agent proposes how to spread it over the
@@ -153,6 +158,41 @@ outdated content, calls to action nobody scrolls to, missing alt text, slow page
 
 ---
 
+## AI search: what AI assistants answer about you (beta, opt-in)
+
+Ask ChatGPT, Claude and Gemini the questions your customers ask, daily or weekly, and see whether the answers name
+your brand, cite your site and recommend you or a competitor. Then find what to change, ship it as a pull request,
+and see what happened to the answers after it went live.
+AI search is in beta: what it measures and how may still change.
+
+- 💬 Write questions with a topic, language and market, or let WGO suggest them from your site, its search queries and
+  your goals. Each run asks every question of the models you pick, through the providers' APIs with web search on.
+- 📊 See the share of answers that mention you, cite your site or used it as a source, per provider, model, topic,
+  language, market and question, with model updates marked on the trend. Next to your competitors: how often each is
+  mentioned and cited, where numbered lists rank them, and each one's share of voice.
+- 🧐 Optionally, a model reads each answer that mentions you or a competitor: whether it recommends each, in what
+  tone, and what it gets wrong or leaves out about you compared with your brand description. Each reading is kept
+  only with quotes found word for word in the answer.
+- 💡 After each run, fixed checks (no model, no cost) list opportunities: topics where answers name competitors but
+  rarely you, kinds of page competitors get cited for that your site doesn't have, pages that convert but no answer
+  cites, AI search crawlers that robots.txt keeps out, and pages with next to no text without JavaScript. Site reviews
+  can look for AI visibility too.
+- 🛠️ Hand opportunities to your AI coding assistant, or to the GitHub Agent, which opens a draft pull request. It
+  writes from your site and brand description only: no invented facts, reviews or ratings, no keyword stuffing, no
+  text meant only for AI systems.
+- 📏 Once the pull request is merged and deployed, WGO compares the answers before and after, in equal windows of up
+  to 28 days, with questions the change didn't target as a control, and lists model updates and question edits in
+  between. It says whether answers improved, got worse or showed no clear change, never that the change caused it,
+  and a trigger can post the result to Slack.
+- 🔐 It runs on your own API keys, kept in AWS Secrets Manager, with a monthly budget per provider (in dollars or
+  tokens) and an optional cap per project. Only the questions and search options are sent, never visitor data.
+
+Answers from the APIs can differ from what the ChatGPT, Claude or Gemini apps tell a signed-in person, and WGO can't
+tie a question to the visits it led to. Visits from AI assistants are on the same page either way (see
+[Live web analytics](#live-web-analytics)).
+
+---
+
 ## See what it costs
 
 WGO runs in your AWS account, so the bill is yours, and so is the view of it.
@@ -224,8 +264,8 @@ chat.
   click targets readable names and create a project.
 - 🚀 Ask it to "add WGO to this site": it creates the project and pastes the script tag, with the new write key
   filled in, into your code.
-- 🧰 Twenty-eight tools cover project setup, the overview, top pages and clicks, click names, frustration,
-  conversion goals and funnels, user flows, retention, errors, failed requests, releases, explanations of a change, Web Vitals,
+- 🧰 Seventy-four tools cover project setup, the overview, top pages and clicks, click names, frustration,
+  conversion goals and funnels, user flows, retention, traffic from AI assistants, AI search answers and citations, errors, failed requests, releases, explanations of a change, Web Vitals,
   visitor locations, recordings, uptime, Lighthouse, traces, logs and metrics. Ask for "sessions that hovered the buy button but never clicked it".
 
 ```sh

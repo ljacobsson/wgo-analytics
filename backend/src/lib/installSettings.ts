@@ -8,7 +8,7 @@ import { query } from './db';
  * this table.
  */
 
-export type SettingKey = 'fix_agent' | 'site_review' | 'mcp' | 'slack_app' | 'google_app';
+export type SettingKey = 'fix_agent' | 'site_review' | 'mcp' | 'slack_app' | 'google_app' | 'ai_search';
 export interface McpSetting { enabled: boolean; userPoolId?: string; scopes?: string[] }
 export interface SlackAppSetting { clientId: string }
 
@@ -56,6 +56,11 @@ export async function fixAgentOn(): Promise<boolean> {
 /** Whether Site reviews are on (off until an admin turns them on; they run on the GitHub Agent's model settings). */
 export async function siteReviewOn(): Promise<boolean> {
   return (await getSetting<{ enabled: boolean }>('site_review'))?.enabled === true;
+}
+
+/** Whether AI search monitoring is on (off until an admin turns it on on the AI search page). */
+export async function aiSearchOn(): Promise<boolean> {
+  return (await getSetting<{ enabled: boolean }>('ai_search'))?.enabled === true;
 }
 
 /** Whether MCP is on (the McpAuth custom resource writes the setting on every deploy, so it exists once deployed). */

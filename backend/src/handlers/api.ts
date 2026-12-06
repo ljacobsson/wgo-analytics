@@ -13,6 +13,14 @@ import * as D from '../lib/devices';
 import * as FX from '../lib/fixes';
 import * as FXC from '../lib/fixConfig';
 import * as INS from '../lib/install';
+import * as AIS from '../lib/aiSearch/install';
+import * as AISS from '../lib/aiSearch/settings';
+import * as AIP from '../lib/aiSearch/prompts';
+import * as AIR from '../lib/aiSearch/runs';
+import * as AIM from '../lib/aiSearch/metrics';
+import * as AISG from '../lib/aiSearch/suggest';
+import * as AIA from '../lib/aiSearch/analysis';
+import * as AIO from '../lib/aiSearch/opportunities';
 import * as GH from '../lib/github';
 import * as DB from '../lib/dashboards';
 import * as G from '../lib/goals';
@@ -86,6 +94,16 @@ async function route(method: string, parts: string[], q: Q, email: string, event
       if (method === 'GET') return ADS.appSettings(email);
       if (method === 'PUT') return ADS.saveDeveloperToken(email, jsonBody(event));
       if (method === 'DELETE') return ADS.deleteDeveloperToken(email);
+      throw new HttpError(405, 'Method not allowed');
+    }
+    // AI search (lib/aiSearch/install.ts checks that the caller is an admin): the switch, provider keys and budgets
+    if (pid === 'ai-search') {
+      const [provider, action] = rest;
+      if (!sub && method === 'GET') return AIS.getInstall(email);
+      if (!sub && method === 'PATCH') return AIS.setEnabled(email, jsonBody<{ enabled?: unknown }>(event).enabled);
+      if (sub === 'providers' && provider && !action && method === 'PUT') return AIS.saveProvider(email, provider, jsonBody(event));
+      if (sub === 'providers' && provider && !action && method === 'DELETE') return AIS.deleteProvider(email, provider);
+      if (sub === 'providers' && provider && action === 'test' && method === 'POST') return AIS.testProvider(email, provider, jsonBody(event));
       throw new HttpError(405, 'Method not allowed');
     }
     if (pid === 'google') {
@@ -419,6 +437,42 @@ async function route(method: string, parts: string[], q: Q, email: string, event
     throw new HttpError(405, 'Method not allowed');
   }
 
+  // AI search (lib/aiSearch/): owners change the settings and questions and start runs (they cost API credits),
+  // members read them
+  if (sub === 'ai-search') {
+    const [what, id, action] = rest;
+    if (method !== 'GET') {
+      await P.requireOwner(email, pid);
+      if (what === 'settings' && !id && method === 'PATCH') return AISS.saveSettings(pid, email, jsonBody(event));
+      if (what === 'prompts' && !id && method === 'POST') return AIP.createPrompt(pid, email, jsonBody(event));
+      if (what === 'prompts' && id && method === 'PATCH') return AIP.updatePrompt(pid, id, jsonBody(event));
+      if (what === 'prompts' && id && method === 'DELETE') { await AIP.deletePrompt(pid, id); return { ok: true }; }
+      if (what === 'runs' && !id && method === 'POST') return AIR.startRun(pid, email, 'manual', { promptIds: (jsonBody(event) as { promptIds?: unknown } | null)?.promptIds });
+      if (what === 'runs' && id && action === 'cancel' && method === 'POST') return AIR.cancelRun(pid, id);
+      if (what === 'suggestions' && !id && method === 'POST') return AISG.startSuggestions(pid, email, jsonBody(event) as { count?: unknown } | null);
+      if (what === 'suggestions' && id && action === 'accept' && method === 'POST') return AISG.acceptSuggestion(pid, id, email, jsonBody(event) as Record<string, unknown> | null);
+      if (what === 'suggestions' && id && action === 'reject' && method === 'POST') return AISG.rejectSuggestion(pid, id, jsonBody(event) as Record<string, unknown> | null);
+      if (what === 'analyses' && !id && method === 'POST') return AIA.startAnalysis(pid, email, jsonBody(event) as Record<string, unknown> | null);
+      if (what === 'opportunities' && id === 'check' && !action && method === 'POST') return AIO.checkNow(pid);
+      throw new HttpError(405, 'Method not allowed');
+    }
+    await P.getProject(email, pid); // authorization: caller must be a member
+    if (what === 'settings' && !id) return AISS.getSettings(pid);
+    if (what === 'prompts' && !id) return AIP.listPrompts(pid);
+    if (what === 'runs' && id === 'estimate') return AIR.estimate(pid, q);
+    if (what === 'runs' && !id) return AIR.listRuns(pid, q);
+    if (what === 'runs' && id && !action) return AIR.getRun(pid, id);
+    if (what === 'responses' && !id) return AIM.responses(pid, q);
+    if (what === 'visibility' && !id) return AIM.visibility(pid, q);
+    if (what === 'citations' && !id) return AIM.citations(pid, q);
+    if (what === 'competitors' && !id) return AIM.competitors(pid, q);
+    if (what === 'suggestions' && !id) return AISG.getState(pid, q);
+    if (what === 'analyses' && id === 'estimate') return AIA.estimateAnalysis(pid, q);
+    if (what === 'analyses' && !id) return AIA.listAnalyses(pid);
+    if (what === 'opportunities' && id === 'status' && !action) return AIO.status(pid);
+    throw new HttpError(405, 'Method not allowed');
+  }
+
   // the SQL editor (lib/sql.ts): any member, never on kiosks
   if (sub === 'sql') {
     const project = await P.getProject(email, pid); // authorization: caller must be a member
@@ -458,7 +512,7 @@ export async function handler(event: APIGatewayProxyEventV2WithJWTAuthorizer): P
     const result = await route(event.requestContext.http.method, parts, event.queryStringParameters ?? {}, email, event);
     // reads may be reused by the browser for 5 s; these pages refetch right after a change (or show runs as they
     // go), and a cached copy would show the state from before it
-    const live = parts[1] === 'projects' && ['site-review', 'google-ads', 'lighthouse'].includes(parts[3]);
+    const live = parts[1] === 'projects' && ['site-review', 'google-ads', 'lighthouse', 'ai-search'].includes(parts[3]);
     return json(200, result, { 'cache-control': live ? 'no-store' : 'private, max-age=5' });
   } catch (err) {
     return handleError(err);

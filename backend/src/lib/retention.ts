@@ -1,3 +1,4 @@
+import { expireAiSearch } from './aiSearch/retention';
 import { execute, query } from './db';
 import { getJobState, setJobState } from './jobState';
 import { ROLLUP_RETENTION_DAYS, SIGNAL_TABLES } from './rollups';
@@ -56,8 +57,9 @@ export async function runRetention(deadline: number, rolledUntil: number, now = 
     const cutoff = now - days.get(pid)! * DAY;
     // events and recordings also wait until they are counted for the Costs page (rollups.ts runSignalCounts)
     if (table === 'replays') return Math.min(Math.max(cutoff, now - RECORDING_RETENTION_DAYS * DAY), signalsUntil);
-    // visitor_days (lib/visitors.ts) and Lighthouse runs (a few rows a day, for score trends) outlive raw events, like rollups
-    if (table === 'visitor_days' || table === 'lighthouse') return now - ROLLUP_RETENTION_DAYS * DAY;
+    // visitor_days (lib/visitors.ts), Lighthouse runs (a few rows a day, for score trends) and AI search answers (for
+    // visibility trends) outlive raw events, like rollups
+    if (table === 'visitor_days' || table === 'lighthouse' || table === 'ai_responses' || table === 'ai_citations') return now - ROLLUP_RETENTION_DAYS * DAY;
     // events wait until their day became visitor_days
     if (table === 'events') return Math.min(cutoff, rolledUntil, visitorsUntil, signalsUntil);
     // spans, logs and metric points wait until they are counted (rollups.ts runSignalCounts)
@@ -96,7 +98,8 @@ export async function runRetention(deadline: number, rolledUntil: number, now = 
          SELECT hour FROM rollup_sketches WHERE project_id = $1 AND hour < $2 LIMIT 500)`,
       [p.id, rollCutoff], 500, deadline,
     );
-    if (!rollupsDone) return { done: false, deleted };
+    // AI search's raw provider responses and finished runs (lib/aiSearch/retention.ts)
+    if (!rollupsDone || !(await expireAiSearch(p.id, now, deadline))) return { done: false, deleted };
   }
   await setJobState('retention', new Date(now));
   return { done: true, deleted };

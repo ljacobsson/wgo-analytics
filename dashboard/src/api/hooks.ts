@@ -2,7 +2,7 @@ import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClie
 import { api } from './client';
 import type {
   Device, DeviceCreated, Kiosk, KioskConfig,
-  BreakdownRow, ClickRow, ErrorGroup, EventsResponse, GeoResponse, HttpErrorGroup, LogsResponse, Me, Member, MetricInfo,
+  AiProviderId, AiProviderInput, AiProviderTest, AiSearchInstall, AiTrafficReport, BreakdownRow, ClickRow, ErrorGroup, EventsResponse, GeoResponse, HttpErrorGroup, LogsResponse, Me, Member, MetricInfo,
   MetricSeriesResponse, PageRow, Project, ServiceRow, StatsResponse, Totals, TraceResponse, TraceSummary, VitalsResponse, FieldsResponse, FieldValuesResponse, FilterScope, SlackIntegration, SlackChannel, Destination, DestinationInput, DestinationLevel, Trigger, TriggerInput, TriggerTestResult, SlackSetup, SlackTemplate, SlackWorkspace,
   SavedView, SavedViewInput, Goal, GoalInput, GoalStep, GoalFunnel, FlowMode, FlowsResponse, ConversionsResponse, ClickAlias, RetentionResponse,
   ReleasesResponse, Explanation, ExplainMetric, Filter, UploadKey, FrustrationRow, HeatmapResponse, ScrollmapResponse, HoursResponse,
@@ -18,6 +18,10 @@ import type { DevTrafficSettings } from './contract';
 import type { LighthouseFormFactor, LighthouseOverview, LighthousePage, LighthousePageDetail, LighthouseSettings, LighthouseSettingsInput } from './contract';
 import type { ErasureInput, ErasureRequest, ServerKey } from './contract';
 import type { GoogleAppSettings, SearchQueryRow, SearchReport, SearchSetup, SearchSite } from './contract';
+import type {
+  AiCitationReport, AiCompetitorReport, AiPrompt, AiPromptInput, AiResponse, AiSearchEstimate, AiSearchRun, AiSearchRunDetail, AiSearchSettings, AiSearchSettingsInput, AiVisibility,
+  AiSuggestionBatch, AiSuggestionState, AiAnalysis, AiAnalysisEstimate, AiOpportunityStatus,
+} from './contract';
 import type { AdsAccount, AdsAppSettings, AdsChange, AdsPlan, AdsPlanStatus, AdsReport, AdsSettingsInput, AdsSetup } from './contract';
 import { previousWindow, type TimeRange } from '../lib/time';
 import { filtersParam, trafficParams, type FieldScope } from '../lib/filters';
@@ -38,7 +42,7 @@ export function useMe() {
 
 // which filter scope (URL param) applies to each endpoint
 const SCOPE: Record<string, FilterScope | undefined> = {
-  stats: 'events', hours: 'events', totals: 'events', clicks: 'events', frustration: 'events', heatmap: 'events', scrollmap: 'events', pages: 'events', errors: 'events', 'http-errors': 'events', breakdown: 'events',
+  stats: 'events', hours: 'events', totals: 'events', clicks: 'events', frustration: 'events', heatmap: 'events', scrollmap: 'events', pages: 'events', errors: 'events', 'http-errors': 'events', breakdown: 'events', 'ai-traffic': 'events',
   vitals: 'events', geo: 'events', conversions: 'events', flows: 'events', releases: 'events', explain: 'events', services: 'spans', traces: 'spans',
 };
 
@@ -70,6 +74,9 @@ export const useScrollmap = (pid: string, r: TimeRange, path: string, device: 'd
 export const useErrors = (pid: string, r: TimeRange) => useQuery(q<ErrorGroup[]>(pid, 'errors', r, 'errors', { limit: 100 }));
 export const useHttpErrors = (pid: string, r: TimeRange) => useQuery(q<HttpErrorGroup[]>(pid, 'http-errors', r, 'http-errors', { limit: 100 }));
 export const useBreakdown = (pid: string, r: TimeRange, dim: string) => useQuery(q<BreakdownRow[]>(pid, 'breakdown', r, 'breakdown', { dim }));
+/** Visits from AI assistants next to organic search and all traffic; conversions on `goalId` when given. */
+export const useAiTraffic = (pid: string, r: TimeRange, goalId: string | undefined, enabled = true) =>
+  useQuery(q<AiTrafficReport>(pid, 'ai-traffic', r, 'ai-traffic', { goalId }, enabled));
 export const useVitals = (pid: string, r: TimeRange) => useQuery(q<VitalsResponse>(pid, 'vitals', r, 'vitals'));
 export const useReleases = (pid: string, r: TimeRange) => useQuery(q<ReleasesResponse>(pid, 'releases', r, 'releases'));
 /** What a metric's change in the range (vs the window before) comes from. */
@@ -881,7 +888,7 @@ export const useFixTarget = (pid: string, t: Extract<FixTarget, { kind: 'span' |
   });
 
 // ---------- install-wide switches (admins turn them on in the dashboard) ----------
-const NO_FEATURES: InstallFeatures = { fixAgent: false, mcp: false, slackApp: false, siteReview: false, googleAds: false };
+const NO_FEATURES: InstallFeatures = { fixAgent: false, mcp: false, slackApp: false, siteReview: false, googleAds: false, aiSearch: false };
 /** What admins turned on for the whole install. */
 export const useFeatures = (): InstallFeatures => useMe().data?.features ?? NO_FEATURES;
 export const useInstall = (enabled = true) =>
@@ -896,6 +903,237 @@ function useInstallMutation<T>(fn: (b: T) => Promise<InstallSettings>) {
 export const useSetMcp = () => useInstallMutation((enabled: boolean) => api<InstallSettings>('/api/install/mcp', { method: 'PATCH', body: { enabled } }));
 export const useSetSlackApp = () => useInstallMutation((b: { clientId: string; clientSecret?: string }) => api<InstallSettings>('/api/install/slack', { method: 'PUT', body: b }));
 export const useDeleteSlackApp = () => useInstallMutation((_: void) => api<InstallSettings>('/api/install/slack', { method: 'DELETE' }));
+
+// ---------- AI search (admins: the switch, provider keys and budgets) ----------
+const AI_INSTALL = '/api/install/ai-search';
+export const useAiSearchInstall = (enabled = true) =>
+  useQuery({ queryKey: ['ai-search-install'] as const, queryFn: () => api<AiSearchInstall>(AI_INSTALL), enabled, staleTime: 30_000, retry: false });
+function useAiInstallMutation<T>(fn: (b: T) => Promise<AiSearchInstall>) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: fn,
+    onSuccess: (d) => { qc.setQueryData(['ai-search-install'], d); void qc.invalidateQueries({ queryKey: keys.me }); },
+  });
+}
+export const useSetAiSearch = () => useAiInstallMutation((enabled: boolean) => api<AiSearchInstall>(AI_INSTALL, { method: 'PATCH', body: { enabled } }));
+export const useSaveAiProvider = () =>
+  useAiInstallMutation(({ provider, input }: { provider: AiProviderId; input: AiProviderInput }) => api<AiSearchInstall>(`${AI_INSTALL}/providers/${provider}`, { method: 'PUT', body: input }));
+export const useDeleteAiProvider = () => useAiInstallMutation((provider: AiProviderId) => api<AiSearchInstall>(`${AI_INSTALL}/providers/${provider}`, { method: 'DELETE' }));
+export const useTestAiProvider = () =>
+  useMutation({ mutationFn: ({ provider, apiKey }: { provider: AiProviderId; apiKey?: string }) => api<AiProviderTest>(`${AI_INSTALL}/providers/${provider}/test`, { method: 'POST', body: { apiKey } }) });
+
+// ---------- AI search (a project's settings, questions, runs and what the answers say) ----------
+const aiBase = (pid: string) => `${base(pid)}/ai-search`;
+const AI_LIVE = (s: AiSearchRun['status'] | undefined) => s === 'queued' || s === 'running';
+/** Filters of the answer reports (AiVisibility, AiResponse[]): all optional. */
+export interface AiReportFilters { provider?: string; model?: string; topic?: string; language?: string; market?: string; promptId?: string }
+/**
+ * The window of an answer report. A "last …" range is sent without its end, so the server reads up to now: its `to`
+ * is rounded down (resolveRange), and a run's answers come in after it.
+ */
+type AiWindow = Pick<TimeRange, 'from' | 'to'> & { preset?: TimeRange['preset'] };
+const aiParams = (r: AiWindow, f: AiReportFilters) =>
+  Object.fromEntries(Object.entries({ from: r.from, ...(r.preset && r.preset !== 'custom' ? {} : { to: r.to }), ...f })
+    .filter(([, v]) => v != null && v !== '')) as Record<string, string>;
+
+export const useAiSearchSettings = (pid: string, enabled = true) =>
+  useQuery({ queryKey: ['ai-search', pid, 'settings'] as const, queryFn: () => api<AiSearchSettings>(`${aiBase(pid)}/settings`), enabled, staleTime: 30_000 });
+export function useSaveAiSearchSettings(pid: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: Partial<AiSearchSettingsInput>) => api<AiSearchSettings>(`${aiBase(pid)}/settings`, { method: 'PATCH', body: input }),
+    onSuccess: (d) => { qc.setQueryData(['ai-search', pid, 'settings'], d); void qc.invalidateQueries({ queryKey: ['ai-search', pid, 'estimate'] }); },
+  });
+}
+
+export const useAiPrompts = (pid: string, enabled = true) =>
+  useQuery({ queryKey: ['ai-search', pid, 'prompts'] as const, queryFn: () => api<AiPrompt[]>(`${aiBase(pid)}/prompts`), enabled, staleTime: 30_000 });
+function useAiPromptMutation<T>(pid: string, fn: (b: T) => Promise<unknown>) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: fn,
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ['ai-search', pid, 'prompts'] }); void qc.invalidateQueries({ queryKey: ['ai-search', pid, 'estimate'] }); },
+  });
+}
+export const useCreateAiPrompt = (pid: string) =>
+  useAiPromptMutation(pid, (input: AiPromptInput) => api<AiPrompt>(`${aiBase(pid)}/prompts`, { method: 'POST', body: input }));
+export const useUpdateAiPrompt = (pid: string) =>
+  useAiPromptMutation(pid, ({ id, input }: { id: string; input: Partial<AiPromptInput> }) => api<AiPrompt>(`${aiBase(pid)}/prompts/${id}`, { method: 'PATCH', body: input }));
+export const useDeleteAiPrompt = (pid: string) =>
+  useAiPromptMutation(pid, (id: string) => api<{ ok: true }>(`${aiBase(pid)}/prompts/${id}`, { method: 'DELETE' }));
+
+/** Recent runs, polled while one is going; when one finishes, the answers and reports are fetched again. */
+export function useAiRuns(pid: string, enabled = true) {
+  const qc = useQueryClient();
+  return useQuery({
+    queryKey: ['ai-search', pid, 'runs'] as const,
+    queryFn: async () => {
+      const prev = qc.getQueryData<AiSearchRun[]>(['ai-search', pid, 'runs']);
+      const runs = await api<AiSearchRun[]>(`${aiBase(pid)}/runs`, { params: { limit: 20 } });
+      const done = (r: AiSearchRun) => !AI_LIVE(r.status);
+      const counts = (l: AiSearchRun[] | undefined) => (l ?? []).map((r) => `${r.id}:${r.counts.done + r.counts.failed}`).join();
+      if (prev && (counts(prev) !== counts(runs) || prev.filter(done).length !== runs.filter(done).length)) {
+        for (const k of ['responses', 'visibility', 'competitors', 'settings']) void qc.invalidateQueries({ queryKey: ['ai-search', pid, k] });
+      }
+      return runs;
+    },
+    enabled, staleTime: 10_000,
+    refetchInterval: (q) => (q.state.data?.some((r) => AI_LIVE(r.status)) ? 3_000 : false),
+  });
+}
+export const useAiRun = (pid: string, id: string | null) =>
+  useQuery({
+    queryKey: ['ai-search', pid, 'run', id] as const, queryFn: () => api<AiSearchRunDetail>(`${aiBase(pid)}/runs/${id}`), enabled: !!id, staleTime: 5_000,
+    refetchInterval: (q) => (AI_LIVE(q.state.data?.status) ? 3_000 : false),
+  });
+/** Suggested questions: the latest batch (polled while it's being made), and with `inputs` what a new one would read. */
+export const useAiSuggestions = (pid: string, inputs = false, enabled = true) =>
+  useQuery({
+    queryKey: ['ai-search', pid, 'suggestions', inputs] as const,
+    queryFn: () => api<AiSuggestionState>(`${aiBase(pid)}/suggestions`, { params: inputs ? { inputs: '1' } : {} }),
+    enabled, staleTime: 10_000,
+    refetchInterval: (q) => (q.state.data?.latest && ['queued', 'running'].includes(q.state.data.latest.status) ? 2_500 : false),
+  });
+function useAiSuggestionMutation<V, R>(pid: string, fn: (v: V) => Promise<R>, prompts = false) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: fn,
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['ai-search', pid, 'suggestions'] });
+      // the cost counts towards the project's cap (Setup); an accepted one is a question
+      void qc.invalidateQueries({ queryKey: ['ai-search', pid, 'settings'] });
+      if (prompts) void qc.invalidateQueries({ queryKey: ['ai-search', pid, 'prompts'] });
+    },
+  });
+}
+export const useStartAiSuggestions = (pid: string) =>
+  useAiSuggestionMutation(pid, (count: number) => api<AiSuggestionBatch>(`${aiBase(pid)}/suggestions`, { method: 'POST', body: { count } }));
+export const useAcceptAiSuggestion = (pid: string) =>
+  useAiSuggestionMutation(pid, ({ batchId, suggestionId, edit }: { batchId: string; suggestionId: string; edit?: Partial<AiPromptInput> }) =>
+    api<AiPrompt>(`${aiBase(pid)}/suggestions/${batchId}/accept`, { method: 'POST', body: { suggestionId, ...edit } }), true);
+export const useRejectAiSuggestion = (pid: string) =>
+  useAiSuggestionMutation(pid, ({ batchId, suggestionId }: { batchId: string; suggestionId: string }) =>
+    api<AiSuggestionBatch>(`${aiBase(pid)}/suggestions/${batchId}/reject`, { method: 'POST', body: { suggestionId } }));
+
+/** Analyses of the answers, polled while one is going; as one moves on, the reports are fetched again. */
+export function useAiAnalyses(pid: string, enabled = true) {
+  const qc = useQueryClient();
+  return useQuery({
+    queryKey: ['ai-search', pid, 'analyses'] as const,
+    queryFn: async () => {
+      const prev = qc.getQueryData<AiAnalysis[]>(['ai-search', pid, 'analyses']);
+      const list = await api<AiAnalysis[]>(`${aiBase(pid)}/analyses`);
+      const key = (l: AiAnalysis[] | undefined) => (l ?? []).map((a) => `${a.id}:${a.status}:${a.counts.done}`).join();
+      if (prev && key(prev) !== key(list)) {
+        for (const k of ['responses', 'visibility', 'competitors', 'citations', 'settings']) void qc.invalidateQueries({ queryKey: ['ai-search', pid, k] });
+      }
+      return list;
+    },
+    enabled, staleTime: 10_000,
+    refetchInterval: (q) => (q.state.data?.some((a) => AI_LIVE(a.status as AiSearchRun['status'])) ? 3_000 : false),
+  });
+}
+export const useAiAnalysisEstimate = (pid: string, p: { from: string; to: string; classify: boolean }, enabled = true) =>
+  useQuery({
+    queryKey: ['ai-search', pid, 'analysis-estimate', p.from, p.to, p.classify] as const,
+    queryFn: () => api<AiAnalysisEstimate>(`${aiBase(pid)}/analyses/estimate`, { params: { from: p.from, to: p.to, ...(p.classify ? { classify: '1' } : {}) } }),
+    enabled, staleTime: 30_000, placeholderData: keepPreviousData,
+  });
+export function useStartAiAnalysis(pid: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { from: string; to: string; classify: boolean }) => api<AiAnalysis>(`${aiBase(pid)}/analyses`, { method: 'POST', body }),
+    onSuccess: (a) => {
+      qc.setQueryData<AiAnalysis[]>(['ai-search', pid, 'analyses'], (l) => [a, ...(l ?? []).filter((x) => x.id !== a.id)]);
+      void qc.invalidateQueries({ queryKey: ['ai-search', pid, 'analyses'] });
+    },
+  });
+}
+
+export const useAiEstimate = (pid: string, promptIds: string[] | null, enabled = true) =>
+  useQuery({
+    queryKey: ['ai-search', pid, 'estimate', promptIds?.join(',') ?? 'all'] as const,
+    queryFn: () => api<AiSearchEstimate>(`${aiBase(pid)}/runs/estimate`, { params: promptIds ? { promptIds: promptIds.join(',') } : {} }),
+    enabled, staleTime: 30_000,
+  });
+export function useStartAiRun(pid: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (promptIds: string[] | null) => api<AiSearchRun>(`${aiBase(pid)}/runs`, { method: 'POST', body: promptIds ? { promptIds } : {} }),
+    onSuccess: (r) => {
+      qc.setQueryData<AiSearchRun[]>(['ai-search', pid, 'runs'], (l) => [r, ...(l ?? []).filter((x) => x.id !== r.id)]);
+      void qc.invalidateQueries({ queryKey: ['ai-search', pid, 'runs'] });
+    },
+  });
+}
+export function useCancelAiRun(pid: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api<AiSearchRun>(`${aiBase(pid)}/runs/${id}/cancel`, { method: 'POST' }),
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ['ai-search', pid, 'runs'] }); void qc.invalidateQueries({ queryKey: ['ai-search', pid, 'run'] }); },
+  });
+}
+
+/** Answers, newest first, a page at a time. */
+export const useAiResponses = (pid: string, range: AiWindow, f: AiReportFilters, enabled = true) =>
+  useInfiniteQuery({
+    queryKey: ['ai-search', pid, 'responses', range.from, range.to, f] as const,
+    queryFn: ({ pageParam }) => api<AiResponse[]>(`${aiBase(pid)}/responses`, { params: { ...aiParams(range, f), limit: 20, ...(pageParam ? { before: pageParam } : {}) } }),
+    initialPageParam: null as string | null,
+    getNextPageParam: (last) => (last.length === 20 ? last[last.length - 1].at : null),
+    enabled, staleTime: STALE,
+  });
+/** Particular answers (an AI search finding's refs), whenever they are. */
+export const useAiResponsesByIds = (pid: string, ids: string[], enabled = true) =>
+  useQuery({
+    queryKey: ['ai-search', pid, 'responses-by-id', [...ids].sort().join(',')] as const,
+    queryFn: () => api<AiResponse[]>(`${aiBase(pid)}/responses`, { params: { ids: ids.slice(0, 20).join(','), limit: 20 } }),
+    enabled: enabled && ids.length > 0, staleTime: 5 * 60_000,
+  });
+
+/** When the opportunity checks last ran; polls while they run, then refreshes the findings. */
+export function useAiOpportunityStatus(pid: string, enabled = true) {
+  const qc = useQueryClient();
+  return useQuery({
+    queryKey: ['ai-search', pid, 'opportunities'] as const,
+    queryFn: async () => {
+      const prev = qc.getQueryData<AiOpportunityStatus>(['ai-search', pid, 'opportunities']);
+      const next = await api<AiOpportunityStatus>(`${aiBase(pid)}/opportunities/status`);
+      if (prev && next.checkedAt !== prev.checkedAt) void qc.invalidateQueries({ queryKey: ['site-findings', pid] });
+      return next;
+    },
+    enabled, staleTime: 10_000,
+    refetchInterval: (q) => (q.state.data && aiOpportunitiesChecking(q.state.data) ? 3_000 : false),
+  });
+}
+/** Whether a check started after the last one finished, within the 15 minutes one gets. */
+export const aiOpportunitiesChecking = (s: AiOpportunityStatus, now = Date.now()) =>
+  !!s.startedAt && (!s.checkedAt || s.checkedAt < s.startedAt) && now - Date.parse(s.startedAt) < 15 * 60_000;
+export function useCheckAiOpportunities(pid: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api<AiOpportunityStatus>(`${aiBase(pid)}/opportunities/check`, { method: 'POST' }),
+    onSuccess: (st) => qc.setQueryData(['ai-search', pid, 'opportunities'], st),
+  });
+}
+export const useAiVisibility = (pid: string, range: AiWindow, f: AiReportFilters = {}, enabled = true) =>
+  useQuery({
+    queryKey: ['ai-search', pid, 'visibility', range.from, range.to, f] as const,
+    queryFn: ({ signal }) => api<AiVisibility>(`${aiBase(pid)}/visibility`, { params: aiParams(range, f), signal }),
+    enabled, staleTime: STALE, placeholderData: keepPreviousData,
+  });
+export const useAiCompetitors = (pid: string, range: AiWindow, f: AiReportFilters = {}, enabled = true) =>
+  useQuery({
+    queryKey: ['ai-search', pid, 'competitors', range.from, range.to, f] as const,
+    queryFn: ({ signal }) => api<AiCompetitorReport>(`${aiBase(pid)}/competitors`, { params: aiParams(range, f), signal }),
+    enabled, staleTime: STALE, placeholderData: keepPreviousData,
+  });
+export const useAiCitations = (pid: string, range: AiWindow, f: AiReportFilters = {}, enabled = true) =>
+  useQuery({
+    queryKey: ['ai-search', pid, 'citations', range.from, range.to, f] as const,
+    queryFn: ({ signal }) => api<AiCitationReport>(`${aiBase(pid)}/citations`, { params: aiParams(range, f), signal }),
+    enabled, staleTime: STALE, placeholderData: keepPreviousData,
+  });
 
 // ---------- SQL editor ----------
 export const useSqlSchema = (pid: string) =>

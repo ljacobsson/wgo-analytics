@@ -1,0 +1,10 @@
+{
+  "id": "resp_3d4e5f60718293a4b5c6d7e8f9a0b1c2",
+  "object": "response",
+  "status": "failed",
+  "error": { "code": "server_error", "message": "The server had an error while processing your request. Sorry about that!" },
+  "incomplete_details": null,
+  "model": "gpt-5-mini-2025-08-07",
+  "output": [],
+  "usage": null
+}

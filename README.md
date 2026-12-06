@@ -273,6 +273,7 @@ what visitors actually do. It reports findings you can act on:
 | **Accessibility** | Images without alt text, form fields without labels, a missing page language, vague link text, low contrast in screenshots |
 | **Performance** | Pages with poor real-user Web Vitals (from WGO's own data), very heavy pages, large fonts or bundles every page loads |
 | **Broken** | Pages visitors still reach that answer 404, broken links and images, failing requests |
+| **AI visibility** | With [AI search](#ai-search-what-ai-assistants-answer-about-you-beta-opt-in) set up: what AI assistants answer to the project's questions, the pages they cite and what they get wrong about the brand, next to what visitors from AI assistants do on the site |
 
 - **Google's side, when it's connected:** with Google Search Console connected, the agent sees each page's clicks,
   impressions, CTR and average position over the last 28 days Search Console has, and the queries it shows up for;
@@ -307,6 +308,53 @@ what visitors actually do. It reports findings you can act on:
 WGO finds a project's site by itself: the public address with the most pageviews, checked daily. Reviews see the site as a
 signed-out visitor does: pages that redirect to a sign-in or show a sign-in form are skipped (and labelled on the
 setup tab), so exclude the signed-in part of the site, e.g. `/app/**`.
+
+### AI search: what AI assistants answer about you (beta, opt-in)
+
+The **AI search** page always shows the visits AI assistants send (see [Live web analytics](#live-web-analytics)).
+Once an admin turns AI search on, it also asks AI assistants the questions your customers ask and records what they
+answer about your brand: whether they name it, cite your site, rank it in a list and recommend it or a competitor.
+AI search is in beta: what it measures, how it measures it and what it costs may still change between releases.
+
+- **Admins set up the providers** on the page's **Setup** tab: OpenAI, Anthropic and Gemini, each with your own API
+  key, the models projects may use and a monthly budget in dollars or tokens. **Test the key** asks the provider whether it works
+  and which models it can use. Keys are kept in AWS Secrets Manager and never shown again. A provider whose budget is used up pauses until the next month or
+  until the budget is raised. With the switch off, nothing is sent to AI providers.
+- **Owners set up each project** on the same tab: the brand, its other names and domains, a short description,
+  up to 20 competitors, the models to ask, a schedule (daily or weekly at an hour in your time zone, or none) and an
+  optional monthly cap for the project.
+- **Questions** have a topic, a language and a market (the country they're asked from). **Suggest questions** drafts
+  some from the site, its Search Console queries and the project's goals; nothing is asked until you add one. Each run
+  asks every question once of each model, through the providers' APIs with web search on, and owners can run them by
+  hand. Each answer is kept with its text, its sources and the model version that wrote it.
+- **Visibility** shows the share of answers that mention the brand (its name, another name or a domain, as a whole
+  word), cite the site, or used it as a source, per provider, model, topic, language, market and question, with a trend
+  per day on which model updates are marked. **You and your competitors** compares the same rates for each
+  competitor, the average place in numbered lists, and each one's share of voice.
+- **Reading the answers** (optional): the model the agents use (see [the GitHub Agent](#github-agent-ai-fixes-for-your-errors-opt-in))
+  reads each new answer that mentions the brand or a competitor and says whether it recommends each, in what tone,
+  and what it may get wrong or leave out compared with the brand description. A reading is kept only with quotes
+  found word for word in the answer. Answers that mention nobody aren't sent. The cost counts towards the project's
+  cap.
+- **Opportunities** are fixed checks that run after each run, with no model and no cost: topics where answers name a
+  competitor but rarely the brand, kinds of page competitors get cited for that the site doesn't have, pages that
+  convert but no answer cites, AI search crawlers that `robots.txt` keeps out, and pages with next to no text without
+  JavaScript. Each one has the numbers and answers it rests on. Site reviews with the **AI visibility** category add
+  what their agent finds. A check that no longer finds something resolves it, and a dismissed one isn't reported again.
+- **Fix them your way:** **Copy for Claude Code**, or **Fix with GitHub Agent**, which opens one draft pull request
+  for up to 20 of them. For these, the agent sees the answers behind each finding and the brand description, and
+  follows content rules: no invented facts or placeholders, no reviews, testimonials or ratings, no keyword stuffing,
+  no text only AI systems would see, and corrections only from the site or the description.
+- **Before and after:** when the pull request is merged, WGO takes the first web release after it as the deployment
+  (or the merge itself, when the site sends no releases or none comes within 7 days). It then compares the answers in
+  equal windows either side of the deployment, growing to 28 days each. It counts only questions answered in both,
+  compares the finding's questions with questions in other topics, and reports model updates and question edits in
+  between and the visits from AI assistants either side. After 14 days, with at least 20 answers each side, it says
+  **improved**, **worse** or **no clear change** (at 95%). It never says the change caused it. The result is on the
+  finding, and a trigger of the kind **AI search change measured** posts it to Slack or a webhook.
+
+Only the questions and the search options (model, approximate location, language) go to the providers, never
+visitor data. Answers and the pages they cite are treated as untrusted data wherever an agent reads them.
 
 ### Teams and access control
 
@@ -417,8 +465,8 @@ change them later by re-running the deploy.
 | `UPDATE_CHECK` | `true` | The dashboard checks GitHub every few hours and shows a dismissable note with the update command when `main` has commits newer than your install. The request goes from the signed-in user's browser to `api.github.com`; `false` turns it off |
 | `PARAMS` | none | Extra raw `sam deploy --parameter-overrides` |
 
-MCP, the GitHub Agent and one Slack app for every project aren't deploy settings: admins turn them on in the
-dashboard, on the AI assistants (MCP), GitHub Agent and Triggers pages. The stack name must be at most 42 characters
+MCP, the GitHub Agent, AI search and one Slack app for every project aren't deploy settings: admins turn them on in the
+dashboard, on the AI assistants (MCP), GitHub Agent, AI search (**Setup** tab) and Triggers pages. The stack name must be at most 42 characters
 (the GitHub Agent's function is named after it).
 
 **Custom domain.** With `CUSTOM_DOMAIN=wgo.example.com`:
@@ -477,6 +525,12 @@ run (or Claude API charges on your Anthropic account, if admins switch it to the
 those). A typical run reads a few files and costs well under a dollar; the hard limit is 4 million tokens. Every run
 shows its estimate, which uses list prices. Runs per project are capped per day, and a budget that stops
 collecting data also stops the agent.
+
+[AI search](#ai-search-what-ai-assistants-answer-about-you-beta-opt-in) (in beta), if admins turn it on, is billed by the AI providers
+on your own keys: each run asks every question once of each model a project picks, with web search, which the
+providers charge for on top of tokens. Each provider has a monthly budget, in dollars or tokens, and projects can
+have a monthly cap of their own; WGO stops asking when either is used up. Its figures are estimates from the
+providers' prices (admins enter prices for models WGO doesn't know), so check the providers' own usage pages too.
 
 As traffic grows, cost comes from four places:
 
@@ -654,15 +708,16 @@ with it off; installs from before the switch keep what they had). There is no ke
 itself, opens a browser, and you sign in with your WGO account.
 It then sees exactly the projects you're a member of. The tools are:
 - **Setup:** `create_project` creates a project you own and returns its script tag with the new write key filled in, so an assistant can add it to your site's `<head>` in one go. `get_install_snippet` returns the same for an existing project.
-- **Product analytics:** `list_projects`, `get_overview`, `top_clicks`, `top_pages`, `goal_conversions`, `goal_funnel`, `get_retention`, `list_frustration`, `list_errors`, `list_failed_requests`, `explain_change`, `list_releases`, `breakdown`, `web_vitals`, `visitor_locations`, `search_events`, `find_recordings`, `list_uptime_checks`, `get_lighthouse`
+- **Product analytics:** `list_projects`, `get_overview`, `top_clicks`, `top_pages`, `goal_conversions`, `goal_funnel`, `get_retention`, `list_frustration`, `list_errors`, `list_failed_requests`, `explain_change`, `list_releases`, `breakdown`, `get_ai_traffic`, `web_vitals`, `visitor_locations`, `search_events`, `find_recordings`, `list_uptime_checks`, `get_lighthouse`
 - **Click aliases:** `list_click_aliases`, and `set_click_alias`, which gives an autocaptured selector a readable name.
 - **Goals:** `list_goals`, `create_goal`, `update_goal`, `delete_goal` define conversion goals (event filters, optional funnel steps). Goals count from raw events, so a new one has numbers right away.
 - **Triggers (alerts):** `list_triggers` (with the saved destinations a trigger can use: the project's and your own), `preview_trigger`, `create_trigger`, `update_trigger`, `delete_trigger`, and `test_trigger`, which sends a sample notification. `create_destination` and `delete_destination` save and remove webhooks for the project or for yourself. Connecting a Slack channel still happens in the dashboard.
 - **OpenTelemetry:** `list_services`, `list_traces`, `get_trace`, `search_logs`, `list_metrics`, `get_metric_series`
 - **GitHub Agent** (when the install has [the GitHub Agent](#github-agent-ai-fixes-for-your-errors-opt-in)): `list_fix_runs` shows each run's status, pull request and root cause. `start_fix_run` starts one on an error group, a failed span, an error log, site review findings or a page's failing Lighthouse audits, for projects whose owners turned the agent on.
 - **Site review** (when the install has [Site reviews](#site-review-an-agent-that-reviews-your-website-opt-in)): `list_site_reviews`, `get_site_review` (findings with the page, evidence, suggestion and exact before/after text), `start_site_review`, and `update_site_findings` to mark findings done or dismissed once you've made the changes.
+- **AI search** (when an admin turned on [AI search](#ai-search-what-ai-assistants-answer-about-you-beta-opt-in)): `get_ai_visibility` (mention, citation and source rates per provider, model, topic and question, with competitors; with a `findingId`, the before/after measurement of a finding's deployed change), `list_ai_prompts`, `list_ai_responses` (answers with their sources and what WGO found in them), `get_ai_citations` (the most cited domains and pages), and `start_ai_visibility_check`, which asks the project's questions now (owners only; it costs API credits). Visits from AI assistants are `get_ai_traffic`, under product analytics.
 
-The tools that change anything (`create_project`, `set_click_alias`, the goal and trigger tools, `start_fix_run`, `start_site_review` and `update_site_findings`) only do what any project member can also do in the dashboard, and never touch recorded data.
+The tools that change anything (`create_project`, `set_click_alias`, the goal and trigger tools, `start_fix_run`, `start_site_review`, `update_site_findings` and `start_ai_visibility_check`) only do what any project member can also do in the dashboard, and never touch recorded data.
 
 Use the dashboard's host (the `McpUrl` stack output). The raw API Gateway URL has no OAuth resource of its own.
 
@@ -824,6 +879,13 @@ cd backend && npm run test:integration   # full API + ingest + OTLP against Post
 - The GitHub Agent works on JavaScript error groups with a stack, failed spans and ERROR or FATAL logs; automatic
   runs cover JavaScript error groups only. A project's repositories must all be visible to its one GitHub App
   installation (one GitHub account or organization). It can't run code or tests, so it relies on the repository's CI. Repositories over 300 MB unpacked are only partly downloaded, and it skips files over 1 MB.
+
+- AI search is in beta. It asks the providers' APIs, with web search on. The ChatGPT, Claude and Gemini apps can answer the same
+  question differently: they know the person, remember earlier chats and may use other models. A mention is the
+  name as written (a misspelling isn't found), a rank needs a numbered list, and answers vary from run to run, so
+  compare over several runs. WGO can't tie a question to the visits it led to: links copied out of an assistant
+  arrive as direct traffic, and Google's AI Overviews look like regular search results. Perplexity isn't a
+  provider yet.
 
 - The Lambdas connect to DSQL as `admin`. For least privilege, create a custom DB role and
   `AWS IAM GRANT` it to the function roles.

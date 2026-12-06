@@ -21,9 +21,9 @@ export interface TableDef {
   parquetOnly?: string[];
 }
 
-export type RawTable = 'events' | 'logs' | 'spans' | 'metric_points' | 'replays' | 'checks' | 'visitor_days' | 'lighthouse';
+export type RawTable = 'events' | 'logs' | 'spans' | 'metric_points' | 'replays' | 'checks' | 'visitor_days' | 'lighthouse' | 'ai_responses' | 'ai_citations';
 
-const s = 'string' as const, j = 'json' as const, ts = 'timestamp' as const, i = 'int' as const, d = 'double' as const;
+const s = 'string' as const, j = 'json' as const, ts = 'timestamp' as const, i = 'int' as const, d = 'double' as const, b = 'bigint' as const;
 
 export const TABLES: Record<RawTable, TableDef> = {
   events: {
@@ -91,6 +91,31 @@ export const TABLES: Record<RawTable, TableDef> = {
     columns: [
       ['day', ts], ['person', s], ['anon_id', s], ['user_id', s], ['sessions', i], ['events', i], ['device', s], ['country', s],
       ['source', s], ['goals', j],
+    ],
+  },
+  // AI search (lib/aiSearch/), both kept ROLLUP_RETENTION_DAYS. One row per finished execution, answered or failed: the
+  // prompt as asked, the answer text, usage and cost, and the facts analysis found (brand_* 1/0, rank only for ordered
+  // lists; entities and issues JSON). The provider's full response is in S3 (raw_key of the execution). Analysing an
+  // answer again writes another row of it with a higher analysis_version, so both are kept; readers take the latest.
+  ai_responses: {
+    name: 'ai_responses', time: 'ts', key: ['id', 'analysis_version'], sort: ['ts'],
+    columns: [
+      ['ts', ts], ['id', s], ['run_id', s], ['prompt_id', s], ['prompt', s], ['topic', s], ['language', s], ['market', s],
+      ['provider', s], ['model', s], ['model_version', s], ['status', s], ['error_code', s], ['text', s], ['search_config', j],
+      ['input_tokens', b], ['output_tokens', b], ['search_calls', i], ['cost_usd', d], ['latency_ms', i], ['analysis_version', i],
+      ['brand_mentioned', i], ['brand_cited', i], ['brand_rank', i], ['citation_count', i],
+      ['brand_recommended', i], ['sentiment', s], ['classify_confidence', d], ['entities', j], ['issues', j],
+    ],
+  },
+  // one row per URL an AI response cited; inline: cited in the text rather than only listed as a source; own: the
+  // project's domain; competitor_id: a competitor's (ai_search_settings.competitors). Analysing an answer again writes
+  // its citations again with that analysis_version (NULL: the first analysis); readers take the answer's latest.
+  ai_citations: {
+    name: 'ai_citations', time: 'ts', key: ['id'], sort: ['ts'],
+    columns: [
+      ['ts', ts], ['id', s], ['response_id', s], ['prompt_id', s], ['topic', s], ['provider', s], ['model', s],
+      ['url', s], ['host', s], ['path', s], ['title', s], ['position', i], ['inline', i], ['own', i], ['competitor_id', s],
+      ['analysis_version', i],
     ],
   },
 };

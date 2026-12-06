@@ -1,4 +1,4 @@
-import type { Destination, DestinationInput, DestinationLevel, RecordingSettings, TriggerDestination } from '../api/contract';
+import type { Destination, DestinationInput, DestinationLevel, RecordingFilters, RecordingSettings, TriggerDestination } from '../api/contract';
 import * as FIX from './fixes';
 import * as SR from './siteReview';
 import type { ClickAlias, ClickAliasInput, Device, Goal, GoalInput, Kiosk, KioskConfig, KioskState, Member, Project, SavedView, SavedViewInput, SlackIntegration, Trigger, TriggerInput, UptimeCheckInput } from '../api/contract';
@@ -25,6 +25,9 @@ import * as SV from './surveys';
 import * as GSC from './search';
 import * as ADS from './googleAds';
 import * as LH from './lighthouse';
+import { aiTraffic } from './aiTraffic';
+import * as AIS from './aiSearchInstall';
+import * as AIP from './aiSearch';
 
 interface Db { budgets?: Budget[]; suppressions?: Record<string, ErrorSuppression[]>; projects: Project[]; members: Record<string, Member[]>; devices?: Device[]; triggers?: Record<string, Trigger[]>; integrations?: Record<string, SlackIntegration[]>; kiosks?: Record<string, Kiosk[]>; views?: Record<string, SavedView[]>; goals?: Record<string, Goal[]>; clickAliases?: Record<string, ClickAlias[]>; uptime?: Record<string, UP.MockCheck[]>; recordingSettings?: Record<string, RecordingSettings>; destinations?: MockDestination[] }
 /** A saved destination: a project's (projectId) or an account's (owner). Slack channels note their workspace. */
@@ -124,6 +127,14 @@ export function handleApi(method: string, url: URL, body: unknown, email: string
       return ADS.adsAppApi(method, body, !new URLSearchParams(location.search).has('mock_nonadmin'));
     } catch (e) {
       if (e instanceof ADS.AdsMockError) throw new MockHttpError(e.status, e.message);
+      throw e;
+    }
+  }
+  if (parts[0] === 'install' && parts[1] === 'ai-search') {
+    try {
+      return AIS.aiSearchInstallApi(method, parts, body, email, !new URLSearchParams(location.search).has('mock_nonadmin'));
+    } catch (e) {
+      if (e instanceof AIS.AiInstallMockError) throw new MockHttpError(e.status, e.message);
       throw e;
     }
   }
@@ -371,7 +382,7 @@ export function handleApi(method: string, url: URL, body: unknown, email: string
           cooldownSeconds: input.cooldownSeconds ?? 300, enabled: input.enabled ?? true, signingSecret: 'whsec_' + hex(24, Date.now(), 7),
           createdBy: email, createdAt: new Date().toISOString(), lastFiredAt: null, fireCount: 0, lastStatus: null,
           kind: input.kind ?? 'match', metric: input.metric ?? null, windowMinutes: input.windowMinutes ?? null,
-          condition: input.condition ?? (input.kind === 'site_review' ? { reviews: 'done' } : null),
+          condition: input.condition ?? (input.kind === 'site_review' ? { reviews: 'done' } : input.kind === 'ai_visibility' ? { outcomes: 'all' } : null),
           status: input.kind === 'threshold' || input.kind === 'anomaly' ? { state: 'ok', since: new Date().toISOString(), lastValue: 3, lastEvaluatedAt: new Date().toISOString(), baseline: input.kind === 'anomaly' ? { median: 4, low: 0, high: 10, days: 7 } : null } : null,
           destinationLabel: labelOf(db, input.destination!), slackTemplate: input.slackTemplate ?? null,
         };
@@ -559,8 +570,20 @@ export function handleApi(method: string, url: URL, body: unknown, email: string
         if (e instanceof SR.SiteMockError) throw new MockHttpError(e.status, e.message);
         throw e;
       }
+    case 'ai-search':
+      try {
+        return AIP.aiSearchApi(pid, project.role === 'owner', email, method, parts, body, qp, now);
+      } catch (e) {
+        if (e instanceof AIP.AiSearchMockError) throw new MockHttpError(e.status, e.message);
+        throw e;
+      }
     case 'http-errors': return D.httpErrors(from, to, limit);
     case 'breakdown': return D.breakdown(from, to, qp('dim') ?? 'browser');
+    case 'ai-traffic': {
+      const goal = qp('goalId') ? (db.goals?.[pid] ?? []).find((g) => g.id === qp('goalId')) : null;
+      if (qp('goalId') && !goal) throw new MockHttpError(404, 'Goal not found');
+      return aiTraffic(from, to, goal ? { id: goal.id, name: goal.name } : null, project.retention.days, now);
+    }
     case 'vitals': return D.vitals(from);
     case 'explain': return EX.explain({ metric: (qp('metric') ?? 'events') as never, where: F.parse(qp('where')), goalId: qp('goalId'), label: qp('label'), from, to, goals: db.goals?.[pid] ?? [] });
     case 'releases': return REL.releases(from, to, db.goals?.[pid] ?? [], qp('markers') === '1');
@@ -666,7 +689,7 @@ export function handleApi(method: string, url: URL, body: unknown, email: string
       return REC.listRecordings(from, to, qp('before') ? Date.parse(qp('before')!) : undefined, limit, {
         minDuration: qp('minDuration') ? Number(qp('minDuration')) : undefined, page: qp('page'), device: qp('device'), q: qp('q'),
         reason: qp('reason') as 'sample' | 'trigger' | undefined, errors: flag('errors'), rage: flag('rage'), identified: flag('identified'), inactive: flag('inactive'),
-        bots: flag('bots'), dev: flag('dev'),
+        bots: flag('bots'), dev: flag('dev'), aiSource: qp('aiSource') as RecordingFilters['aiSource'],
       });
     }
     case 'events': return D.events({ from, to, before: qp('before') ? Date.parse(qp('before')!) : undefined, type: qp('type'), q: qp('q'), sessionId: qp('sessionId'), fingerprint: qp('fingerprint'), filters: F.parse(qp('filters')), located: qp('located') === '1', lat: qp('lat') ? Number(qp('lat')) : undefined, lon: qp('lon') ? Number(qp('lon')) : undefined, limit });

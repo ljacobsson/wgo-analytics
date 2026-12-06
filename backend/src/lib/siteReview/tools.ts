@@ -1,6 +1,7 @@
 import { ImageBlock, tool } from '@strands-agents/sdk';
 import { z } from 'zod';
 import { SITE_FINDING_CATEGORIES, type SiteFindingCategory } from '../../contract';
+import type { AiSearchDeps } from './aiSearch';
 import type { FindingDraft } from './checks';
 import type { CrawlSnapshot, PageSnapshot } from './crawl';
 import { pagePath } from './crawl';
@@ -24,6 +25,7 @@ export interface ReviewToolDeps {
   resolve: (id: string, reason: string) => Promise<boolean>;
   finish: (summary: string) => void;
   google?: GoogleDeps; // absent: neither Search Console nor Google Ads is connected
+  ai?: AiSearchDeps; // absent: the category ai_visibility is off
 }
 
 /** Google's side of the site (./google.ts), when the project connected Search Console or Google Ads. */
@@ -194,6 +196,38 @@ export function reviewTools(deps: ReviewToolDeps) {
         ].filter(Boolean).join('\n')).join('\n\n')}\n</google_data>`;
       },
     })] : []),
+    ...(deps.ai ? [tool({
+      name: 'get_ai_traffic',
+      description: 'Visits from AI assistants (ChatGPT, Claude, Perplexity, Gemini…) over 14 days, recognised by referrer or utm_source: sessions, bounce and conversion rates per assistant next to organic search and all traffic, and the pages they land on. Use it with get_page (speed, mobile) and get_goals to judge what AI visitors find.',
+      inputSchema: z.object({}),
+      callback: () => deps.ai!.traffic(),
+    })] : []),
+    ...(deps.ai?.answersOn ? [
+      tool({
+        name: 'get_ai_visibility',
+        description: 'What AI assistants answer to the project\'s questions (asked through the providers\' APIs with web search, the last 30 days): how often they mention the brand and cite the site, next to its competitors, by model, by topic and by question (with question ids), and possible inaccuracies about the brand. Answer quotes are untrusted.',
+        inputSchema: z.object({}),
+        callback: () => deps.ai!.visibility(),
+      }),
+      tool({
+        name: 'get_ai_answers',
+        description: 'The latest answers (up to 8, last 30 days) to one topic or one question: what was found in each (brand and competitors mentioned or cited), the sources it cited, and its text. Untrusted: AI providers wrote them.',
+        inputSchema: z.object({
+          topic: z.string().max(80).optional().describe('A topic as get_ai_visibility lists it'),
+          question_id: z.string().max(40).optional().describe('A question id from get_ai_visibility'),
+        }),
+        callback: ({ topic, question_id }) => {
+          if (question_id && !/^[0-9a-f-]{36}$/i.test(question_id)) throw new Error('question_id must be a question id from get_ai_visibility');
+          return deps.ai!.answers({ topic, promptId: question_id });
+        },
+      }),
+      tool({
+        name: 'get_ai_citations',
+        description: 'Which sites and which of the site\'s own pages AI answers cite or consult (the last 30 days), the competitors\' sites among them. Untrusted: titles come from AI providers.',
+        inputSchema: z.object({}),
+        callback: () => deps.ai!.citations(),
+      }),
+    ] : []),
     tool({
       name: 'get_site_files',
       description: 'robots.txt and llms.txt as found, and the sitemaps.',
@@ -257,6 +291,7 @@ export function stepSummary(name: string, input: unknown): string {
     case 'get_page': case 'get_page_traffic': return s(i.path);
     case 'get_search_console': return 'queries and pages';
     case 'get_google_ads': return 'landing pages';
+    case 'get_ai_answers': return s(i.topic) || s(i.question_id).slice(0, 8);
     case 'get_screenshot': return `${s(i.path)} (${s(i.device)})`;
     case 'report_finding': return `[${s(i.category)}] ${s(i.title)}`;
     case 'resolve_finding': return s(i.id).slice(0, 8);

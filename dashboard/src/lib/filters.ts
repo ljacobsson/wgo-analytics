@@ -1,4 +1,5 @@
 import { useCallback } from 'react';
+import { aiSourceLabel } from './aiSources';
 import type { Filter, FilterOp, FilterScope } from '../api/contract';
 import { parseRoute, useRoute, useSetParams } from './router';
 
@@ -68,6 +69,7 @@ const LABELS: Record<string, string> = {
   severityText: 'Severity', severityNumber: 'Severity number', traceId: 'Trace ID', spanId: 'Span ID',
   statusCode: 'Status code', statusMessage: 'Status message', kind: 'Span kind',
   utmSource: 'Campaign source', utmMedium: 'Campaign medium', utmCampaign: 'Campaign', utmTerm: 'Campaign term', utmContent: 'Campaign content',
+  aiSource: 'Visit from AI assistant', pageviewAiSource: 'Arrived from AI assistant',
   checkId: 'Uptime check', ok: 'Succeeded (1/0)', status: 'HTTP status', error: 'Error', unit: 'Unit', value: 'Value',
   formFactor: 'Device (Lighthouse)', pageId: 'Audited page', performance: 'Performance score', accessibility: 'Accessibility score',
   bestPractices: 'Best practices score', seo: 'SEO score', lcp: 'Lab LCP (ms)', fcp: 'Lab FCP (ms)', cls: 'Lab CLS', tbt: 'Total blocking time (ms)',
@@ -82,6 +84,7 @@ const SPAN_STATUS = ['unset', 'ok', 'error'];
 const SPAN_KINDS = ['unspecified', 'internal', 'server', 'client', 'producer', 'consumer'];
 /** What a coded value means, shown next to it: severity 17 → "ERROR", span status 2 → "error". */
 export function valueHint(field: string, op: FilterOp, value: string | undefined): string | null {
+  if (value && (field === 'aiSource' || field === 'pageviewAiSource')) { const l = aiSourceLabel(value); return l !== value ? l : null; }
   if (!value || !/^\d+$/.test(value)) return null;
   const n = Number(value);
   if (field === 'severityNumber') { const s = SEV_NAMES.find(([m]) => n >= m)?.[1]; return s ? (op === 'gte' || op === 'gt' ? `${s}+` : s) : null; }

@@ -1,4 +1,5 @@
 import type { Filter, FilterOp, FilterScope } from '../contract';
+import { PAGEVIEW_AI_SOURCE_SQL } from './aiSources';
 import { DEV_SQL, HUMAN_SQL } from './bots';
 import { HttpError } from './http';
 
@@ -52,6 +53,11 @@ export const COLUMNS: Record<QueryScope, Record<string, Column>> = {
     // the visit's campaign (set on its landing pageview, lib/events.ts campaignOf); like visitReferrer, a condition
     // keeps every event of the matching visits
     ...Object.fromEntries(CAMPAIGN_FIELDS.map(([field, column]) => [field, { sql: column, type: 'text', visit: true } satisfies Column])),
+    // the AI assistant a visit came from (lib/aiSources.ts): an AI_SOURCES id on its landing pageview. aiSource keeps
+    // every event of the matching visits (set = from any AI source); pageviewAiSource is that pageview alone, which
+    // match triggers can check as it arrives
+    aiSource: { sql: PAGEVIEW_AI_SOURCE_SQL, type: 'text', visit: true },
+    pageviewAiSource: col(PAGEVIEW_AI_SOURCE_SQL),
   },
   logs: {
     body: col('body'), service: col('service'), severityText: col('severity_text'), severityNumber: col('severity_number', 'number'),

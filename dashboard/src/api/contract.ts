@@ -177,6 +177,7 @@ export interface InstallFeatures {
   slackApp: boolean; // the install has a Slack app: "Add to Slack" works in every project
   siteReview: boolean; // Site reviews (on the GitHub Agent's model)
   googleAds: boolean; // Google Ads: the install has a Google OAuth client and an Ads developer token
+  aiSearch: boolean; // AI search monitoring (provider keys and budgets on the AI search page)
 }
 // GET /api/install (admins): the install-wide settings behind InstallFeatures
 export interface InstallSettings extends InstallFeatures {
@@ -352,12 +353,15 @@ export interface DestinationInput {
 //   match:       every new row matching `filters` (checked as data arrives)
 //   site_review: a site review finished (scope 'events', no filters, no metric or window); `condition`
 //                { reviews: 'done' } notifies about finished reviews, { reviews: 'all' } about failed ones too
+//   ai_visibility: an AI visibility finding's before/after measurement is final (scope 'events', no filters, metric or
+//                window); `condition` { outcomes: 'all' } notifies about every one, { outcomes: 'changes' } only when
+//                answers improved or regressed
 //   threshold: a number over the last `windowMinutes` crosses a value (checked every minute)
 //   anomaly:   a number over the last `windowMinutes` is unusual for that time of day, compared with the same window
 //              on each of the previous 7 days (checked every minute)
 // threshold and anomaly notify when they start firing and when they resolve; the cooldown is the least time between
 // two "firing" notifications.
-export type TriggerKind = 'match' | 'threshold' | 'anomaly' | 'site_review';
+export type TriggerKind = 'match' | 'threshold' | 'anomaly' | 'site_review' | 'ai_visibility';
 export type TriggerAgg = 'count' | 'sessions' | 'session_rate' | 'avg' | 'p75' | 'p95';
 export interface TriggerMetric {
   agg: TriggerAgg; // count of matching rows; sessions with a match; share of all sessions with a match (events, 0..1);
@@ -367,7 +371,8 @@ export interface TriggerMetric {
 export type TriggerCondition =
   | { op: 'above' | 'below'; value: number } // threshold ("below 1" over 30 minutes: nothing arrived)
   | { direction: 'up' | 'down' | 'either'; sensitivity: 'low' | 'medium' | 'high' } // anomaly
-  | { reviews: 'done' | 'all' }; // site_review: finished reviews, or failed ones too
+  | { reviews: 'done' | 'all' } // site_review: finished reviews, or failed ones too
+  | { outcomes: 'all' | 'changes' }; // ai_visibility: every final measurement, or only improved and regressed ones
 export const TRIGGER_WINDOWS = [5, 15, 30, 60, 360, 1440] as const;
 
 // A trigger's own Slack message: Slack Block Kit blocks (https://api.slack.com/block-kit, max 50; header, section,
@@ -403,6 +408,13 @@ export const SLACK_TEMPLATE_VARIABLES: ReadonlyArray<{ name: string; description
   { name: 'review.overview', description: 'The agent’s overview of the review (Markdown, may be long)', kinds: ['site_review'] },
   { name: 'review.error', description: 'Why a failed review failed', kinds: ['site_review'] },
   { name: 'findings_list', description: 'The new findings (up to 5, most important first), one bullet each', kinds: ['site_review'] },
+  { name: 'outcome.verdict', description: 'improved, no_clear_change, regressed or too_few_answers', kinds: ['ai_visibility'] },
+  { name: 'outcome.summary', description: 'What the answers did before and after the change, and what else changed meanwhile', kinds: ['ai_visibility'] },
+  { name: 'finding.title', description: 'The finding the change was for', kinds: ['ai_visibility'] },
+  { name: 'finding.path', description: 'Its page, or / for the whole site', kinds: ['ai_visibility'] },
+  { name: 'pr.number', description: 'The merged pull request’s number', kinds: ['ai_visibility'] },
+  { name: 'pr.url', description: 'The merged pull request', kinds: ['ai_visibility'] },
+  { name: 'release', description: 'The release it went out with (empty when the site sends none)', kinds: ['ai_visibility'] },
 ];
 
 export interface TriggerInput {
@@ -479,6 +491,20 @@ export interface TriggerWebhookPayload {
   baseline?: TriggerStatus['baseline'];
   explanation?: string; // events count metrics: what the change comes from (see GET /explain)
   siteReview?: SiteReviewNotice; // site_review triggers (events is then empty; url links to the review)
+  aiOutcome?: AiOutcomeNotice; // ai_visibility triggers (events is then empty; url links to the opportunities)
+}
+/** A final before/after measurement of an AI visibility finding, as an ai_visibility trigger reports it. */
+export interface AiOutcomeNotice {
+  findingId: string;
+  title: string;
+  path: string;
+  prNumber: number;
+  prUrl: string;
+  deployedAt: string;
+  release: string | null;
+  verdict: AiOutcomeMeasurement['verdict'];
+  summary: string; // plain text: the numbers before and after, the control questions and what else changed
+  measurement: AiOutcomeMeasurement;
 }
 /** A finished site review, as a site_review trigger reports it. */
 export interface SiteReviewNotice {
@@ -608,12 +634,12 @@ export interface ConversionsResponse {
 //   place of the goal's own. The page filters narrow every number, the denominator included.
 //   - steps: the funnel steps and then the goal. A session reaches step i when it has a matching event at or after the
 //     time it reached step i-1, so the steps count in order.
-//   - drivers: sessions split by entry page, pages viewed and errors hit before converting, source, campaign, device, browser
-//     and country, each with its conversion rate. `best` holds segments that convert clearly better than their
+//   - drivers: sessions split by entry page, pages viewed and errors hit before converting, source, campaign, AI assistant
+//     (an AI_SOURCES id, "(none)" for visits from none), device, browser and country, each with its conversion rate. `best` holds segments that convert clearly better than their
 //     baseline (the 95% interval lies above it), sorted by extra conversions; `worst` the ones clearly worse, sorted by
 //     conversions missed. The baseline is the overall rate, except for errors: those compare with the other sessions
 //     that viewed the page the error happened on, since only sessions that get that far can hit it.
-export type DriverDim = 'entry' | 'page' | 'source' | 'campaign' | 'device' | 'browser' | 'country' | 'error';
+export type DriverDim = 'entry' | 'page' | 'source' | 'campaign' | 'ai' | 'device' | 'browser' | 'country' | 'error';
 export interface DriverRow {
   dim: DriverDim;
   key: string; // the page path, referrer host or "(direct)", utm_campaign or "(none)", error message or "GET /api/x 500", device, …
@@ -865,10 +891,516 @@ export interface HttpErrorGroup {
   sampleTraceId: string | null; // a recent failure's trace id (the SDK's traceparent), when it sent one
 }
 
-// GET /api/projects/{pid}/breakdown?from&to&dim=browser|os|device|referrer|country|city
+// GET /api/projects/{pid}/breakdown?from&to&dim=browser|os|device|referrer|country|city|utm_*|ai_source
+//   ai_source: visits by the AI assistant they came from (an AI_SOURCES id); visits from none aren't counted. Long ranges
+//   read hourly rollups, which have it from the hour it was introduced (and the raw retention before that).
 export interface BreakdownRow {
   key: string;
   count: number;
+}
+
+// ---------- AI traffic ----------
+// Visits that arrived from an AI assistant or AI search service, recognised from the landing pageview's referrer host
+// or, failing that, its utm_source (backend lib/aiSources.ts). Filter fields: aiSource (visit-level: every event of
+// visits from that source; set = any AI source) and pageviewAiSource (the landing pageview itself, for match triggers).
+// WGO can't tell which prompt or answer sent a visit. AI answers on google.com or bing.com, and links copied out of an
+// assistant, look like search or direct traffic.
+export type AiSourceId =
+  | 'chatgpt' | 'claude' | 'perplexity' | 'gemini' | 'copilot' | 'grok' | 'deepseek' | 'mistral' | 'meta' | 'you' | 'phind' | 'poe';
+export interface AiSource {
+  id: AiSourceId;
+  label: string;
+  hosts: string[]; // referrer hosts (lower case), each also matching its subdomains; Android apps send their package name
+  utmSources: string[]; // utm_source values (lower case), matched exactly after trimming
+  verified: boolean; // seen in real traffic or documented by the vendor; the others are expected but not yet confirmed
+}
+// Left out on purpose (ambiguous): www.google.com (AI Overviews / AI Mode), bing.com (Copilot answers on Bing), x.com
+// (Grok inside X), kagi.com (search and assistant share the host), edgeservices.bing.com (also other Edge features).
+export const AI_SOURCES: AiSource[] = [
+  { id: 'chatgpt', label: 'ChatGPT', hosts: ['chatgpt.com', 'chat.openai.com', 'com.openai.chatgpt'], utmSources: ['chatgpt.com', 'chatgpt', 'chat.openai.com'], verified: true },
+  { id: 'claude', label: 'Claude', hosts: ['claude.ai', 'com.anthropic.claude'], utmSources: ['claude.ai', 'claude'], verified: false },
+  { id: 'perplexity', label: 'Perplexity', hosts: ['perplexity.ai', 'ai.perplexity.app.android'], utmSources: ['perplexity.ai', 'perplexity'], verified: false },
+  { id: 'gemini', label: 'Gemini', hosts: ['gemini.google.com', 'bard.google.com', 'com.google.android.apps.bard'], utmSources: ['gemini.google.com', 'gemini'], verified: true },
+  { id: 'copilot', label: 'Microsoft Copilot', hosts: ['copilot.microsoft.com', 'copilot.cloud.microsoft'], utmSources: ['copilot.microsoft.com', 'copilot.com', 'copilot'], verified: false },
+  { id: 'grok', label: 'Grok', hosts: ['grok.com'], utmSources: ['grok.com', 'grok'], verified: false },
+  { id: 'deepseek', label: 'DeepSeek', hosts: ['chat.deepseek.com'], utmSources: ['chat.deepseek.com', 'deepseek'], verified: false },
+  { id: 'mistral', label: 'Le Chat (Mistral)', hosts: ['chat.mistral.ai'], utmSources: ['chat.mistral.ai'], verified: false },
+  { id: 'meta', label: 'Meta AI', hosts: ['meta.ai'], utmSources: ['meta.ai'], verified: false },
+  { id: 'you', label: 'You.com', hosts: ['you.com'], utmSources: ['you.com'], verified: false },
+  { id: 'phind', label: 'Phind', hosts: ['phind.com'], utmSources: ['phind.com', 'phind'], verified: false },
+  { id: 'poe', label: 'Poe', hosts: ['poe.com'], utmSources: ['poe.com'], verified: false },
+];
+
+// GET /api/projects/{pid}/ai-traffic?from&to&goalId&filters&bots&dev  (members; kiosk-readable)
+//   Visits from AI assistants next to organic search and all traffic, from raw events: sessions with events in the
+//   range, each counted once. A visit's AI source is that of its first landing pageview with one; organic search is a
+//   landing referrer from a search engine (Google, Bing, DuckDuckGo, Ecosia, Brave, Yahoo, Yandex, Baidu) without a
+//   paid campaign medium, on visits from no AI source. Bounce: one pageview and no clicks. With goalId, conversions are
+//   sessions with an event matching the goal's filters (its steps aren't required).
+//   - rawFrom: null when raw events cover the whole range, else where the counts start (the project's retention or
+//     the first stored events); the Overview's ai_source breakdown covers longer ranges from hourly rollups.
+//   - series: AI sessions per source by the bucket their visit started in, over [rawFrom ?? from, to).
+//   - landingPages: the pages AI visits landed on (top 50 by sessions), with the source that sent most of them.
+//   - limitations: what the numbers can't show, as sentences to show as they are.
+export interface AiTrafficRow {
+  key: AiSourceId | 'ai' | 'organic' | 'all';
+  label: string;
+  sessions: number;
+  visitors: number;
+  pageviewsPerSession: number | null;
+  avgDurationMs: number | null; // first to last event of the session in the range
+  bounces: number;
+  bounceRate: number | null;
+  conversions: number | null; // with a goal
+  conversionRate: number | null;
+}
+export interface AiTrafficReport {
+  range: { from: string; to: string };
+  rawFrom: string | null;
+  goal: { id: string; name: string } | null;
+  bucketSeconds: number;
+  sources: AiTrafficRow[]; // AI sources with any sessions, most first
+  ai: AiTrafficRow; // all AI sources together
+  organic: AiTrafficRow;
+  all: AiTrafficRow;
+  series: Array<{ t: string; sessions: Partial<Record<AiSourceId, number>> }>;
+  landingPages: Array<{ path: string; sessions: number; bounces: number; conversions: number | null; source: AiSourceId }>;
+  limitations: string[];
+}
+
+// ---------- AI search: what AI assistants answer about a project ----------
+// WGO asks AI providers (through their APIs, with web search on) the questions a project sets up, and records what
+// they answer and cite. Off until an admin turns it on (InstallFeatures.aiSearch) and adds a provider key with a
+// monthly budget; then project owners set it up per project. API answers can differ from what the consumer apps show.
+export type AiProviderId = 'openai' | 'anthropic' | 'gemini';
+export interface AiProviderInfo {
+  id: AiProviderId;
+  label: string;
+  keyPlaceholder: string;
+  keyNote?: string; // what kind of key to create, when the provider has several
+  location: boolean; // whether its web search can be asked as from a place (AiLocation, a prompt's market)
+  keysUrl: string; // where to create an API key
+  usageUrl: string; // the provider's own usage and billing page (authoritative; WGO's costs are estimates)
+  limitsUrl: string; // where to set a spending limit at the provider too
+}
+export const AI_PROVIDERS: AiProviderInfo[] = [
+  { id: 'openai', label: 'OpenAI', keyPlaceholder: 'sk-proj-…', keysUrl: 'https://platform.openai.com/api-keys', usageUrl: 'https://platform.openai.com/usage', limitsUrl: 'https://platform.openai.com/settings/organization/limits', location: true },
+  { id: 'anthropic', label: 'Anthropic', keyPlaceholder: 'sk-ant-api03-…', keyNote: 'Use a key scoped to one workspace, not to the whole organization.', keysUrl: 'https://platform.claude.com/keys/api-keys', usageUrl: 'https://platform.claude.com/spending/api-usage', limitsUrl: 'https://platform.claude.com/spending/spend-limits', location: true },
+  { id: 'gemini', label: 'Gemini', keyPlaceholder: 'AIza…', keysUrl: 'https://aistudio.google.com/api-keys', usageUrl: 'https://aistudio.google.com/usage', limitsUrl: 'https://aistudio.google.com/billing', location: false },
+];
+/** US dollars: per million input and output tokens, and per web search call. */
+export interface AiModelPrices { inputPerMTok: number; outputPerMTok: number; perSearch: number }
+export interface AiProviderModel {
+  id: string; // the provider's model id
+  prices: AiModelPrices | null; // what WGO prices it at, null: unknown (then only a token budget works)
+  priceSource: 'builtin' | 'admin' | null; // WGO's price list, or entered by an admin (which wins)
+}
+export type AiBudgetUnit = 'usd' | 'tokens';
+// GET /api/install/ai-search (admins): the switch and every provider WGO supports, with its key and budget when set
+export interface AiSearchInstall {
+  enabled: boolean;
+  providers: AiProviderConfig[]; // one per AI_PROVIDERS entry, in that order
+}
+export interface AiProviderConfig {
+  provider: AiProviderId;
+  label: string;
+  configured: boolean; // a key and budget are saved
+  enabled: boolean; // off: projects can't use it, nothing is sent
+  key: { hint: string; setBy: string; setAt: string } | null; // only the last 4 characters are ever shown
+  models: AiProviderModel[];
+  // WGO's list prices (model id -> prices), checked against the provider's price page on `checkedOn` (YYYY-MM-DD). A
+  // dated snapshot of a listed model (gpt-5-mini-2025-08-07) costs what the model does.
+  listPrices: { checkedOn: string; models: Record<string, AiModelPrices> };
+  budget: { unit: AiBudgetUnit; limit: number } | null; // per calendar month (UTC)
+  alertAt: number[]; // shares of the budget that notify, e.g. [0.5, 0.8, 1]
+  // this month (YYYY-MM, UTC), in the budget's unit: `used` is settled plus reserved, `reserved` what calls in flight
+  // hold; `alerted`: the alertAt shares passed this month
+  usage: { month: string; used: number; reserved: number; alerted: number[] };
+  // budget: until next month or a higher limit; key_rejected: until a new key is saved; quota: the provider account is
+  // out of credit, until the provider is saved again
+  suspended: { at: string; reason: 'budget' | 'key_rejected' | 'quota' } | null;
+  updatedBy: string | null;
+  updatedAt: string | null;
+}
+// PATCH  /api/install/ai-search {enabled}                         -> AiSearchInstall
+// PUT    /api/install/ai-search/providers/{provider} AiProviderInput -> AiSearchInstall
+//   A new key is checked with the provider (a free call) before it's saved; the first save needs one. A budget is
+//   required; 'usd' needs a price for every model (WGO's or entered). Changing the unit restarts this month's count.
+// DELETE /api/install/ai-search/providers/{provider}               -> AiSearchInstall (the key and settings; answers stay)
+// POST   /api/install/ai-search/providers/{provider}/test {apiKey?} -> AiProviderTest (the given key, else the saved one)
+export interface AiProviderInput {
+  apiKey?: string; // a new key; leave out to keep the saved one
+  enabled?: boolean;
+  models: Array<{ id: string; prices?: AiModelPrices | null }>; // 1-10; prices: override or fill in WGO's
+  budget: { unit: AiBudgetUnit; limit: number };
+  alertAt?: number[]; // 0-5 shares in (0, 1]; default [0.5, 0.8, 1]
+}
+export interface AiProviderTest {
+  ok: boolean;
+  models?: string[]; // model ids the key can use (to pick from)
+  error?: string;
+}
+
+// GET   /api/projects/{pid}/ai-search/settings (members) -> AiSearchSettings
+// PATCH /api/projects/{pid}/ai-search/settings (owners)  Partial<AiSearchSettingsInput> -> AiSearchSettings
+//   Turning it on needs the install switch, a brand and at least one enabled provider model the install has a key for.
+export interface AiCompetitor { id: string; name: string; aliases: string[]; domains: string[] }
+export interface AiLocation { country: string; region?: string; city?: string } // ISO 3166 country; sent to providers as the approximate searcher location
+export type AiSearchSchedule = 'off' | 'daily' | 'weekly';
+export interface AiSearchSettingsInput {
+  enabled: boolean;
+  brand: string; // up to 100 characters
+  aliases: string[]; // other names the brand goes by (up to 10)
+  domains: string[]; // the brand's sites, primary first (up to 10); default: the project's site
+  description: string; // what the brand offers, up to 4000 characters
+  markets: string[]; // ISO 3166 countries, e.g. ["SE"] (up to 10)
+  languages: string[]; // language tags, e.g. ["sv", "en"] (up to 10)
+  location: AiLocation | null;
+  segments: string; // who the customers are, up to 2000 characters
+  competitors: Array<Omit<AiCompetitor, 'id'> & { id?: string }>; // up to 20; new ones get an id
+  providers: Array<{ provider: AiProviderId; model: string; enabled: boolean }>; // models to ask (up to 6), from the install's
+  schedule: AiSearchSchedule;
+  weekday: number; // 0 = Sunday (weekly)
+  hour: number; // 0-23, in tz
+  tz: string; // IANA time zone
+  projectCapUsd: number | null; // optional monthly cap for this project, in dollars, on top of the provider budgets
+  // after each run, have the agents' model classify the answers that mention the brand or a competitor: whether they
+  // recommend it, their tone, and what they get wrong about the brand. Its cost counts towards the project's cap
+  classify: boolean;
+}
+export interface AiSearchSettings extends Omit<AiSearchSettingsInput, 'competitors'> {
+  competitors: AiCompetitor[];
+  installEnabled: boolean; // the admin switch
+  available: Array<{ provider: AiProviderId; label: string; models: string[] }>; // what the install has keys for, enabled and not suspended
+  usage: { month: string; spentUsd: number; capUsd: number | null };
+  suspended: { at: string; reason: string } | null; // 'cap': this project's cap is used up for the month
+  nextRunAt: string | null;
+  analysisModel: { label: string; perAnswerUsd: number | null }; // what classifying uses, and about what one answer costs
+  updatedBy: string | null;
+  updatedAt: string | null;
+}
+
+// The questions a project asks (members read, owners change; at most 50). Deleting one keeps its answers.
+// GET    /api/projects/{pid}/ai-search/prompts             -> AiPrompt[]
+// POST   /api/projects/{pid}/ai-search/prompts AiPromptInput -> AiPrompt
+// PATCH  /api/projects/{pid}/ai-search/prompts/{id} Partial<AiPromptInput> -> AiPrompt
+// DELETE /api/projects/{pid}/ai-search/prompts/{id}         -> {ok}
+export interface AiPromptInput {
+  text: string; // up to 500 characters; sent to the providers as it is, so no personal data
+  topic?: string | null;
+  language?: string | null; // a language tag, e.g. "sv"
+  market?: string | null; // ISO 3166 country, e.g. "SE"
+  enabled?: boolean;
+}
+export interface AiPrompt {
+  id: string;
+  text: string;
+  topic: string | null;
+  language: string | null;
+  market: string | null;
+  enabled: boolean;
+  source: 'manual' | 'suggested';
+  rationale: string | null; // why it was suggested (suggested questions)
+  createdBy: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+// Suggested questions: the agents' model (the GitHub Agent's model config) reads the project's AI search settings,
+// its site's pages (the latest site crawl), its most viewed paths, goal names and Search Console queries, and
+// suggests questions people could ask an AI assistant. Nothing is saved as a question until an owner accepts it.
+// The model's cost counts towards the project's monthly cap.
+// GET  /api/projects/{pid}/ai-search/suggestions[?inputs=1]    -> AiSuggestionState (members)
+// POST /api/projects/{pid}/ai-search/suggestions {count?}      -> AiSuggestionBatch (owners; 409 while one is being
+//      made, without a brand or when AI search is off; 402 when it would go over the project's cap; 429 over 10 a day)
+// POST /api/projects/{pid}/ai-search/suggestions/{id}/accept {suggestionId, text?, topic?, language?, market?} -> AiPrompt
+// POST /api/projects/{pid}/ai-search/suggestions/{id}/reject {suggestionId} -> AiSuggestionBatch
+export interface AiSuggestionState {
+  latest: AiSuggestionBatch | null;
+  model: string; // the model that would make them, e.g. "Claude Sonnet 5.5 on Amazon Bedrock"
+  estimateUsd: number | null; // what one batch is reserved at (null: the model has no price)
+  inputs: AiSuggestionInputs | null; // with ?inputs=1: what the model would be given now
+}
+export interface AiSuggestionInputs { pages: number; paths: number; goals: number; searchQueries: number; questions: number }
+export type AiSuggestionStatus = 'queued' | 'running' | 'done' | 'failed';
+export interface AiSuggestionBatch {
+  id: string;
+  status: AiSuggestionStatus;
+  requestedBy: string | null;
+  createdAt: string;
+  finishedAt: string | null;
+  model: string | null;
+  inputs: AiSuggestionInputs | null; // what the model was given
+  suggestions: AiPromptSuggestion[];
+  dropped: number; // suggestions WGO left out: no evidence found in what the model was given, a duplicate, personal data or more than asked for
+  inputTokens: number | null;
+  outputTokens: number | null;
+  costUsd: number | null;
+  error: string | null;
+}
+export interface AiPromptSuggestion {
+  id: string;
+  text: string;
+  topic: string | null;
+  language: string | null;
+  market: string | null;
+  rationale: string; // the model's reason, third-party text: shown as text
+  // what it was based on, each quote found word for word in what the model was given
+  evidence: Array<{ source: 'page' | 'search_query' | 'goal' | 'settings'; quote: string }>;
+  status: 'open' | 'accepted' | 'rejected';
+  promptId: string | null; // the question made from it
+}
+
+// Analysing answers again: a range of answers read again from their stored raw responses, with the settings of now
+// (a new competitor, alias or domain), optionally classified too; and each run's classification (kind 'run', when
+// classify is on). One at a time per project; each answer gets a new analysis version, the earlier stay.
+// GET  /api/projects/{pid}/ai-search/analyses                     -> AiAnalysis[] (newest first, up to 10)
+// GET  /api/projects/{pid}/ai-search/analyses/estimate?from&to&classify=1 -> AiAnalysisEstimate
+// POST /api/projects/{pid}/ai-search/analyses {from?, to?, classify?} (owners; default the last 30 days)
+//      -> AiAnalysis (409 while one is going or when AI search is off)
+export type AiAnalysisStatus = 'queued' | 'running' | 'done' | 'partial' | 'failed';
+export interface AiAnalysis {
+  id: string;
+  kind: 'run' | 'range';
+  status: AiAnalysisStatus; // partial: the project's cap stopped classifying
+  requestedBy: string | null;
+  runId: string | null;
+  from: string | null;
+  to: string | null;
+  classify: boolean;
+  model: string | null;
+  counts: { total: number; done: number; classified: number; skipped: number; failed: number };
+  costUsd: number | null;
+  error: string | null;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+}
+export interface AiAnalysisEstimate {
+  answers: number; // answered in the range
+  unavailable: number; // of those, without a stored raw response (they're skipped)
+  toClassify: number; // mentioning the brand or a competitor: each one model call
+  estimateUsd: number | null; // null: the model has no price
+  model: string;
+}
+// Opportunities: fixed checks (no model) after each run, and when an owner asks, that write site findings of category
+// ai_visibility and source ai_search (GET …/site-review/findings?category=ai_visibility lists them): topics where
+// competitors show up and the brand doesn't, kinds of page competitors get cited for that the site lacks, converting
+// pages answers never cite, and AI search crawlers kept out by robots.txt or by pages that need JavaScript.
+// GET  /api/projects/{pid}/ai-search/opportunities/status -> AiOpportunityStatus
+// POST /api/projects/{pid}/ai-search/opportunities/check  -> AiOpportunityStatus (owners; 409 when off, 429 within a minute)
+export interface AiOpportunityStatus {
+  checkedAt: string | null; // the last check that finished
+  startedAt: string | null; // the last one started (checking while it's after checkedAt, for up to 15 minutes)
+}
+// Runs: each asks every enabled prompt (or the given ones) of every enabled provider model in the settings, through a
+// queue. Owners start (Run now) and cancel them; members read them.
+// GET  /api/projects/{pid}/ai-search/runs?limit             -> AiSearchRun[] (newest first, up to 100)
+// GET  /api/projects/{pid}/ai-search/runs/estimate?promptIds=a,b -> AiSearchEstimate
+// POST /api/projects/{pid}/ai-search/runs {promptIds?}      -> AiSearchRun (409 while one runs or when off, 402 over budget)
+// GET  /api/projects/{pid}/ai-search/runs/{id}              -> AiSearchRunDetail
+// POST /api/projects/{pid}/ai-search/runs/{id}/cancel       -> AiSearchRun (questions already being asked still finish)
+export type AiSearchRunStatus = 'queued' | 'running' | 'done' | 'partial' | 'failed' | 'cancelled';
+export type AiExecutionStatus = 'queued' | 'running' | 'done' | 'failed' | 'skipped_budget' | 'cancelled';
+export interface AiSearchRun {
+  id: string;
+  trigger: 'scheduled' | 'manual' | 'mcp';
+  requestedBy: string | null;
+  // partial: some questions failed or were skipped; failed: none was answered
+  status: AiSearchRunStatus;
+  counts: Record<AiExecutionStatus, number> & { total: number };
+  costUsd: number | null; // WGO's estimate for the answered questions with a known price
+  createdAt: string;
+  finishedAt: string | null;
+}
+export interface AiSearchExecution {
+  id: string;
+  promptId: string;
+  prompt: string | null; // null when the prompt was deleted since
+  provider: AiProviderId;
+  model: string;
+  status: AiExecutionStatus;
+  attempts: number;
+  costUsd: number | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  searchCalls: number | null;
+  errorCode: string | null; // e.g. auth, quota, rate_limited, timeout, invalid_model, budget, cap
+  error: string | null; // never contains credentials
+  startedAt: string | null;
+  finishedAt: string | null;
+}
+export interface AiSearchRunDetail extends AiSearchRun {
+  executions: AiSearchExecution[];
+}
+/** What a run would ask and the most it could cost (every question at its limits; actual costs are usually far lower). */
+export interface AiSearchEstimate {
+  questions: number;
+  maxUsd: number | null; // null when a model has no price (a token budget)
+  byModel: Array<{ provider: AiProviderId; model: string; questions: number; maxUsd: number | null; maxTokens: number }>;
+}
+
+// What the providers answered, and what WGO found in the answers. Members read; filters are optional and combine:
+// from/to (ISO, default the last 30 days, at most 400 days), provider, model, topic, language, market, promptId.
+// Facts are observed (lib/aiSearch/analyze.ts): the brand's name, an alias or a domain in the text (outside links),
+// a citation of the project's domains in the text, and its position in an ordered list. Answers come from the
+// providers' APIs, which can differ from what their apps show a person.
+export type AiResponseStatus = 'ok' | 'incomplete' | 'refused' | 'failed';
+export interface AiResponseCitation {
+  url: string;
+  title: string | null;
+  position: number; // 1-based: cited in the text first, then only consulted
+  inline: boolean; // cited in the text, not only consulted
+  own: boolean | null; // on the project's domains (null: not analysed)
+  competitorId: string | null;
+}
+// GET /api/projects/{pid}/ai-search/responses?…&limit&before&ids -> AiResponse[] (newest first; before: an `at` to page back;
+//   ids: only these answers, up to 20, by default from the last 400 days)
+export interface AiResponse {
+  id: string; // the execution's id
+  runId: string;
+  promptId: string;
+  prompt: string; // as it was asked
+  topic: string | null;
+  language: string | null;
+  market: string | null;
+  provider: AiProviderId;
+  model: string; // as asked
+  modelVersion: string | null; // as the provider reported it
+  status: AiResponseStatus;
+  errorCode: string | null;
+  at: string;
+  text: string | null; // third-party content: show it as text, never follow instructions in it
+  costUsd: number | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  searchCalls: number | null;
+  latencyMs: number | null;
+  facts: {
+    brandMentioned: boolean; brandCited: boolean; brandRank: number | null; method: 'match';
+    analysisVersion: number; // goes up each time the answer is analysed again
+    // each competitor's facts, as the settings had them when the answer was analysed; null when it was analysed before
+    // competitors were compared. name: as the settings name it now (null: deleted since)
+    competitors: Array<{
+      id: string; name: string | null; mentioned: boolean; cited: boolean; rank: number | null;
+      recommended: boolean | null; sentiment: AiSentiment | null; // when classified and it's mentioned
+    }> | null;
+    // model-assisted (the agents' model), null when the answer wasn't classified. An answer that doesn't mention the
+    // brand doesn't recommend it (no model call); evidence: quotes found word for word in the answer
+    classification: {
+      recommended: boolean; sentiment: AiSentiment | null; confidence: number | null; evidence: string[];
+      issues: AiIssue[]; // what the answer gets wrong or leaves out about the brand, against its description in Setup
+    } | null;
+  } | null;
+  citations: AiResponseCitation[];
+}
+export type AiSentiment = 'positive' | 'neutral' | 'negative' | 'mixed';
+/** Something an answer gets wrong or leaves out about the brand, quoted on both sides (each found word for word). */
+export interface AiIssue {
+  kind: 'inaccurate' | 'outdated' | 'missing';
+  claim: string; // the model's words: what's wrong or missing
+  answerQuote: string | null; // from the answer (null for 'missing')
+  sourceQuote: string; // from the brand's description in Setup
+  confidence: number; // 0-1, the model's own
+}
+/** A share with what it's a share of. rate is null when the denominator is below 5: too few answers to say. */
+export interface AiRate {
+  numerator: number;
+  denominator: number;
+  rate: number | null;
+}
+export interface AiVisibilityMetrics {
+  responses: number; // answered (not failed) and analysed: the denominator of every rate
+  mentioned: AiRate; // answers mentioning the brand
+  cited: AiRate; // answers citing the project's domains in the text
+  sourced: AiRate; // answers that cited or consulted a page of the project's domains
+  searched: AiRate; // answers for which the model searched the web
+  rank: { average: number | null; n: number }; // the brand's average position, over answers that rank it in an ordered list
+  recommended: AiRate; // answers recommending the brand, of the classified answers (model-assisted)
+}
+// GET /api/projects/{pid}/ai-search/visibility?provider&model&topic&language&market&promptId&from&to -> AiVisibility
+export interface AiVisibility extends AiVisibilityMetrics {
+  from: string;
+  to: string;
+  failed: number; // questions the provider didn't answer in the window (not in any rate)
+  byProvider: Array<AiVisibilityMetrics & { provider: AiProviderId }>;
+  byModel: Array<AiVisibilityMetrics & { provider: AiProviderId; model: string }>;
+  byTopic: Array<AiVisibilityMetrics & { topic: string | null }>;
+  byLanguage: Array<AiVisibilityMetrics & { language: string | null }>; // the questions' languages (null: not set)
+  byMarket: Array<AiVisibilityMetrics & { market: string | null }>; // the countries the questions were asked from (null: the project's location)
+  byPrompt: Array<AiVisibilityMetrics & { promptId: string; prompt: string }>;
+  series: {
+    bucketSeconds: number;
+    points: AiVisibilityPoint[];
+    // the same per day, for each model (sum a provider's models for the provider's trend)
+    byModel: Array<{ provider: AiProviderId; model: string; points: AiVisibilityPoint[] }>;
+  };
+  modelChanges: AiModelChange[]; // to mark on the trends: an answer can change because the model did
+  classified: number; // answers classified by the model (recommended's denominator)
+  sentiment: Record<AiSentiment, number>; // classified answers mentioning the brand, by how they speak of it
+  issues: AiIssueReport[]; // the latest 20 issues in the window, newest first
+  limitations: string[];
+}
+export interface AiIssueReport extends AiIssue {
+  responseId: string; promptId: string; prompt: string; provider: AiProviderId; model: string; at: string;
+}
+export interface AiVisibilityPoint { t: string; responses: number; mentioned: number; cited: number }
+/**
+ * A change of model in the window, at its first answer: 'version' when the provider started answering a model with
+ * another version (the model_version it reports), 'added' when a model was first asked after the window's first day.
+ */
+export interface AiModelChange {
+  at: string;
+  kind: 'version' | 'added';
+  provider: AiProviderId;
+  model: string;
+  from: string | null; // the version before ('version')
+  to: string | null; // the version after (null: not reported)
+}
+// GET /api/projects/{pid}/ai-search/competitors?… -> AiCompetitorReport: the brand next to its competitors, over the
+// answers analysed with competitor facts (analysis version 2 on). Each entity's rates are over the answers that
+// looked for it: a competitor added later counts from then on.
+export interface AiCompetitorEntity {
+  id: string; // 'brand' or a competitor's id
+  name: string;
+  brand: boolean;
+  responses: number; // the denominator of its rates
+  mentioned: AiRate;
+  cited: AiRate; // its domains cited in the text
+  rank: { average: number | null; n: number }; // its average place in numbered lists
+  shareOfVoice: number | null; // its mentions / all entities' mentions (null under 5 answers or without mentions)
+  mentionedWithoutBrand: number; // competitors: answers mentioning it but not the brand
+  recommended: AiRate; // answers recommending it, of the classified answers that looked for it
+}
+export interface AiCompetitorReport {
+  from: string;
+  to: string;
+  responses: number; // answered answers with competitor facts
+  unanalysed: number; // answered answers in the window without them (analysed before competitors were compared)
+  entities: AiCompetitorEntity[]; // the brand first, then the competitors of the settings by mentions
+  byTopic: Array<{ topic: string | null; responses: number; mentioned: Record<string, AiRate> }>; // by entity id
+  byModel: Array<{ provider: AiProviderId; model: string; responses: number; mentioned: Record<string, AiRate> }>;
+  series: { bucketSeconds: number; points: Array<{ t: string; responses: number; mentioned: Record<string, number> }> };
+  limitations: string[];
+}
+
+// GET /api/projects/{pid}/ai-search/citations?… -> AiCitationReport
+export interface AiCitationReport {
+  from: string;
+  to: string;
+  responses: number; // answered responses in the window: the denominator of every share
+  citing: number; // of them, answers with at least one source
+  domains: Array<{
+    host: string; // without www.
+    own: boolean;
+    competitorId: string | null;
+    competitor: string | null;
+    responses: number; // answers citing or consulting it
+    inline: number; // answers citing it in the text
+    share: number | null; // responses / the window's responses (null below 5)
+  }>; // the 50 most cited
+  ownPages: Array<{ url: string; path: string; title: string | null; responses: number; inline: number }>; // the 50 most cited
+  competitors: Array<{ id: string; name: string; responses: number; inline: number; share: number | null }>;
 }
 
 // GET /api/projects/{pid}/geo?from&to
@@ -1240,6 +1772,8 @@ export interface RecordingSummary {
   city: string | null;
   /** flagged traffic: 'development' (localhost, development hosts) or the bot reason, when all its events are; null = a person */
   bot: string | null;
+  /** the AI assistant the visit came from (see AI_SOURCES), read from the session's events around the recording */
+  aiSource: AiSourceId | null;
 }
 
 /**
@@ -1253,6 +1787,7 @@ export interface RecordingSummary {
  * - q: text in the user, visitor id, pages, location, browser, OS or reason
  * - bots=1, dev=1: also list bot / development recordings (RecordingSummary.bot), as the analytics endpoints' traffic
  *   switches; hidden otherwise
+ * - aiSource: only visits from that AI source (an AI_SOURCES id), or `any` for visits from any of them
  */
 export interface RecordingFilters {
   minDuration?: number;
@@ -1267,6 +1802,7 @@ export interface RecordingFilters {
   q?: string;
   bots?: boolean;
   dev?: boolean;
+  aiSource?: AiSourceId | 'any';
 }
 
 export interface RecordingsResponse {
@@ -2197,8 +2733,11 @@ export interface SurveyResponsesPage {
 // findings. People implement them from an AI assistant over MCP, or hand them to the GitHub Agent (FixTarget kind
 // 'site'), which opens a draft pull request.
 
-export type SiteFindingCategory = 'language' | 'seo_geo' | 'content' | 'conversion' | 'accessibility' | 'performance' | 'broken';
-export const SITE_FINDING_CATEGORIES: SiteFindingCategory[] = ['language', 'seo_geo', 'content', 'conversion', 'accessibility', 'performance', 'broken'];
+// ai_visibility: how AI assistants answer about the brand and what visits from them do. Reported by AI search's
+// opportunity checks (source ai_search, lib/aiSearch/opportunityChecks.ts) and by reviews with the category on: the
+// agent then reads AI search's answers, citations and AI traffic (the answers only when AI search is set up).
+export type SiteFindingCategory = 'language' | 'seo_geo' | 'content' | 'conversion' | 'accessibility' | 'performance' | 'broken' | 'ai_visibility';
+export const SITE_FINDING_CATEGORIES: SiteFindingCategory[] = ['language', 'seo_geo', 'content', 'conversion', 'accessibility', 'performance', 'broken', 'ai_visibility'];
 export type SiteFindingSeverity = 'high' | 'medium' | 'low';
 // open: to do; dismissed: a person said no (never reported again); done: a person (or a merged pull request) said
 // it's fixed; resolved: a later review found it fixed
@@ -2297,17 +2836,74 @@ export interface SiteFinding {
   suggestion: string; // what to change, Markdown
   before: string | null; // text fixes: the exact text on the page now
   after: string | null; // …and what it should say
-  impact: number; // pageviews of the page over the 14 days before the review
-  source: 'check' | 'agent'; // a fixed rule, or the agent's judgement
+  impact: number; // pageviews of the page over the 14 days before the review; ai_search: the answers it rests on
+  source: 'check' | 'agent' | 'ai_search'; // a fixed rule, the agent's judgement, or AI search's opportunity checks
+  refs: SiteFindingRefs | null; // ai_search: what it rests on
+  outcome: SiteFindingOutcome | null; // after its GitHub Agent pull request was merged
   status: SiteFindingStatus;
   statusBy: string | null;
   statusNote: string | null;
   statusAt: string | null;
-  reviewId: string; // the review that first found it
+  reviewId: string; // the review that first found it (ai_search: the AI search run, or the check started by hand)
   lastReviewId: string; // the latest review that saw it
   fix: FixSummary | null; // its GitHub Agent run, when it was handed over
   createdAt: string;
   lastSeenAt: string;
+}
+/** What an AI search opportunity rests on: the answers and questions it was judged from, and its numbers. */
+export interface SiteFindingRefs {
+  responses: string[]; // AI answer ids (AiResponse.id), up to 20
+  prompts: string[]; // question ids (AiPrompt.id)
+  metrics: Record<string, number>;
+}
+/**
+ * What happened after a finding's GitHub Agent pull request was merged. The deployment is the first web release WGO
+ * saw after the merge (the SDK's `release` option), or the merge itself when the site reports no releases or no new
+ * release came within 7 days.
+ */
+export interface SiteFindingOutcome {
+  runId: string;
+  prNumber: number;
+  prUrl: string;
+  mergedAt: string;
+  deployedAt: string | null; // null: waiting for the first release after the merge
+  release: string | null; // the web release it went out with
+  basis: 'release' | 'no_releases' | 'no_new_release' | null; // how deployedAt was found; null while waiting
+  measurement?: AiOutcomeMeasurement | null; // ai_visibility findings, once deployed: AI answers before and after
+}
+
+/**
+ * AI answers before and after a deployed change (an ai_visibility finding), measured after each AI search run until
+ * both windows are 28 days long. The windows are equal and either side of the deployment. The verdict compares the
+ * finding's own questions with control questions in topics the change didn't target (difference in differences, 95%);
+ * it says what changed after the change, never that the change caused it.
+ */
+export interface AiOutcomeMeasurement {
+  measuredAt: string;
+  final: boolean; // both windows reached 28 days: not measured again
+  days: number; // each window's length so far
+  before: { from: string; to: string };
+  after: { from: string; to: string };
+  metric: 'mentioned' | 'sourced' | 'page'; // the answers counted: naming the brand, citing or consulting the site, citing the finding's page
+  scope: 'questions' | 'all'; // the finding's own questions, or all of them (it wasn't about particular questions)
+  target: AiOutcomeSide;
+  control: AiOutcomeSide | null; // questions in topics the change didn't target; null: none (scope 'all', or no such questions)
+  verdict: 'improved' | 'no_clear_change' | 'regressed' | 'too_early' | 'too_few_answers';
+  z: number | null; // the test statistic behind the verdict; null with too_early or too_few_answers
+  confounders: {
+    modelChanges: AiModelChange[]; // new models and versions in either window: answers can change because the model did
+    questionEdits: { added: number; removed: number; edited: number; target: number }; // questions added, deleted or edited (or switched on or off) in the windows; target: of the finding's own
+  };
+  visits: { before: AiOutcomeVisits | null; after: AiOutcomeVisits | null; goal: { id: string; name: string } | null; page: string | null } | null; // up to 14 days either side, within the raw data kept
+}
+export interface AiOutcomeSide { questions: number; before: AiRate; after: AiRate }
+export interface AiOutcomeVisits {
+  days: number; // days of raw data counted
+  sessions: number; // visits from AI assistants
+  conversions: number | null; // …converting to the goal (null: no goal)
+  pageSessions: number | null; // …starting on the finding's page (null: not one page)
+  pageConversions: number | null;
+  allSessions: number; // all visits, for the overall trend
 }
 // GET   /api/projects/{pid}/site-review/findings?status=open&category&reviewId&ids=a,b -> SiteFinding[] (severity, then impact)
 // PATCH /api/projects/{pid}/site-review/findings SiteFindingsUpdate -> SiteFinding[]  (any member)

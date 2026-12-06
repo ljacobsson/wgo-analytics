@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { filterSql, parseFilters } from '../src/lib/filters';
+import { filterSql, isVisitField, parseFilters } from '../src/lib/filters';
 import { matchesFilter } from '../src/lib/filterMatch';
 import type { AnalyticsEvent } from '../src/contract';
 
@@ -58,6 +58,29 @@ describe('filter compiler', () => {
     });
     // visits without a campaign
     expect(compile([{ field: 'utmSource', op: 'not_set' }]).sql).toBe(" AND (session_id NOT IN (SELECT session_id FROM events WHERE session_id IS NOT NULL AND (NULLIF(utm_source, '') IS NOT NULL)))");
+  });
+
+  it('compiles the AI source as a visit field and pageviewAiSource as a field of the landing pageview', () => {
+    const visit = compile([{ field: 'aiSource', op: 'eq', value: 'chatgpt' }]);
+    expect(visit.sql).toMatch(/^ AND \(session_id IN \(SELECT session_id FROM events WHERE session_id IS NOT NULL AND \(CASE WHEN type = 'pageview' .*regexp_extract.* = \$4\)\)\)$/);
+    expect(visit.params).toEqual(['chatgpt']);
+    expect(compile([{ field: 'aiSource', op: 'set' }]).sql).toMatch(/^ AND \(session_id IN \(.*IS NOT NULL\)\)\)$/);
+    expect(compile([{ field: 'aiSource', op: 'not_set' }]).sql).toMatch(/^ AND \(session_id NOT IN \(/);
+    expect(compile([{ field: 'pageviewAiSource', op: 'eq', value: 'chatgpt' }]).sql).toMatch(/^ AND \(CASE WHEN type = 'pageview' .* = \$4\)$/);
+    expect(isVisitField('events', 'aiSource')).toBe(true);
+    expect(isVisitField('events', 'pageviewAiSource')).toBe(false); // so match triggers can use it
+
+    const pv = (referrer: string | null, utmSource: string | null = null, url = 'https://pingis.net/ranking') =>
+      ({ type: 'pageview', referrer, url, utmSource }) as AnalyticsEvent;
+    const from = (value: string) => ({ field: 'pageviewAiSource', op: 'eq' as const, value });
+    expect(matchesFilter(pv('https://chatgpt.com/'), from('chatgpt'))).toBe(true);
+    expect(matchesFilter(pv(null, 'chatgpt.com'), from('chatgpt'))).toBe(true);
+    expect(matchesFilter(pv('android-app://com.openai.chatgpt/'), from('chatgpt'))).toBe(true);
+    expect(matchesFilter(pv('https://www.perplexity.ai/search/x'), from('chatgpt'))).toBe(false);
+    expect(matchesFilter(pv('https://www.google.com/'), { field: 'pageviewAiSource', op: 'set' })).toBe(false);
+    // an in-app navigation is no arrival, whatever its URL carries
+    expect(matchesFilter(pv('https://pingis.net/', 'chatgpt.com'), { field: 'pageviewAiSource', op: 'set' })).toBe(false);
+    expect(matchesFilter({ ...pv('https://chatgpt.com/'), type: 'click' } as AnalyticsEvent, { field: 'pageviewAiSource', op: 'set' })).toBe(false);
   });
 
   it('compares numeric columns as numbers and numeric-looking values numerically', () => {

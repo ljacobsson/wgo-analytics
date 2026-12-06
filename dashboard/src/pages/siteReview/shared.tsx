@@ -9,6 +9,7 @@ export const CATEGORY_LABEL: Record<SiteFindingCategory, string> = {
   accessibility: 'Accessibility',
   performance: 'Performance',
   broken: 'Broken',
+  ai_visibility: 'AI visibility',
 };
 export const CATEGORY_HINT: Record<SiteFindingCategory, string> = {
   language: 'Typos and grammar',
@@ -18,6 +19,7 @@ export const CATEGORY_HINT: Record<SiteFindingCategory, string> = {
   accessibility: 'Barriers for people using assistive tech',
   performance: 'Slow pages',
   broken: 'Broken pages and links',
+  ai_visibility: 'What AI assistants answer about the brand (with AI search set up) and what their visitors do',
 };
 export const SEVERITY: Record<SiteFindingSeverity, { dot: string; label: string }> = {
   high: { dot: 'bg-bad', label: 'High' },

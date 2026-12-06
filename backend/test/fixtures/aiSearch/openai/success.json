@@ -1,0 +1,111 @@
+{
+  "id": "resp_0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+  "object": "response",
+  "created_at": 1796313600,
+  "status": "completed",
+  "error": null,
+  "incomplete_details": null,
+  "model": "gpt-5-mini-2025-08-07",
+  "output": [
+    {
+      "id": "rs_01",
+      "type": "reasoning",
+      "summary": []
+    },
+    {
+      "type": "web_search_call",
+      "id": "ws_01",
+      "status": "completed",
+      "action": {
+        "type": "search",
+        "query": "best project management tool for small agencies",
+        "queries": [
+          "best project management tool for small agencies",
+          "project management software agencies 2026"
+        ],
+        "sources": [
+          {
+            "type": "url",
+            "url": "https://www.acme-pm.com/agencies?utm_source=openai"
+          },
+          {
+            "type": "url",
+            "url": "https://example-reviews.com/best-pm-tools"
+          },
+          {
+            "type": "url",
+            "url": "https://rival.io/"
+          }
+        ]
+      }
+    },
+    {
+      "type": "web_search_call",
+      "id": "ws_02",
+      "status": "completed",
+      "action": {
+        "type": "open_page",
+        "url": "https://docs.acme-pm.com/pricing"
+      }
+    },
+    {
+      "id": "msg_01",
+      "type": "message",
+      "status": "completed",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "output_text",
+          "text": "For a small agency, three tools stand out:\n\n1. **Acme PM**: built for client work, with time tracking. ([acme-pm.com](https://www.acme-pm.com/agencies?utm_source=openai))\n2. **Rival**: simple boards, cheaper per seat. ([example-reviews.com](https://example-reviews.com/best-pm-tools?utm_source=openai))\n3. **Acme PM** again if you bill hourly. ([acme-pm.com](https://www.acme-pm.com/agencies?utm_source=openai))",
+          "annotations": [
+            {
+              "type": "url_citation",
+              "start_index": 103,
+              "end_index": 170,
+              "url": "https://www.acme-pm.com/agencies?utm_source=openai",
+              "title": "Acme PM for agencies"
+            },
+            {
+              "type": "url_citation",
+              "start_index": 218,
+              "end_index": 302,
+              "url": "https://example-reviews.com/best-pm-tools?utm_source=openai",
+              "title": "The best PM tools of 2026"
+            },
+            {
+              "type": "url_citation",
+              "start_index": 344,
+              "end_index": 411,
+              "url": "https://www.acme-pm.com/agencies?utm_source=openai",
+              "title": "Acme PM for agencies"
+            }
+          ],
+          "logprobs": []
+        }
+      ]
+    }
+  ],
+  "tools": [
+    {
+      "type": "web_search",
+      "user_location": {
+        "type": "approximate",
+        "country": "SE",
+        "city": "Stockholm"
+      },
+      "search_context_size": "medium"
+    }
+  ],
+  "store": false,
+  "usage": {
+    "input_tokens": 18734,
+    "input_tokens_details": {
+      "cached_tokens": 0
+    },
+    "output_tokens": 912,
+    "output_tokens_details": {
+      "reasoning_tokens": 640
+    },
+    "total_tokens": 19646
+  }
+}

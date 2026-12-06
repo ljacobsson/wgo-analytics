@@ -366,8 +366,8 @@ export class Repo {
     return { number: pr.number, url: pr.html_url };
   }
 
-  async prState(n: number): Promise<PrState> {
+  async prState(n: number): Promise<{ state: PrState; mergedAt: string | null }> {
     const pr = await this.api<{ state: string; merged_at: string | null }>(`/pulls/${n}`);
-    return pr.merged_at ? 'merged' : pr.state === 'open' ? 'open' : 'closed';
+    return { state: pr.merged_at ? 'merged' : pr.state === 'open' ? 'open' : 'closed', mergedAt: pr.merged_at };
   }
 }

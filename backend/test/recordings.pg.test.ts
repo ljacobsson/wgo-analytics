@@ -89,7 +89,7 @@ d('session recordings (PostgreSQL)', async () => {
         chunk('s1', 60_000, [[4, 0, 1280, 800], [0, 10, snap]]),
         chunk('s1', 30_000, [[1, 0, 10, 20], [2, 400, 10, 20]], 1),
         chunk('s4', 30_000, [[1, 0, 1, 1]]), // no slot: dropped
-        ev('s1', 'pageview', 60_000, { path: '/' }),
+        ev('s1', 'pageview', 60_000, { path: '/', ref: 'https://chatgpt.com/' }),
         ev('s1', 'click', 29_600, { d: { sel: '#buy', tag: 'button' } }),
         ev('s1', 'error', 20_000, { d: { msg: 'boom', kind: 'error' } }),
       ],
@@ -100,12 +100,15 @@ d('session recordings (PostgreSQL)', async () => {
     const list = await R.listRecordings(pid, { from: new Date(now - 3600_000).toISOString(), to: new Date(now + 60_000).toISOString() });
     expect(list.recordings.map((r) => r.sessionId)).toEqual(['s1']); // s2 got a slot but sent nothing: not listed
     const s1 = list.recordings.find((r) => r.sessionId === 's1')!;
-    expect(s1).toMatchObject({ reason: 'sample', anonId: 'anon-s1', entryPath: '/', pages: 1, clicks: 1, rageClicks: 0, errors: 1, events: 2, paths: ['/'], browser: 'Chrome', durationMs: 30_000 + 500 });
+    expect(s1).toMatchObject({ reason: 'sample', anonId: 'anon-s1', entryPath: '/', pages: 1, clicks: 1, rageClicks: 0, errors: 1, events: 2, paths: ['/'], browser: 'Chrome', durationMs: 30_000 + 500, aiSource: 'chatgpt' });
     const range = { from: new Date(now - 3600_000).toISOString(), to: new Date(now + 60_000).toISOString() };
     const ids = async (f: Record<string, string>) => (await R.listRecordings(pid, { ...range, ...f })).recordings.map((r) => r.sessionId);
     expect(await ids({ errors: '1', page: '/' })).toEqual(['s1']);
     expect(await ids({ minDuration: '60' })).toEqual([]);
     expect(await ids({ reason: 'trigger' })).toEqual([]);
+    expect(await ids({ aiSource: 'chatgpt' })).toEqual(['s1']);
+    expect(await ids({ aiSource: 'any' })).toEqual(['s1']);
+    expect(await ids({ aiSource: 'perplexity' })).toEqual([]);
     expect(s1.startedAt).toBe(new Date(now - 60_000).toISOString()); // the lead-up before the slot counts
 
     const rec = await R.getRecording(pid, 's1', {});

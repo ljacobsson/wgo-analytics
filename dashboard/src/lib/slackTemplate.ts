@@ -1,4 +1,4 @@
-import type { AnalyticsEvent, FilterScope, LogRecord, SiteReviewNotice, SlackTemplate, Span, TriggerKind, TriggerMetric, TriggerWebhookPayload } from '../api/contract';
+import type { AiOutcomeNotice, AnalyticsEvent, FilterScope, LogRecord, SiteReviewNotice, SlackTemplate, Span, TriggerKind, TriggerMetric, TriggerWebhookPayload } from '../api/contract';
 
 /**
  * Slack messages of triggers: the default one, and a trigger's own design (SlackTemplate: Block Kit blocks with
@@ -78,6 +78,17 @@ export function describeReview(r: SiteReviewNotice): string {
   return `Site review of ${r.origin}: ${plural(r.found, 'new finding')}, ${r.stillOpen.toLocaleString('en-US')} still open, ${r.resolved.toLocaleString('en-US')} resolved (${plural(r.pages, 'page')} reviewed).`;
 }
 
+const VERDICT_ICON: Record<AiOutcomeNotice['verdict'], string> = { improved: '📈', regressed: '📉', no_clear_change: '➖', too_few_answers: '❔', too_early: '⏳' };
+const VERDICT_LINE: Record<AiOutcomeNotice['verdict'], string> = {
+  improved: 'improved after the deployment', regressed: 'worse after the deployment', no_clear_change: 'no clear change after the deployment',
+  too_few_answers: 'too few answers to say', too_early: 'too early to say',
+};
+
+/** "AI answers for “title” (/path): improved after the deployment of pull request #57." */
+export function describeAiOutcome(o: AiOutcomeNotice): string {
+  return `AI answers for “${o.title}” (${o.path}): ${VERDICT_LINE[o.verdict]} of pull request #${o.prNumber}${o.release ? ` (release ${o.release})` : ''}.`;
+}
+
 /** When it fired: in mrkdwn a Slack date, shown in each reader's own time zone ("Today 14:05"); elsewhere UTC. */
 function firedTime(iso: string): Value {
   const ms = Date.parse(iso);
@@ -119,6 +130,27 @@ export function templateVars(p: TriggerWebhookPayload): Vars {
       'review.resolved': { plain: String(r.resolved) },
       'review.overview': { plain: overview, mrkdwn: esc(overview).slice(0, 2900) },
       'review.error': { plain: r.error ?? '' },
+      matches_list: { plain: '' },
+      matches: { plain: '' },
+      state: { plain: '' },
+      value: { plain: '' },
+      explanation: { plain: '' },
+    };
+  }
+  const o = p.aiOutcome;
+  if (p.kind === 'ai_visibility' && o) {
+    const line = describeAiOutcome(o);
+    return {
+      ...common,
+      headline: { plain: `${test}${VERDICT_ICON[o.verdict]} ${p.trigger.name}` },
+      summary: { plain: `${line} Project ${p.project.name}.`, mrkdwn: `${esc(line)} Project *${esc(p.project.name)}*.` },
+      'outcome.verdict': { plain: o.verdict },
+      'outcome.summary': { plain: o.summary, mrkdwn: esc(o.summary).slice(0, 2900) },
+      'finding.title': { plain: o.title },
+      'finding.path': { plain: o.path },
+      'pr.number': { plain: String(o.prNumber) },
+      'pr.url': { plain: o.prUrl },
+      release: { plain: o.release ?? '' },
       matches_list: { plain: '' },
       matches: { plain: '' },
       state: { plain: '' },
@@ -250,6 +282,7 @@ function tidy(b: Json): Obj | null {
 /** The text Slack shows in notifications and where blocks can't be shown. */
 export function fallbackText(p: TriggerWebhookPayload): string {
   if (p.kind === 'site_review' && p.siteReview) return `${p.test ? '[test] ' : ''}${p.siteReview.status === 'failed' ? '⚠️' : '🔎'} ${p.trigger.name}: ${describeReview(p.siteReview)}`;
+  if (p.kind === 'ai_visibility' && p.aiOutcome) return `${p.test ? '[test] ' : ''}${VERDICT_ICON[p.aiOutcome.verdict]} ${p.trigger.name}: ${describeAiOutcome(p.aiOutcome)}`;
   if (isAggregate(p)) return `${p.test ? '[test] ' : ''}${p.state === 'resolved' ? '✅ Resolved' : '🔔'} ${p.trigger.name}: ${describeAggregate(p)}`;
   return `🔔 ${p.test ? '[test] ' : ''}${p.trigger.name}: ${p.matches} matching ${NOUN[p.scope ?? 'events']}${p.matches === 1 ? '' : 's'}`;
 }
@@ -272,15 +305,18 @@ export function defaultSlackTemplate(kind: TriggerKind = 'match'): SlackTemplate
     blocks: [
       { type: 'header', text: { type: 'plain_text', text: '{{headline}}', emoji: true } },
       md('{{summary}}'),
-      md(kind === 'match' ? '{{matches_list}}' : kind === 'site_review' ? '{{findings_list}}' : '{{explanation}}'),
-      { type: 'actions', elements: [{ type: 'button', text: { type: 'plain_text', text: kind === 'site_review' ? 'Open the review' : 'Open in WGO' }, url: '{{url}}' }] },
+      md(kind === 'match' ? '{{matches_list}}' : kind === 'site_review' ? '{{findings_list}}' : kind === 'ai_visibility' ? '{{outcome.summary}}' : '{{explanation}}'),
+      { type: 'actions', elements: [
+        { type: 'button', text: { type: 'plain_text', text: kind === 'site_review' ? 'Open the review' : kind === 'ai_visibility' ? 'Open the opportunities' : 'Open in WGO' }, url: '{{url}}' },
+        ...(kind === 'ai_visibility' ? [{ type: 'button', text: { type: 'plain_text', text: 'Pull request #{{pr.number}}' }, url: '{{pr.url}}' }] : []),
+      ] },
     ],
   };
 }
 
 /** Slack Block Kit message for a notification: its trigger's design, or the default one. */
 export function slackMessage(p: TriggerWebhookPayload, template?: SlackTemplate | null): { text: string; blocks: Obj[] } {
-  const kind: TriggerKind = p.kind === 'site_review' && p.siteReview ? 'site_review' : isAggregate(p) ? 'threshold' : 'match';
+  const kind: TriggerKind = p.kind === 'site_review' && p.siteReview ? 'site_review' : p.kind === 'ai_visibility' && p.aiOutcome ? 'ai_visibility' : isAggregate(p) ? 'threshold' : 'match';
   return (template && renderSlackTemplate(template, p)) ?? renderSlackTemplate(defaultSlackTemplate(kind), p)!;
 }
 
@@ -346,6 +382,29 @@ export function sampleSiteReview(origin: string | null, status: 'done' | 'failed
         { id: '00000000-0000-0000-0000-000000000002', title: 'The hero image is a 2.4 MB PNG', severity: 'medium', category: 'performance', path: '/' },
         { id: '00000000-0000-0000-0000-000000000003', title: 'Typo in the introduction: “Recieve”', severity: 'low', category: 'language', path: '/docs/getting-started' },
       ],
+    },
+  };
+}
+
+/** What an ai_visibility trigger's test notification reports: an example measurement. */
+export function sampleAiOutcome(verdict: AiOutcomeNotice['verdict'] = 'improved'): Pick<TriggerWebhookPayload, 'kind' | 'aiOutcome' | 'events'> {
+  const day = 86_400_000;
+  const deployed = Date.now() - 28 * day;
+  const iso = (t: number) => new Date(t).toISOString();
+  const r = (numerator: number, denominator: number) => ({ numerator, denominator, rate: Math.round((numerator / denominator) * 1e4) / 1e4 });
+  const after = verdict === 'improved' ? r(38, 112) : verdict === 'regressed' ? r(4, 112) : r(14, 112);
+  return {
+    kind: 'ai_visibility', events: [],
+    aiOutcome: {
+      findingId: '00000000-0000-0000-0000-000000000000', title: 'Example: AI answers about “care” name a competitor, not the brand', path: '/',
+      prNumber: 57, prUrl: 'https://github.com/example/site/pull/57', deployedAt: iso(deployed), release: '2026.11.06-2', verdict,
+      summary: `Example: ${verdict === 'improved' ? 'Improved' : verdict === 'regressed' ? 'Worse' : 'No clear change'} after the deployment. Of the answers to the finding's 4 questions, ${Math.round((after.numerator / 112) * 100)}% named the brand in the 28 days after the deployment and 12% in the 28 days before (${after.numerator}/112, was 13/108). Control questions in other topics: 31% before, 33% after (9 questions). This shows what changed after the deployment, not that the change caused it.`,
+      measurement: {
+        measuredAt: iso(Date.now()), final: true, days: 28, before: { from: iso(deployed - 28 * day), to: iso(deployed) }, after: { from: iso(deployed), to: iso(deployed + 28 * day) },
+        metric: 'mentioned', scope: 'questions', target: { questions: 4, before: r(13, 108), after }, control: { questions: 9, before: r(78, 252), after: r(84, 254) },
+        verdict, z: verdict === 'improved' ? 3.1 : verdict === 'regressed' ? -2.4 : 0.4,
+        confounders: { modelChanges: [], questionEdits: { added: 0, removed: 0, edited: 0, target: 0 } }, visits: null,
+      },
     },
   };
 }

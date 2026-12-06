@@ -1,16 +1,17 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Bot, Check, CircleAlert, ExternalLink, GitMerge, GitPullRequest, GitPullRequestClosed, Loader2, ScanSearch, Square } from 'lucide-react';
-import type { SiteFinding, SiteFindingCategory, SiteFindingStatus, SiteReview, SiteReviewSettings, SiteReviewSummary } from '../../api/contract';
+import { Bot, Check, CircleAlert, ExternalLink, GitMerge, GitPullRequest, GitPullRequestClosed, Loader2, Rocket, ScanSearch, Square } from 'lucide-react';
+import type { SiteFinding, SiteFindingCategory, SiteFindingOutcome, SiteFindingStatus, SiteReview, SiteReviewSettings, SiteReviewSummary } from '../../api/contract';
 import { SITE_FINDING_CATEGORIES } from '../../api/contract';
 import { useCancelReview, useSiteFindings, useSiteReview, useSiteReviews, useStartFix, useStartReview, useUpdateFindings } from '../../api/hooks';
 import { copy, fmtDateTime, fmtNum, relTime } from '../../lib/format';
 import { useProject } from '../../lib/project';
 import { Button, Card, CardHeader, EmptyState, ErrorState, Segmented, Skeleton, useToast } from '../../ui/kit';
+import { Measurement } from './Outcome';
 import { CATEGORY_HINT, CATEGORY_LABEL, isLive, Markdown, SEVERITY, TRIGGER, usd } from './shared';
 
-const MAX_FIX = 20;
-type StatusFilter = SiteFindingStatus | 'all';
+export const MAX_FIX = 20;
+export type StatusFilter = SiteFindingStatus | 'all';
 
 /** "Run review now": shared by the report and the history. */
 export function RunReviewButton({ settings, variant = 'primary' }: { settings: SiteReviewSettings; variant?: 'primary' | 'secondary' }) {
@@ -90,29 +91,61 @@ function LatestReview({ settings, latest }: { settings: SiteReviewSettings; late
 
 // ---------------------------------------------------------------- findings
 
-function PrLine({ f }: { f: SiteFinding }) {
-  const fix = f.fix;
-  if (!fix) return null;
-  if (fix.status === 'queued' || fix.status === 'running') return <p className="flex items-center gap-1.5 text-[12px] text-muted"><Loader2 size={12} className="animate-spin text-accent" />The GitHub Agent is working on this.</p>;
-  if (fix.prUrl) {
-    const Icon = fix.prState === 'merged' ? GitMerge : fix.prState === 'closed' ? GitPullRequestClosed : GitPullRequest;
-    return (
-      <a href={fix.prUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 text-[12px] text-accent hover:underline">
-        <Icon size={12} />Pull request #{fix.prNumber}, {fix.prState === 'merged' ? 'merged' : fix.prState === 'closed' ? 'closed' : 'open, waiting for review'}<ExternalLink size={10} />
-      </a>
-    );
-  }
-  return <p className="text-[12px] text-faint">The GitHub Agent {fix.status === 'no_fix' ? 'found nothing to change' : fix.status === 'cancelled' ? 'was stopped' : 'couldn’t finish'}.</p>;
+/** When the change of a merged pull request went live (SiteFinding.outcome), for the line under the pull request. */
+export function deployText(o: SiteFindingOutcome): string {
+  if (!o.deployedAt) return 'Waiting for the first release after the merge to say when it went live.';
+  if (o.basis === 'release') return `Deployed with release ${o.release}, first seen ${relTime(o.deployedAt)}.`;
+  return `Taken as deployed when it was merged: ${o.basis === 'no_releases' ? 'the site sends no releases' : 'no new release came within 7 days'}.`;
 }
 
-function statusLine(f: SiteFinding): string | null {
+function DeployLine({ o, pr, path }: { o: SiteFindingOutcome; pr: boolean; path: string }) {
+  return (
+    <>
+    <p className="flex items-center gap-1.5 text-[12px] text-faint" title={o.deployedAt ? `Merged ${fmtDateTime(o.mergedAt)}, deployed ${fmtDateTime(o.deployedAt)}` : `Merged ${fmtDateTime(o.mergedAt)}`}>
+      <Rocket size={12} className="shrink-0" />
+      {pr && <><a href={o.prUrl} target="_blank" rel="noreferrer" className="text-accent hover:underline">Pull request #{o.prNumber}</a>, merged {relTime(o.mergedAt)}. </>}
+      {deployText(o)}
+    </p>
+    {o.measurement && <Measurement m={o.measurement} path={path} />}
+    </>
+  );
+}
+
+export function PrLine({ f }: { f: SiteFinding }) {
+  const fix = f.fix;
+  const o = f.outcome;
+  // the outcome of an earlier pull request, when a later run replaced it
+  const earlier = o && o.runId !== fix?.runId ? <DeployLine o={o} pr path={f.path} /> : null;
+  if (!fix) return earlier;
+  if (fix.status === 'queued' || fix.status === 'running') return <>{earlier}<p className="flex items-center gap-1.5 text-[12px] text-muted"><Loader2 size={12} className="animate-spin text-accent" />The GitHub Agent is working on this.</p></>;
+  if (fix.prUrl) {
+    const Icon = fix.prState === 'merged' ? GitMerge : fix.prState === 'closed' ? GitPullRequestClosed : GitPullRequest;
+    const mine = o && o.runId === fix.runId ? o : null;
+    return (
+      <>
+        {earlier}
+        <a href={fix.prUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 text-[12px] text-accent hover:underline">
+          <Icon size={12} />Pull request #{fix.prNumber}, {fix.prState === 'merged' ? `merged${mine ? ` ${relTime(mine.mergedAt)}` : ''}` : fix.prState === 'closed' ? 'closed' : 'open, waiting for review'}<ExternalLink size={10} />
+        </a>
+        {mine && <DeployLine o={mine} pr={false} path={f.path} />}
+      </>
+    );
+  }
+  return <>{earlier}<p className="text-[12px] text-faint">The GitHub Agent {fix.status === 'no_fix' ? 'found nothing to change' : fix.status === 'cancelled' ? 'was stopped' : 'couldn’t finish'}.</p></>;
+}
+
+/** Who finds a finding again, or finds it fixed: a review, or AI search's checks. */
+const finder = (f: SiteFinding) => (f.source === 'ai_search' ? 'a later AI search check' : 'a later review');
+
+export function statusLine(f: SiteFinding): string | null {
   if (f.status === 'open') return null;
-  if (f.status === 'resolved') return `Resolved: a later review found it fixed${f.statusAt ? `, ${relTime(f.statusAt)}` : ''}.`;
+  if (f.status === 'done' && !f.statusBy && f.fix?.prState === 'merged') return null; // its merge marked it done: the pull request line says so
+  if (f.status === 'resolved') return `Resolved: ${finder(f)} found it fixed${f.statusAt ? `, ${relTime(f.statusAt)}` : ''}.`;
   const word = f.status === 'done' ? 'Marked done' : 'Dismissed';
   return `${word} by ${f.statusBy ?? 'someone'}${f.statusAt ? ` ${relTime(f.statusAt)}` : ''}${f.statusNote ? `: ${f.statusNote}` : '.'}`;
 }
 
-function NoteForm({ label, onSubmit, onCancel, busy }: { label: string; onSubmit: (note: string) => void; onCancel: () => void; busy: boolean }) {
+export function NoteForm({ label, onSubmit, onCancel, busy }: { label: string; onSubmit: (note: string) => void; onCancel: () => void; busy: boolean }) {
   const [note, setNote] = useState('');
   return (
     <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); onSubmit(note.trim()); }}>
@@ -123,9 +156,25 @@ function NoteForm({ label, onSubmit, onCancel, busy }: { label: string; onSubmit
   );
 }
 
-function FindingRow({ f, selected, onSelect, onSet, dismissing, setDismissing, busy }: {
+const SOURCE: Record<SiteFinding['source'], { label: string; hint: string }> = {
+  check: { label: 'Fixed check', hint: 'Found by a fixed rule that checks every page the same way' },
+  agent: { label: 'Agent', hint: 'Found by the agent’s own judgement' },
+  ai_search: { label: 'AI search check', hint: 'Found by a fixed check over the AI answers to your questions, your traffic and the site' },
+};
+
+/** What a finding's impact counts: pageviews for site reviews; for AI search, the answers or conversions it rests on. */
+function impactLabel(f: SiteFinding): string | null {
+  if (f.source !== 'ai_search') return `${fmtNum(f.impact)} views over 14 days`;
+  const m = f.refs?.metrics ?? {};
+  if (m.conversions !== undefined) return `${fmtNum(m.conversions)} conversion${m.conversions === 1 ? '' : 's'} over 14 days`;
+  if (m.answers !== undefined) return `from ${fmtNum(m.answers)} answer${m.answers === 1 ? '' : 's'}`;
+  return null;
+}
+
+/** One finding with its evidence, suggestion and status; `extra` goes under the suggestion (AI search: its answers). */
+export function FindingRow({ f, selected, onSelect, onSet, dismissing, setDismissing, busy, extra }: {
   f: SiteFinding; selected: boolean; onSelect: (on: boolean) => void; onSet: (status: 'open' | 'dismissed' | 'done', note?: string) => void;
-  dismissing: boolean; setDismissing: (on: boolean) => void; busy: boolean;
+  dismissing: boolean; setDismissing: (on: boolean) => void; busy: boolean; extra?: ReactNode;
 }) {
   const sev = SEVERITY[f.severity];
   const st = statusLine(f);
@@ -141,11 +190,10 @@ function FindingRow({ f, selected, onSelect, onSet, dismissing, setDismissing, b
         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] text-faint">
           <a href={f.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-accent hover:underline"><span className="font-mono text-[11.5px]">{f.path}</span><ExternalLink size={10} /></a>
           <span>·</span>
-          <span className="tnum">{fmtNum(f.impact)} views over 14 days</span>
-          <span>·</span>
-          <span title={f.source === 'check' ? 'Found by a fixed rule that checks every page the same way' : 'Found by the agent’s own judgement'}>{f.source === 'check' ? 'Fixed check' : 'Agent'}</span>
+          {impactLabel(f) && <><span className="tnum">{impactLabel(f)}</span><span>·</span></>}
+          <span title={SOURCE[f.source].hint}>{SOURCE[f.source].label}</span>
         </div>
-        <p className="text-[12.5px] leading-relaxed text-muted">{f.evidence}</p>
+        <p className="whitespace-pre-line text-[12.5px] leading-relaxed text-muted">{f.evidence}</p>
         {(f.before !== null || f.after !== null) && (
           <div className="space-y-1 font-mono text-[11.5px] leading-relaxed">
             {f.before !== null && <div className="whitespace-pre-wrap rounded-md bg-bad/10 px-2 py-1 text-bad line-through decoration-bad/50"><span className="sr-only">Now: </span>{f.before}</div>}
@@ -153,6 +201,7 @@ function FindingRow({ f, selected, onSelect, onSet, dismissing, setDismissing, b
           </div>
         )}
         <Markdown text={f.suggestion} className="!text-fg/85" />
+        {extra}
         {st && <p className="text-[12px] text-faint">{st}</p>}
         <PrLine f={f} />
         {dismissing
@@ -164,7 +213,7 @@ function FindingRow({ f, selected, onSelect, onSet, dismissing, setDismissing, b
                   <Button size="sm" variant="ghost" disabled={busy} onClick={() => onSet('done')}><Check size={12} />Mark done</Button>
                   <Button size="sm" variant="ghost" disabled={busy} onClick={() => setDismissing(true)}>Dismiss</Button>
                 </>
-                : <Button size="sm" variant="ghost" disabled={busy || f.status === 'resolved'} title={f.status === 'resolved' ? 'A later review found it fixed' : undefined} onClick={() => onSet('open')}>Reopen</Button>}
+                : <Button size="sm" variant="ghost" disabled={busy || f.status === 'resolved'} title={f.status === 'resolved' ? `${finder(f).replace(/^a/, 'A')} found it fixed` : undefined} onClick={() => onSet('open')}>Reopen</Button>}
             </div>
           )}
       </div>
@@ -172,7 +221,7 @@ function FindingRow({ f, selected, onSelect, onSet, dismissing, setDismissing, b
   );
 }
 
-const claudePrompt = (pid: string, ids: string[]) =>
+export const claudePrompt = (pid: string, ids: string[]) =>
   `Use the WGO MCP server to implement these site review findings in this repository. Call get_site_review with projectId ${pid} and findingIds [${ids.map((i) => `"${i}"`).join(', ')}] to read them (page URL, evidence, suggestion, and exact before/after text for text fixes). Make the changes in the code, then call update_site_findings with those findingIds and status "done" (add a note naming the commit). Skip any you can't do here and say why.`;
 
 /** The runs' heading: when, and how it started. A run older than the reviews listed has only its findings to go on. */
@@ -204,7 +253,8 @@ function Findings({ settings, latest, reviews }: { settings: SiteReviewSettings;
     wasLive.current = live;
   }, [live, qc, project.id]);
 
-  const all = findings.data ?? [];
+  // what AI search's own checks found is listed on the AI search page (Opportunities), with the reviews' ai_visibility findings
+  const all = useMemo(() => (findings.data ?? []).filter((f) => f.source !== 'ai_search'), [findings.data]);
   const selected = useMemo(() => all.filter((f) => sel.has(f.id)), [all, sel]);
   const selectedOpen = selected.filter((f) => f.status === 'open');
   // one list per run: the run that first found each finding, newest first; inside a run, by category

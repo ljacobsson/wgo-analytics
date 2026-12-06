@@ -5,7 +5,7 @@ import type { FilterScope, SlackTemplate, TriggerCondition, TriggerKind, Trigger
 import { useTestTrigger } from '../api/hooks';
 import { cn } from '../lib/format';
 import { BUILTIN } from '../lib/filterMatch';
-import { defaultSlackTemplate, renderSlackTemplate, sampleAggregate, sampleRows, sampleSiteReview, slackTemplateProblem } from '../lib/slackTemplate';
+import { defaultSlackTemplate, renderSlackTemplate, sampleAggregate, sampleAiOutcome, sampleRows, sampleSiteReview, slackTemplateProblem } from '../lib/slackTemplate';
 import { useProject } from '../lib/project';
 import { Popover } from '../ui/Popover';
 import { Button, Dialog, Segmented, useToast } from '../ui/kit';
@@ -60,7 +60,7 @@ function newBlock(k: NewKind, c: SlackDesignContext): Obj {
   const match = c.kind === 'match';
   switch (k) {
     case 'header': return { type: 'header', text: { type: 'plain_text', text: '{{headline}}', emoji: true } };
-    case 'text': return { type: 'section', text: md(match || c.kind === 'site_review' ? '{{summary}}' : '*{{trigger.name}}* is {{state}}: {{value}}') };
+    case 'text': return { type: 'section', text: md(match || c.kind === 'site_review' || c.kind === 'ai_visibility' ? '{{summary}}' : '*{{trigger.name}}* is {{state}}: {{value}}') };
     case 'matches': return { type: 'section', text: md('{{matches_list}}') };
     case 'context': return { type: 'context', elements: [md('{{project.name}} · {{time}}')] };
     case 'divider': return { type: 'divider' };
@@ -68,6 +68,7 @@ function newBlock(k: NewKind, c: SlackDesignContext): Obj {
     case 'image': return { type: 'image', image_url: '', alt_text: '' };
     case 'fields': {
       const pairs = c.kind === 'site_review' ? [['New findings', '{{review.found}}'], ['Still open', '{{review.stillOpen}}']]
+        : c.kind === 'ai_visibility' ? [['Verdict', '{{outcome.verdict}}'], ['Page', '{{finding.path}}']]
         : !match ? [['Value', '{{value}}'], ['State', '{{state}}']]
         : c.scope === 'logs' ? [['Service', `{{${p}.service}}`], ['Severity', `{{${p}.severityText}}`]]
         : c.scope === 'spans' ? [['Service', `{{${p}.service}}`], ['Duration', `{{${p}.durationMs}} ms`]]
@@ -358,6 +359,7 @@ function samplePayload(c: SlackDesignContext, projectId: string, projectName: st
     scope: c.scope, matches: 1, url: `${location.origin}${location.pathname}#/p/${projectId}/${page}`, ...sampleRows(c.scope),
   };
   if (c.kind === 'site_review') return { ...base, ...sampleSiteReview(null, state === 'resolved' ? 'failed' : 'done'), url: `${location.origin}${location.pathname}#/p/${projectId}/site-review` };
+  if (c.kind === 'ai_visibility') return { ...base, ...sampleAiOutcome(state === 'resolved' ? 'no_clear_change' : 'improved'), url: `${location.origin}${location.pathname}#/p/${projectId}/ai-search?tab=opportunities` };
   return c.kind === 'match' ? base : { ...base, ...sampleAggregate({ kind: c.kind, scope: c.scope, metric: c.metric, condition: c.condition, windowMinutes: c.windowMinutes }, state) };
 }
 
@@ -509,6 +511,7 @@ export function SlackMessageEditor({ open, value, ctx, onClose, onSave }: {
           <div className="mb-3 flex min-h-[30px] flex-wrap items-center justify-between gap-2">
             <span className="text-[12.5px] font-medium text-muted">Preview with sample data</span>
             {ctx.kind === 'site_review' ? <Segmented value={state} onChange={setState} options={[{ value: 'firing', label: 'Finished' }, { value: 'resolved', label: 'Failed' }]} />
+              : ctx.kind === 'ai_visibility' ? <Segmented value={state} onChange={setState} options={[{ value: 'firing', label: 'Improved' }, { value: 'resolved', label: 'No clear change' }]} />
               : ctx.kind !== 'match' && <Segmented value={state} onChange={setState} options={[{ value: 'firing', label: 'Firing' }, { value: 'resolved', label: 'Resolved' }]} />}
           </div>
           <div className="rounded-xl border border-line bg-[var(--bg)] p-4">
@@ -517,6 +520,7 @@ export function SlackMessageEditor({ open, value, ctx, onClose, onSave }: {
           <p className="mt-2 text-[11.5px] leading-relaxed text-faint">
             Blocks whose text comes out empty are left out. If Slack rejects the design, WGO sends its default message instead and the trigger’s status says why.
             {ctx.kind === 'site_review' && ' The same design is used for finished and failed reviews: {{review.status}} and {{review.error}} tell them apart.'}
+            {ctx.kind === 'ai_visibility' && ' The same design is used whatever the verdict: {{headline}} and {{outcome.verdict}} tell them apart.'}
             {(ctx.kind === 'threshold' || ctx.kind === 'anomaly') && ' The same design is used when it starts firing and when it resolves: {{headline}}, {{state}} and {{explanation}} tell them apart.'}
           </p>
         </div>

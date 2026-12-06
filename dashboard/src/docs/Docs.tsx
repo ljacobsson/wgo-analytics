@@ -303,7 +303,7 @@ sam delete --stack-name wgo-certificate --region us-east-1   # only if a certifi
             <Code lang="sh" title="Claude Code" code={`claude mcp add --transport http wgo ${HOST}/mcp`} />
             <P>There is no key to copy. The client registers itself, opens a browser, and you sign in with your WGO account. It then sees exactly the projects you're a member of, read-only. Use the dashboard's host (the <C>McpUrl</C> stack output): the raw API Gateway URL has no OAuth resource of its own.</P>
             <Table rows={[
-              ['Product analytics', <span className="font-mono text-[12.5px]">list_projects, get_overview, top_clicks, top_pages, goal_conversions, goal_funnel, get_retention, list_frustration, list_errors, list_failed_requests, explain_change, list_releases, breakdown, web_vitals, visitor_locations, search_events, find_recordings, list_uptime_checks, get_lighthouse, list_surveys, survey_results</span>],
+              ['Product analytics', <span className="font-mono text-[12.5px]">list_projects, get_overview, top_clicks, top_pages, goal_conversions, goal_funnel, get_retention, list_frustration, list_errors, list_failed_requests, explain_change, list_releases, breakdown, get_ai_traffic, web_vitals, visitor_locations, search_events, find_recordings, list_uptime_checks, get_lighthouse, list_surveys, survey_results</span>],
               ['OpenTelemetry', <span className="font-mono text-[12.5px]">list_services, list_traces, get_trace, search_logs, list_metrics, get_metric_series</span>],
             ]} />
             <H3>How sign-in works</H3>

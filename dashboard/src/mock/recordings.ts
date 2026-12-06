@@ -1,4 +1,5 @@
 import type { AnalyticsEvent, HeatmapResponse, ScrollmapResponse, RecordingFilters, RecordingChunk, RecordingResponse, RecordingSettings, RecordingsResponse, RecordingSummary } from '../api/contract';
+import { pageviewAiSource } from '../lib/aiSources';
 import { events } from './data';
 import { rnd } from './rng';
 
@@ -131,6 +132,7 @@ function summary(block: number, sk: number, evs: AnalyticsEvent[]): RecordingSum
     rageClicks: evs.filter((x) => x.type === 'click' && x.props?.rage).length * 3,
     paths: [...new Set(evs.map((x) => x.path).filter((p): p is string => !!p))].slice(0, 20),
     browser: e.browser, os: e.os, device: e.device, country: e.country, city: e.city, bot: e.bot ?? null,
+    aiSource: pageviewAiSource({ ...e, type: 'pageview', url: 'https://acme.example/' }), // mock events carry their visit's referrer
   };
 }
 
@@ -146,6 +148,7 @@ function matches(r: RecordingSummary, f: RecordingFilters): boolean {
   if (f.device && r.device !== f.device) return false;
   if (f.reason === 'sample' && r.reason !== 'sample') return false;
   if (f.reason === 'trigger' && !r.reason.startsWith('trigger:')) return false;
+  if (f.aiSource && (!r.aiSource || (f.aiSource !== 'any' && r.aiSource !== f.aiSource))) return false;
   if (f.page) {
     const p = f.page.toLowerCase();
     const re = p.includes('*') ? new RegExp('^' + p.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') + '$') : null;

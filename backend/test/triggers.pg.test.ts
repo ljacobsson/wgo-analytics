@@ -188,6 +188,37 @@ d('triggers (PostgreSQL)', async () => {
     await T.deleteTrigger(pid, all.id);
   });
 
+  it('notifies ai_visibility triggers about final before/after measurements, only changes when asked', async () => {
+    const { sampleAiOutcome } = await import('../src/lib/slackTemplate');
+    const dest = { type: 'webhook' as const, url: 'https://example.com/outcomes' };
+    await expect(T.createTrigger(pid, 'me@x.test', { name: 'x', kind: 'ai_visibility', filters: [{ field: 'type', op: 'eq', value: 'error' }], destination: dest })).rejects.toThrow(/no filters/);
+    await expect(T.createTrigger(pid, 'me@x.test', { name: 'x', kind: 'ai_visibility', scope: 'spans', filters: [], destination: dest })).rejects.toThrow(/no scope/);
+    await expect(T.createTrigger(pid, 'me@x.test', { name: 'x', kind: 'ai_visibility', filters: [], condition: { outcomes: 'some' } as never, destination: dest })).rejects.toThrow(/outcomes/);
+    const every = await T.createTrigger(pid, 'me@x.test', { name: 'Every outcome', kind: 'ai_visibility', filters: [], destination: dest, cooldownSeconds: 0 }, 'https://wgo.example.com');
+    expect(every).toMatchObject({ kind: 'ai_visibility', condition: { outcomes: 'all' }, metric: null, windowMinutes: null, status: null });
+    const changes = await T.createTrigger(pid, 'me@x.test', { name: 'AI changes', kind: 'ai_visibility', filters: [], condition: { outcomes: 'changes' }, cooldownSeconds: 0,
+      destination: { type: 'slack', integrationId: '00000000-0000-4000-8000-00000000510c' } }, 'https://wgo.example.com');
+
+    const improved = sampleAiOutcome('improved').aiOutcome!;
+    sent.length = 0;
+    expect(await T.evaluateTriggers(pid, batch([{ t: 'pageview' }]).map(toApiEvent))).toBe(0); // ingest never fires them
+    expect(await T.notifyAiOutcome(pid, improved)).toBe(2);
+    const hook = JSON.parse(sent.find((s) => s.url === dest.url)!.body) as TriggerWebhookPayload;
+    expect(hook).toMatchObject({ kind: 'ai_visibility', aiOutcome: { verdict: 'improved', prNumber: 57 }, url: `https://wgo.example.com/#/p/${pid}/ai-search?tab=opportunities`, events: [] });
+    const slack = JSON.parse(sent.find((s) => s.url.startsWith('https://hooks.slack.com'))!.body) as { text: string; blocks: unknown[] };
+    expect(slack.text).toContain('improved after the deployment of pull request #57');
+    // no clear change: only the trigger that wants every outcome
+    sent.length = 0;
+    expect(await T.notifyAiOutcome(pid, { ...improved, verdict: 'no_clear_change' })).toBe(1);
+    expect(sent[0].url).toBe(dest.url);
+    // test notifications carry an example measurement
+    sent.length = 0;
+    expect((await T.testTrigger(pid, changes.id)).ok).toBe(true);
+    expect(JSON.parse(sent[0].body).text).toMatch(/^\[test\] 📈 AI changes: /);
+    await T.deleteTrigger(pid, every.id);
+    await T.deleteTrigger(pid, changes.id);
+  });
+
   it('records delivery failures instead of throwing', async () => {
     fetchMock.mockImplementationOnce(async () => new Response('channel_not_found', { status: 404 }));
     const t = await T.createTrigger(pid, 'me@x.test', { name: 'Broken', filters: [{ field: 'type', op: 'eq', value: 'pageview' }], destination: { type: 'webhook', url: 'https://example.com/gone' } });

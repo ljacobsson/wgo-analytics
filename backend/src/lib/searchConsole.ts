@@ -372,8 +372,10 @@ export async function runSearchSync(deadline: number, now = Date.now()): Promise
 
 type Params = Record<string, string | undefined>;
 
+/** utm_medium values of paid traffic (ad clicks), lower case, as a SQL list. */
+export const PAID_MEDIUMS_SQL = `('cpc', 'ppc', 'paid', 'paidsearch', 'paid_search', 'paid-search', 'cpm', 'display')`;
 /** Organic Google Search: a google.* referrer on the landing pageview, and no paid campaign medium (ad clicks). */
-export const GOOGLE_SQL = `regexp_matches(source, '(^|\\.)google\\.[a-z.]+$') AND (medium IS NULL OR lower(medium) NOT IN ('cpc', 'ppc', 'paid', 'paidsearch', 'paid_search', 'paid-search', 'cpm', 'display'))`;
+export const GOOGLE_SQL = `regexp_matches(source, '(^|\\.)google\\.[a-z.]+$') AND (medium IS NULL OR lower(medium) NOT IN ${PAID_MEDIUMS_SQL})`;
 
 interface Window { fromDay: string; toDay: string; searchThrough: string | null; visitsFrom: string | null; compareFrom: string | null; compareTo: string | null }
 

@@ -15,6 +15,7 @@ import { notifySiteReview } from '../triggers';
 import type { FindingDraft } from './checks';
 import { firstMessage, SYSTEM_PROMPT } from './prompt';
 import { reviewTools, stepSummary, type GoogleDeps } from './tools';
+import { aiSearchSide, type AiSearchBrief, type AiSearchDeps } from './aiSearch';
 import { adsContext, googleVisitors, pageQueries, searchContext, searchLine, siteQueries } from './google';
 import { money } from '../googleAds/report';
 import { goalsSummary, pageDetail, pageTraffic, topPaths } from './traffic';
@@ -169,6 +170,19 @@ async function googleSide(pid: string, origin: string, step: Step): Promise<{ de
   };
 }
 
+/** AI search's side (category ai_visibility); one that fails is left out of the review, like Google's. */
+async function aiSide(pid: string, step: Step): Promise<{ deps: AiSearchDeps; brief: AiSearchBrief } | null> {
+  try {
+    const r = await aiSearchSide(pid);
+    step('ai_search', r.brief.brand ? `${r.brief.answers} AI answers in 30 days, ${r.brief.reported.length} found by AI search's checks` : 'AI traffic only (AI search isn’t set up)');
+    return r;
+  } catch (err) {
+    console.warn(JSON.stringify({ msg: 'site review: reading AI search failed', project: pid, error: String(err) }));
+    step('ai_search', 'AI search couldn’t be read for this review', true);
+    return null;
+  }
+}
+
 export async function runReview(pid: string, id: string, deps: Deps = DEFAULT_DEPS): Promise<void> {
   const started = await execute(`UPDATE site_reviews SET status = 'running', started_at = now() WHERE project_id = $1 AND id = $2 AND status = 'queued'`, [pid, id]);
   if (!started) return;
@@ -275,6 +289,7 @@ export async function runReview(pid: string, id: string, deps: Deps = DEFAULT_DE
     const previous = (await SR.previousFindings(pid)).filter((f) => f.source === 'agent');
     const [hasGoals] = await query('SELECT 1 FROM goals WHERE project_id = $1 LIMIT 1', [pid]);
     const google = await googleSide(pid, origin, step);
+    const ai = s.categories.includes('ai_visibility') ? await aiSide(pid, step) : null;
     await flush(true);
     if (cancel.signal.aborted) return;
     const agent = new Agent({
@@ -284,7 +299,7 @@ export async function runReview(pid: string, id: string, deps: Deps = DEFAULT_DE
         snap, traffic, categories: s.categories,
         image: (key) => location().get(key),
         detail: (path) => pageDetail(pid, path),
-        goals: s.categories.includes('conversion') && hasGoals ? () => goalsSummary(pid) : null,
+        goals: (s.categories.includes('conversion') || s.categories.includes('ai_visibility')) && hasGoals ? () => goalsSummary(pid) : null,
         report: async (d, prev) => {
           const r = await record(d, views(d.path), prev, () => max === null || tally.found < max);
           return r === SR.OVER_LIMIT ? false : r;
@@ -292,6 +307,7 @@ export async function runReview(pid: string, id: string, deps: Deps = DEFAULT_DE
         resolve: (fid, reason) => SR.resolveFinding(pid, id, fid, reason, tally),
         finish: (text) => { summary = text; },
         google: google.deps,
+        ai: ai?.deps,
       }),
       conversationManager: new NullConversationManager(),
       printer: false,
@@ -309,6 +325,7 @@ export async function runReview(pid: string, id: string, deps: Deps = DEFAULT_DE
       budget: max === null ? null : Math.max(0, max - tally.found),
       previous: previous.map((p) => ({ id: p.id, category: p.category, path: p.path, title: p.title, status: p.status })),
       google: google.brief,
+      ai: ai?.brief ?? null,
     });
     const first = await agent.invoke(brief, { limits, cancelSignal: signal });
     addUsage(first.metrics?.accumulatedUsage);

@@ -1,3 +1,4 @@
+import { purgeAiSearchFiles } from './aiSearch/retention';
 import { execute, query } from './db';
 import { PROJECT_CONFIG_TABLES } from './projects';
 import { forgetFileLists } from './store/cache';
@@ -30,6 +31,10 @@ const BULK_TABLES: Array<[table: string, key: string]> = [
   ['search_queries', 'day, query, path'],
   ['search_pages', 'day, path'],
   ['search_days', 'day'],
+  ['ai_search_runs', 'id'],
+  ['ai_search_executions', 'id'],
+  ['ai_search_suggestions', 'id'],
+  ['ai_search_analyses', 'id'],
 ];
 
 export async function purgeDeletedProjects(deadline: number, now = Date.now()): Promise<{ done: boolean; purged: string[]; files: number }> {
@@ -56,6 +61,7 @@ export async function purgeDeletedProjects(deadline: number, now = Date.now()): 
       if (list.length) await location().remove(list.map((f) => f.key));
       files += list.length;
     }
+    files += await purgeAiSearchFiles(id);
     if (now - deleted_at.getTime() >= GRACE_MS) {
       await execute('DELETE FROM deleted_projects WHERE id = $1', [id]);
       purged.push(id);

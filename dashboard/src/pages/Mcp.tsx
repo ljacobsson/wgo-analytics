@@ -24,7 +24,7 @@ const TOOLS: Array<{ group: string; tools: Array<[string, string]> }> = [
     tools: [
       ['list_projects', 'Your projects (start here)'], ['get_overview', 'Traffic totals and trend'], ['top_pages', 'Most viewed pages'],
       ['top_clicks', 'Most clicked elements'], ['goal_conversions', 'Conversion goals and rates'], ['list_errors', 'JavaScript errors'],
-      ['list_failed_requests', 'Failed API calls'], ['breakdown', 'Sessions by browser, country…'], ['web_vitals', 'Core Web Vitals'],
+      ['list_failed_requests', 'Failed API calls'], ['breakdown', 'Sessions by browser, country…'], ['get_ai_traffic', 'Visits from AI assistants'], ['web_vitals', 'Core Web Vitals'],
       ['visitor_locations', 'Where visitors are'], ['search_events', 'Individual events'],
     ],
   },
