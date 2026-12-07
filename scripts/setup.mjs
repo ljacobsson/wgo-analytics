@@ -154,7 +154,15 @@ const cfg = {
   writeBufferSeconds: prev.WRITE_BUFFER_SECONDS || '',
   extras: Object.fromEntries(Object.entries(prev).filter(([k]) => !MANAGED.includes(k))),
 };
-const tools = { sam: '', bash: true };
+const tools = { sam: '', samVersion: '', bash: true };
+// The first SAM CLI that knows the nodejs26.x runtime (template.yaml)
+const SAM_MIN = '1.173.0';
+const samTooOld = (v) => {
+  const a = v.split('.').map(Number), b = SAM_MIN.split('.').map(Number);
+  if (!v || a.some(Number.isNaN)) return false;
+  for (let i = 0; i < 3; i++) if ((a[i] ?? 0) !== b[i]) return (a[i] ?? 0) < b[i];
+  return false;
+};
 
 // ── steps ─────────────────────────────────────────────────────────────────────────────────────────────
 
@@ -163,10 +171,11 @@ async function preflight() {
   const r = await spin('Checking the tools the deploy needs', async () => {
     const [awsV, samV, bashV] = await Promise.all([sh('aws', ['--version']), sh('sam', ['--version']), sh('bash', ['--version'])]);
     tools.sam = samV.ok;
+    tools.samVersion = samV.ok ? samV.stdout.match(/version (\S+)/)?.[1] ?? '' : '';
     tools.bash = bashV.ok;
     const found = [`Node ${node}`];
     if (awsV.ok) found.push(`AWS CLI ${(awsV.stdout || awsV.stderr).match(/aws-cli\/(\S+)/)?.[1] ?? ''}`.trim());
-    if (samV.ok) found.push(`SAM CLI ${samV.stdout.match(/version (\S+)/)?.[1] ?? ''}`.trim());
+    if (samV.ok) found.push(`SAM CLI ${tools.samVersion}`.trim());
     return awsV.ok ? { ok: `Found ${found.join(' · ')}` } : { fail: 'The AWS CLI v2 is not installed', awsMissing: true };
   });
 
@@ -174,6 +183,9 @@ async function preflight() {
   if (!tools.sam)
     log.warn('The AWS SAM CLI is not installed. You can finish the setup, but you need it to deploy.',
       'https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/install-sam-cli.html');
+  else if (samTooOld(tools.samVersion))
+    log.warn(`SAM CLI ${tools.samVersion} is too old to build WGO (the functions run on nodejs26.x). Upgrade to ${SAM_MIN} or newer.`,
+      'https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/manage-sam-cli-versions.html');
   if (!tools.bash) log.warn('bash was not found. The deploy script needs Linux, macOS or WSL.');
   if (r.awsMissing) {
     log.info('Setup uses the AWS CLI to check your account, domain and region.', [

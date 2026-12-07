@@ -374,7 +374,7 @@ which removes its data, settings and members for good.
 | **AWS account** | With permission to create IAM roles, Lambda, API Gateway, Aurora DSQL, DynamoDB, Cognito, S3 and CloudFront (and Route 53 / ACM if you use a custom domain). An administrator role is the simplest. |
 | **A supported region** | Any region where [Aurora DSQL is available](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/what-is-aurora-dsql.html#region-availability). |
 | **AWS CLI v2** | [Installed](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html) and configured with credentials for the account (`aws sts get-caller-identity` should work). |
-| **AWS SAM CLI** | [Installed](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/install-sam-cli.html). Docker is not needed: functions are bundled with esbuild. |
+| **AWS SAM CLI** | 1.173.0 or newer (for the `nodejs26.x` runtime), [installed](https://docs.aws.amazon.com/serverless-application-model/latest/developerguide/install-sam-cli.html). Docker is not needed: functions are bundled with esbuild. |
 | **Node.js 22+** | With npm. |
 | **bash** | Linux, macOS or WSL. |
 
