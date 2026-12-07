@@ -97,7 +97,7 @@ export const handler = async (event) => {
   const nodeLambdaSam = `OrdersFunction:
   Type: AWS::Serverless::Function
   Properties:
-    Runtime: nodejs24.x
+    Runtime: nodejs26.x
     Handler: index.handler
     CodeUri: orders/
     Environment:

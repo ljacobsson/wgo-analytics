@@ -77,7 +77,7 @@ Mappings:
 
 Globals:
   Function:
-    Runtime: nodejs22.x
+    Runtime: nodejs26.x
     Architectures: [arm64]
     MemorySize: 1024
     Timeout: 15
@@ -160,7 +160,7 @@ Resources:
     Type: AWS::Serverless::LayerVersion
     Properties:
       ContentUri: layers/duckdb
-      CompatibleRuntimes: [nodejs22.x]
+      CompatibleRuntimes: [nodejs26.x]
       CompatibleArchitectures: [arm64]
     Metadata:
       BuildMethod: makefile
@@ -1290,7 +1290,7 @@ Resources:
     Type: AWS::Serverless::LayerVersion
     Properties:
       ContentUri: layers/chromium
-      CompatibleRuntimes: [nodejs22.x]
+      CompatibleRuntimes: [nodejs26.x]
       CompatibleArchitectures: [arm64]
     Metadata:
       BuildMethod: makefile
@@ -1342,7 +1342,7 @@ Resources:
     Type: AWS::Serverless::LayerVersion
     Properties:
       ContentUri: layers/lighthouse
-      CompatibleRuntimes: [nodejs22.x]
+      CompatibleRuntimes: [nodejs26.x]
       CompatibleArchitectures: [arm64]
     Metadata:
       BuildMethod: makefile
