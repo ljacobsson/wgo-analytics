@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 import { AlertTriangle, Info, Plus, X } from 'lucide-react';
 import type { AiCompetitorReport, AiCompetitorSuggestion } from '../../api/contract';
 import {
-  useAcceptAiCompetitorSuggestion, useAiCompetitors, useAiCompetitorSuggestions, useDismissAiCompetitorSuggestion, type AiReportFilters,
+  useAcceptAiCompetitorSuggestion, useAiCompetitorCrawls, useAiCompetitors, useAiCompetitorSuggestions, useDismissAiCompetitorSuggestion, useStartAiCompetitorCrawl,
+  type AiReportFilters,
 } from '../../api/hooks';
 import { TimeChart, type ChartMarker } from '../../charts/TimeChart';
 import { cn, fmtNum } from '../../lib/format';
@@ -11,24 +12,31 @@ import { useSetParams } from '../../lib/router';
 import { useTime } from '../../lib/time';
 import { Button, Card, CardHeader, ErrorState, Skeleton, useToast } from '../../ui/kit';
 import { fmtRate } from '../Goals';
-import { RateCell } from './shared';
+import { CiteReasonsPanel, crawling } from './CiteReasons';
+import { RateCell, usd } from './shared';
 
 /**
  * The brand next to its competitors on the Visibility tab: how often answers mention and cite each, where they place
- * them, each one's share of all their mentions, and per topic and day. Above it, the businesses the latest run's
+ * them, each one's share of all their mentions, and per topic and day; on each competitor's row, why answers cite it
+ * (a crawl of its cited pages: CiteReasons.tsx). Above it, the businesses the latest run's
  * answers name that aren't competitors yet, for owners to add or dismiss.
  */
 
 const COLORS = ['var(--s1)', 'var(--s5)', 'var(--s3)', 'var(--s7)', 'var(--s2)', 'var(--s6)', 'var(--s4)', 'var(--s8)'];
-const COLS = 'grid-cols-[minmax(180px,1.8fr)_repeat(4,minmax(74px,0.6fr))_minmax(150px,1.2fr)_minmax(92px,0.7fr)]';
+const COLS = 'grid-cols-[minmax(180px,1.8fr)_repeat(4,minmax(74px,0.6fr))_minmax(150px,1.2fr)_minmax(92px,0.7fr)_minmax(104px,0.7fr)]';
 // with a Recommended column, when answers were classified
-const COLS_REC = 'grid-cols-[minmax(180px,1.8fr)_repeat(5,minmax(74px,0.6fr))_minmax(150px,1.2fr)_minmax(92px,0.7fr)]';
+const COLS_REC = 'grid-cols-[minmax(180px,1.8fr)_repeat(5,minmax(74px,0.6fr))_minmax(150px,1.2fr)_minmax(92px,0.7fr)_minmax(104px,0.7fr)]';
 
 /** markers: the model changes, as on the Visibility trend. */
 export function CompetitorsCard({ f, markers }: { f: AiReportFilters; markers?: ChartMarker[] }) {
   const { project } = useProject(); const { range } = useTime();
   const set = useSetParams();
   const q = useAiCompetitors(project.id, range, f);
+  const owner = project.role === 'owner';
+  const crawlsQ = useAiCompetitorCrawls(project.id, !!q.data && q.data.entities.length > 1);
+  const start = useStartAiCompetitorCrawl(project.id);
+  const toast = useToast();
+  const [open, setOpen] = useState<string | null>(null);
   if (q.isError) return <ErrorState error={q.error} retry={() => q.refetch()} />;
   if (!q.data) return <Skeleton className="h-64" />;
   const c = q.data;
@@ -36,41 +44,76 @@ export function CompetitorsCard({ f, markers }: { f: AiReportFilters; markers?: 
     return (
       <Card className="flex flex-wrap items-center gap-2 px-4 py-3 text-[12.5px] text-muted">
         <span className="mr-auto">Name competitors in Setup to see how often answers mention them next to you.</span>
-        {project.role === 'owner' && <button className="text-accent hover:underline cursor-pointer" onClick={() => set({ tab: 'setup' })}>Add competitors</button>}
+        {owner && <button className="text-accent hover:underline cursor-pointer" onClick={() => set({ tab: 'setup' })}>Add competitors</button>}
       </Card>
     );
   }
   const rec = c.entities.some((e) => e.recommended.denominator > 0);
   const cols = rec ? COLS_REC : COLS;
+  const crawls = new Map((crawlsQ.data?.crawls ?? []).map((x) => [x.competitorId, x]));
+  const crawl = (id: string, name: string) => start.mutate({ competitorId: id, from: range.from, to: range.to }, {
+    onSuccess: () => setOpen(id),
+    onError: (er) => toast({ title: `Couldn’t crawl ${name}`, body: (er as Error).message, tone: 'bad' }),
+  });
+  /** The row's action: start a crawl (owners), or show and hide the latest one. */
+  const action = (e: (typeof c.entities)[number]) => {
+    if (e.brand) return <span />;
+    const last = crawls.get(e.id);
+    if (last) {
+      return (
+        <span className="text-right">
+          <Button size="sm" variant="ghost" aria-expanded={open === e.id} onClick={() => setOpen(open === e.id ? null : e.id)}>
+            {open === e.id ? 'Hide' : crawling(last) ? 'Crawling…' : 'Why cited?'}
+          </Button>
+        </span>
+      );
+    }
+    if (!owner) return <span />;
+    const est = crawlsQ.data?.estimateUsd;
+    const title = !e.cited.numerator ? 'No answer in this range cites them'
+      : `Crawl the pages answers cite for ${e.name} and your closest pages, and ask ${crawlsQ.data?.model ?? 'the agents’ model'} why they’re cited${est != null ? ` (about ${usd(est)})` : ''}`;
+    return (
+      <span className="text-right" title={title}>
+        <Button size="sm" variant="ghost" disabled={!e.cited.numerator || start.isPending || !crawlsQ.data} onClick={() => crawl(e.id, e.name)}>Why cited?</Button>
+      </span>
+    );
+  };
   return (
     <Card className="overflow-x-auto">
       <CardHeader title="You and your competitors" sub="How often answers mention and cite each, where numbered lists place them, and each one’s share of all their mentions." />
-      <div className={rec ? 'min-w-[940px]' : 'min-w-[860px]'}>
+      <div className={rec ? 'min-w-[1050px]' : 'min-w-[970px]'}>
         <div className={`grid ${cols} gap-4 border-b border-line px-4 py-2 text-[11.5px] font-medium text-faint`}>
           <span />{['Answers', 'Mentioned', ...(rec ? ['Recommended'] : []), 'Cited', 'Avg. place'].map((h) => (
             <span key={h} className="text-right" title={h === 'Recommended' ? 'Of the answers the agents’ model read: the ones recommending each' : undefined}>{h}</span>
           ))}
-          <span>Share of voice</span><span className="text-right" title="Answers that mention the competitor but not you">Without you</span>
+          <span>Share of voice</span><span className="text-right" title="Answers that mention the competitor but not you">Without you</span><span />
         </div>
         {c.entities.map((e, i) => (
-          <div key={e.id} className={cn(`grid ${cols} items-center gap-4 border-b border-line/60 px-4 py-2.5 text-[13px] last:border-b-0`, e.brand && 'bg-[var(--hl)]')}>
-            <span className="flex min-w-0 items-center gap-2">
-              <span className="h-2.5 w-2.5 shrink-0 rounded-sm" style={{ background: COLORS[i % COLORS.length] }} />
-              <span className={cn('truncate', e.brand && 'font-medium')}>{e.name}</span>{e.brand && <span className="text-[11.5px] text-faint">you</span>}
-            </span>
-            <span className="text-right tnum text-muted">{fmtNum(e.responses)}</span>
-            <RateCell r={e.mentioned} />
-            {rec && <RateCell r={e.recommended} />}
-            <RateCell r={e.cited} className="text-muted" />
-            <span className="text-right tnum text-muted" title={e.rank.n ? `over ${e.rank.n} numbered lists` : undefined}>{e.rank.average == null ? '–' : e.rank.average.toFixed(1)}</span>
-            <span className="flex items-center gap-2">
-              <span className="h-1.5 flex-1 overflow-hidden rounded-full bg-[var(--hl)]">
-                <span className="block h-full rounded-full" style={{ width: `${(e.shareOfVoice ?? 0) * 100}%`, background: COLORS[i % COLORS.length] }} />
+          <Fragment key={e.id}>
+            <div className={cn(`grid ${cols} items-center gap-4 border-b border-line/60 px-4 py-2.5 text-[13px] last:border-b-0`, e.brand && 'bg-[var(--hl)]')}>
+              <span className="flex min-w-0 items-center gap-2">
+                <span className="h-2.5 w-2.5 shrink-0 rounded-sm" style={{ background: COLORS[i % COLORS.length] }} />
+                <span className={cn('truncate', e.brand && 'font-medium')}>{e.name}</span>{e.brand && <span className="text-[11.5px] text-faint">you</span>}
               </span>
-              <span className="w-12 text-right tnum text-[12.5px]">{e.shareOfVoice == null ? <span className="text-faint">–</span> : fmtRate(e.shareOfVoice)}</span>
-            </span>
-            <span className={cn('text-right tnum', e.mentionedWithoutBrand ? 'text-fg' : 'text-faint')}>{e.brand ? '' : fmtNum(e.mentionedWithoutBrand)}</span>
-          </div>
+              <span className="text-right tnum text-muted">{fmtNum(e.responses)}</span>
+              <RateCell r={e.mentioned} />
+              {rec && <RateCell r={e.recommended} />}
+              <RateCell r={e.cited} className="text-muted" />
+              <span className="text-right tnum text-muted" title={e.rank.n ? `over ${e.rank.n} numbered lists` : undefined}>{e.rank.average == null ? '–' : e.rank.average.toFixed(1)}</span>
+              <span className="flex items-center gap-2">
+                <span className="h-1.5 flex-1 overflow-hidden rounded-full bg-[var(--hl)]">
+                  <span className="block h-full rounded-full" style={{ width: `${(e.shareOfVoice ?? 0) * 100}%`, background: COLORS[i % COLORS.length] }} />
+                </span>
+                <span className="w-12 text-right tnum text-[12.5px]">{e.shareOfVoice == null ? <span className="text-faint">–</span> : fmtRate(e.shareOfVoice)}</span>
+              </span>
+              <span className={cn('text-right tnum', e.mentionedWithoutBrand ? 'text-fg' : 'text-faint')}>{e.brand ? '' : fmtNum(e.mentionedWithoutBrand)}</span>
+              {action(e)}
+            </div>
+            {open === e.id && (
+              <CiteReasonsPanel crawl={crawls.get(e.id)} name={e.name} owner={owner} starting={start.isPending} model={crawlsQ.data?.model}
+                onCrawl={() => crawl(e.id, e.name)} />
+            )}
+          </Fragment>
         ))}
       </div>
       <Trend c={c} markers={markers} />

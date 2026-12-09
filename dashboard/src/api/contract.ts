@@ -1228,6 +1228,79 @@ export interface AiCompetitorSuggestions {
   latest: AiCompetitorScan | null; // the latest run's scan
   scanning: boolean; // a finished run is waiting for its scan or being scanned
 }
+// Why competitors are cited: an owner asks WGO to crawl the pages the answers in a window cited for one competitor
+// (the 5 most cited) and the brand's closest pages (its own pages cited for the same questions, else sitemap pages
+// like them, else the home page), in SiteReviewFunction. Fixed checks read each page (AiPageSignals) and each site
+// (robots.txt, llms.txt); then the agents' model reads the pages next to the questions they were cited for and says
+// what likely gets them cited, and whether the brand's pages do the same (one call, against the project's cap).
+// Quotes are found word for word on the pages. Each competitor's latest crawl is kept.
+// GET  /api/projects/{pid}/ai-search/competitor-crawls -> AiCompetitorCrawls (members)
+// POST /api/projects/{pid}/ai-search/competitor-crawls {competitorId, from?, to?} -> AiCompetitorCrawl (owners; window
+//   default the last 30 days; 404 unknown competitor; 409 when off, while one of it is going, or when no answer in the
+//   window cited it; 429 at 20 a day)
+export type AiCrawlStatus = 'queued' | 'running' | 'done' | 'failed';
+export interface AiPageSignals {
+  title: string | null;
+  h1: string | null;
+  structuredData: string[]; // schema.org types on the page, e.g. FAQPage, Product, AggregateRating
+  publishedAt: string | null; // as the page states it (JSON-LD, meta tags or <time>), YYYY-MM-DD
+  modifiedAt: string | null;
+  pageType: 'comparison' | 'guide' | 'list' | null; // from its URL and title
+  words: number | null; // rendered (null: not rendered)
+  wordsWithoutJs: number | null; // in its HTML, as crawlers that don't run JavaScript read it (null: not fetched)
+  tables: number | null; // in its HTML
+  lists: number | null; // numbered lists in its HTML
+  questionHeadings: number | null; // headings that ask a question (FAQ-like), rendered
+  matchesQuestion: number | null; // share of the questions' key words in its title and headings, 0-1
+  namesBrand: boolean | null; // their pages: whether it names the brand (null for the brand's own)
+}
+export interface AiCrawledPage {
+  ref: string; // p1… their pages, b1… the brand's
+  url: string;
+  status: number; // HTTP status, 0 when it didn't load
+  answers: number; // answers in the window citing it (0 for a brand page chosen otherwise)
+  promptIds: string[]; // the questions of those answers
+  chosenBy: 'cited' | 'cited_same_questions' | 'sitemap' | 'home';
+  signals: AiPageSignals | null; // null when it didn't load
+  error: string | null;
+}
+export interface AiSiteSignals {
+  origin: string;
+  brand: boolean;
+  blockedCrawlers: string[]; // AI search crawlers robots.txt keeps off the crawled pages (OAI-SearchBot, …)
+  llmsTxt: boolean | null; // has /llms.txt (null: couldn't tell)
+}
+export interface AiCiteReason {
+  title: string;
+  detail: string;
+  pages: string[]; // refs of their pages it's about
+  quote: { page: string; text: string } | null; // found word for word on that page
+  brand: 'yes' | 'partly' | 'no' | 'unknown'; // whether the brand's pages do the same
+  brandPages: string[]; // refs of the brand's pages that judgement is about
+  brandNote: string | null;
+  suggestion: string | null; // what the brand could do
+}
+export interface AiCompetitorCrawl {
+  id: string;
+  competitorId: string;
+  status: AiCrawlStatus;
+  requestedBy: string | null;
+  from: string; // the window whose citations were crawled
+  to: string;
+  questions: Array<{ promptId: string; text: string }>; // the questions their pages were cited for
+  pages: AiCrawledPage[]; // theirs, then the brand's
+  sites: AiSiteSignals[];
+  reasons: AiCiteReason[] | null; // null: the model wasn't asked (it failed, or the cap was reached)
+  costUsd: number | null;
+  error: string | null;
+  createdAt: string;
+  finishedAt: string | null;
+}
+export interface AiCompetitorCrawls {
+  crawls: AiCompetitorCrawl[]; // the latest crawl of each competitor
+  estimateUsd: number | null; // about what one crawl's model call costs (null: the model has no price)
+  model: string;
+}
 // Runs: each asks every enabled prompt (or the given ones) of every enabled provider model in the settings, through a
 // queue. Owners start (Run now) and cancel them; members read them.
 // GET  /api/projects/{pid}/ai-search/runs?limit             -> AiSearchRun[] (newest first, up to 100)

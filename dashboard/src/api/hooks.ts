@@ -19,7 +19,7 @@ import type { LighthouseFormFactor, LighthouseOverview, LighthousePage, Lighthou
 import type { ErasureInput, ErasureRequest, ServerKey } from './contract';
 import type { GoogleAppSettings, SearchQueryRow, SearchReport, SearchSetup, SearchSite } from './contract';
 import type {
-  AiCitationReport, AiCompetitorReport, AiCompetitorSuggestions, AiPrompt, AiPromptInput, AiResponse, AiSearchEstimate, AiSearchRun, AiSearchRunDetail, AiSearchSettings, AiSearchSettingsInput, AiVisibility,
+  AiCitationReport, AiCompetitorCrawl, AiCompetitorCrawls, AiCompetitorReport, AiCompetitorSuggestions, AiPrompt, AiPromptInput, AiResponse, AiSearchEstimate, AiSearchRun, AiSearchRunDetail, AiSearchSettings, AiSearchSettingsInput, AiVisibility,
   AiSuggestionBatch, AiSuggestionState, AiAnalysis, AiAnalysisEstimate, AiOpportunityStatus,
 } from './contract';
 import type { AdsAccount, AdsAppSettings, AdsChange, AdsPlan, AdsPlanStatus, AdsReport, AdsSettingsInput, AdsSetup } from './contract';
@@ -1149,6 +1149,22 @@ function useAiCompetitorSuggestionMutation<R>(pid: string, action: 'accept' | 'd
 }
 export const useAcceptAiCompetitorSuggestion = (pid: string) => useAiCompetitorSuggestionMutation<AiSearchSettings>(pid, 'accept');
 export const useDismissAiCompetitorSuggestion = (pid: string) => useAiCompetitorSuggestionMutation<AiCompetitorSuggestions>(pid, 'dismiss');
+/** The latest crawl of each competitor (why answers cite it); polled while one is going. */
+export const useAiCompetitorCrawls = (pid: string, enabled = true) =>
+  useQuery({
+    queryKey: ['ai-search', pid, 'competitor-crawls'] as const,
+    queryFn: () => api<AiCompetitorCrawls>(`${aiBase(pid)}/competitor-crawls`),
+    enabled, staleTime: 30_000,
+    refetchInterval: (q) => (q.state.data?.crawls.some((c) => c.status === 'queued' || c.status === 'running') ? 5_000 : false),
+  });
+/** Crawl one competitor's cited pages over a window (owners). */
+export function useStartAiCompetitorCrawl(pid: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { competitorId: string; from: string; to: string }) => api<AiCompetitorCrawl>(`${aiBase(pid)}/competitor-crawls`, { method: 'POST', body }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ['ai-search', pid, 'competitor-crawls'] }),
+  });
+}
 export const useAiCitations = (pid: string, range: AiWindow, f: AiReportFilters = {}, enabled = true) =>
   useQuery({
     queryKey: ['ai-search', pid, 'citations', range.from, range.to, f] as const,

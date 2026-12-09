@@ -128,6 +128,10 @@ export async function launchBrowser(viewport: Viewport): Promise<{ browser: Brow
   if (process.env.CHROME_PATH) {
     browser = await puppeteer.launch({ executablePath: process.env.CHROME_PATH, headless: 'shell', args: ['--no-sandbox'], defaultViewport: viewport });
   } else {
+    // @sparticuz/chromium unpacks its Amazon Linux 2023 libraries (libnss3, libnspr4, ...) into /tmp and puts them on
+    // LD_LIBRARY_PATH only for runtimes it recognises, and its list (AWS_EXECUTION_ENV / AWS_LAMBDA_JS_RUNTIME) stops at
+    // nodejs24.x. nodejs26.x is AL2023 as well, so name a runtime it knows before the module loads (it checks on import).
+    if (process.env.AWS_EXECUTION_ENV?.startsWith('AWS_Lambda_nodejs')) process.env.AWS_LAMBDA_JS_RUNTIME ??= 'nodejs24.x';
     const cr = await fromLayer<Chromium>('@sparticuz/chromium');
     cr.setGraphicsMode = false;
     browser = await puppeteer.launch({

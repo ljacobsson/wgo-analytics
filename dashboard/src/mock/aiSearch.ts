@@ -1,5 +1,5 @@
 import type {
-  AiAnalysis, AiAnalysisEstimate, AiCitationReport, AiCompetitor, AiCompetitorEntity, AiCompetitorReport, AiCompetitorSuggestion, AiCompetitorSuggestions, AiExecutionStatus, AiIssue, AiIssueReport, AiModelChange, AiPrompt, AiPromptInput,
+  AiAnalysis, AiAnalysisEstimate, AiCitationReport, AiCompetitor, AiCompetitorCrawl, AiCompetitorCrawls, AiCompetitorEntity, AiCompetitorReport, AiCompetitorSuggestion, AiCompetitorSuggestions, AiExecutionStatus, AiIssue, AiIssueReport, AiModelChange, AiPrompt, AiPromptInput,
   AiPromptSuggestion, AiProviderId, AiRate, AiResponse, AiResponseCitation, AiSearchEstimate, AiSearchExecution, AiSearchRun, AiSearchRunDetail, AiSearchSettings, AiSearchSettingsInput,
   AiOpportunityStatus, AiSentiment, AiSuggestionBatch, AiSuggestionState, AiVisibility, AiVisibilityMetrics,
 } from '../api/contract';
@@ -35,6 +35,8 @@ interface ProjectState {
   opportunities?: { startedAt: number; checkedAt: number };
   /** suggested competitors accepted or dismissed, by name */
   decided?: Record<string, 'added' | 'dismissed'>;
+  /** crawls of competitors' cited pages, by competitor id: the latest one */
+  crawls?: Record<string, { id: string; at: number; requestedBy: string; from: string; to: string }>;
 }
 
 const load = (): Record<string, ProjectState> => { try { return JSON.parse(localStorage.getItem(KEY) ?? '{}'); } catch { return {}; } };
@@ -706,6 +708,72 @@ function competitorSuggestionsApi(s: ProjectState, email: string, method: string
   return settingsView(s, now);
 }
 
+// ---------------------------------------------------------------- why competitors are cited
+
+const CRAWL_MS = 6_000, CRAWL_USD = 0.18;
+
+/** A crawl of a competitor's cited pages: running for a few seconds, then made-up readings and reasons. */
+function crawlView(s: ProjectState, competitorId: string, now: number): AiCompetitorCrawl | null {
+  const c = s.crawls?.[competitorId];
+  const rival = s.settings.competitors.find((x) => x.id === competitorId);
+  if (!c || !rival) return null;
+  const host = rival.domains[0] ?? 'rival.example';
+  const done = now - c.at >= CRAWL_MS;
+  const base = {
+    id: c.id, competitorId, requestedBy: c.requestedBy, from: c.from, to: c.to, createdAt: new Date(c.at).toISOString(),
+    questions: [], pages: [], sites: [], reasons: null, costUsd: null, error: null, finishedAt: null,
+  };
+  if (!done) return { ...base, status: 'running' };
+  const q = SEED_PROMPTS.slice(0, 2).map(([text], i) => ({ promptId: uuidOf(3, i), text }));
+  const signals = (over: Partial<NonNullable<AiCompetitorCrawl['pages'][number]['signals']>>) => ({
+    title: null, h1: null, structuredData: [], publishedAt: null, modifiedAt: null, pageType: null, words: 900, wordsWithoutJs: 880,
+    tables: 0, lists: 0, questionHeadings: 0, matchesQuestion: 0.5, namesBrand: false, ...over,
+  });
+  return {
+    ...base, status: 'done', questions: q, costUsd: CRAWL_USD, finishedAt: new Date(c.at + CRAWL_MS).toISOString(),
+    pages: [
+      { ref: 'p1', url: `https://${host}/guides/best-handmade-mugs`, status: 200, answers: 14, promptIds: [q[0].promptId], chosenBy: 'cited', error: null,
+        signals: signals({ title: 'The 9 best handmade mugs in 2026', h1: 'The best handmade mugs', structuredData: ['FAQPage', 'ItemList', 'Product'], modifiedAt: '2026-11-28', pageType: 'list', words: 2140, wordsWithoutJs: 2100, tables: 1, lists: 2, questionHeadings: 6, matchesQuestion: 0.8, namesBrand: true }) },
+      { ref: 'p2', url: `https://${host}/compare/stoneware-vs-porcelain`, status: 200, answers: 6, promptIds: [q[1].promptId], chosenBy: 'cited', error: null,
+        signals: signals({ title: 'Stoneware vs porcelain dinnerware', structuredData: ['Article'], publishedAt: '2025-04-02', modifiedAt: '2026-10-15', pageType: 'comparison', words: 1320, wordsWithoutJs: 1290, tables: 2, questionHeadings: 3, matchesQuestion: 0.67 }) },
+      { ref: 'b1', url: `https://${HOST}/collections/mugs`, status: 200, answers: 3, promptIds: [q[0].promptId], chosenBy: 'cited_same_questions', error: null,
+        signals: signals({ title: 'Mugs – Acme Ceramics', structuredData: ['Product'], pageType: null, words: 410, wordsWithoutJs: 35, matchesQuestion: 0.4, namesBrand: null }) },
+      { ref: 'b2', url: `https://${HOST}/about`, status: 200, answers: 0, promptIds: [], chosenBy: 'sitemap', error: null,
+        signals: signals({ title: 'About us', words: 380, wordsWithoutJs: 20, matchesQuestion: 0.2, namesBrand: null }) },
+    ],
+    sites: [
+      { origin: `https://${host}`, brand: false, blockedCrawlers: [], llmsTxt: true },
+      { origin: `https://${HOST}`, brand: true, blockedCrawlers: ['PerplexityBot'], llmsTxt: false },
+    ],
+    reasons: [
+      { title: 'A ranked list that answers the question in its title', detail: `The page most answers cite is a numbered list of mugs with prices and a short verdict for each, titled almost word for word like the question.`,
+        pages: ['p1'], quote: { page: 'p1', text: 'Our pick for everyday use: dishwasher safe, 350 ml, €28' }, brand: 'no', brandPages: ['b1'],
+        brandNote: 'Your mugs page is a product grid without text that compares or recommends.', suggestion: 'Publish a buying guide for handmade mugs that compares sizes, glazes and care, from your own range, and link it from the mugs collection.' },
+      { title: 'Comparison tables with checkable facts', detail: 'The stoneware vs porcelain page puts weight, oven and dishwasher safety and price side by side in a table.',
+        pages: ['p2'], quote: null, brand: 'no', brandPages: [], brandNote: 'None of your pages compares materials.', suggestion: 'Add a short comparison of your stoneware with porcelain, with the facts you can back up.' },
+      { title: 'Readable without JavaScript', detail: 'Both cited pages have their full text in the HTML, so crawlers that don’t run JavaScript read all of it.',
+        pages: ['p1', 'p2'], quote: null, brand: 'partly', brandPages: ['b1', 'b2'], brandNote: 'Your pages show under 40 words before scripts run.', suggestion: 'Render product and collection text on the server.' },
+      { title: 'FAQ markup and recent dates', detail: 'The list page has FAQPage markup and was updated this month.', pages: ['p1'], quote: null, brand: 'unknown', brandPages: [], brandNote: null, suggestion: null },
+    ],
+  };
+}
+
+function competitorCrawlsApi(s: ProjectState, email: string, method: string, body: unknown, now: number, commit: () => void): AiCompetitorCrawls | AiCompetitorCrawl {
+  if (method === 'GET') {
+    const crawls = s.settings.competitors.map((c) => crawlView(s, c.id, now)).filter((c): c is AiCompetitorCrawl => !!c);
+    return { crawls, estimateUsd: CRAWL_USD, model: CLASSIFY_MODEL };
+  }
+  if (method !== 'POST') throw new AiSearchMockError(405, 'Method not allowed');
+  const b = (body ?? {}) as { competitorId?: string; from?: string; to?: string };
+  const rival = s.settings.competitors.find((c) => c.id === b.competitorId);
+  if (!rival) throw new AiSearchMockError(404, 'Competitor not found');
+  const last = crawlView(s, rival.id, now);
+  if (last?.status === 'running') throw new AiSearchMockError(409, `${rival.name} is being crawled already`);
+  s.crawls = { ...s.crawls, [rival.id]: { id: uuidOf(13, now), at: now, requestedBy: email, from: b.from ?? new Date(now - 30 * DAY).toISOString(), to: b.to ?? new Date(now).toISOString() } };
+  commit();
+  return crawlView(s, rival.id, now)!;
+}
+
 // ---------------------------------------------------------------- the API
 
 function settingsView(s: ProjectState, now: number): AiSearchSettings {
@@ -824,6 +892,7 @@ export function aiSearchApi(pid: string, owner: boolean, email: string, method: 
   }
 
   if (what === 'competitor-suggestions') return competitorSuggestionsApi(s, email, method, id, action, now, commit);
+  if (what === 'competitor-crawls' && !id) return competitorCrawlsApi(s, email, method, body, now, commit);
   if (what === 'suggestions') return suggestionsApi(s, email, method, id, action, body, qp, now, commit);
   if (what === 'analyses') return analysesApi(s, email, method, id, body, qp, now, commit);
 

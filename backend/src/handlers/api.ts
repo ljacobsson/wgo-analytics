@@ -22,6 +22,7 @@ import * as AISG from '../lib/aiSearch/suggest';
 import * as AIA from '../lib/aiSearch/analysis';
 import * as AIO from '../lib/aiSearch/opportunities';
 import * as AICS from '../lib/aiSearch/competitorScan';
+import * as AICC from '../lib/aiSearch/competitorCrawl';
 import * as GH from '../lib/github';
 import * as DB from '../lib/dashboards';
 import * as G from '../lib/goals';
@@ -457,6 +458,7 @@ async function route(method: string, parts: string[], q: Q, email: string, event
       if (what === 'opportunities' && id === 'check' && !action && method === 'POST') return AIO.checkNow(pid);
       if (what === 'competitor-suggestions' && id && action === 'accept' && method === 'POST') return AICS.acceptCompetitorSuggestion(pid, id, email);
       if (what === 'competitor-suggestions' && id && action === 'dismiss' && method === 'POST') return AICS.dismissCompetitorSuggestion(pid, id, email);
+      if (what === 'competitor-crawls' && !id && method === 'POST') return AICC.startCompetitorCrawl(pid, email, jsonBody(event) as Record<string, unknown> | null);
       throw new HttpError(405, 'Method not allowed');
     }
     await P.getProject(email, pid); // authorization: caller must be a member
@@ -474,6 +476,7 @@ async function route(method: string, parts: string[], q: Q, email: string, event
     if (what === 'analyses' && !id) return AIA.listAnalyses(pid);
     if (what === 'opportunities' && id === 'status' && !action) return AIO.status(pid);
     if (what === 'competitor-suggestions' && !id) return AICS.getCompetitorSuggestions(pid);
+    if (what === 'competitor-crawls' && !id) return AICC.listCompetitorCrawls(pid);
     throw new HttpError(405, 'Method not allowed');
   }
 

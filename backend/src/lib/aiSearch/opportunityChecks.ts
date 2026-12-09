@@ -390,10 +390,15 @@ async function landingsOf(pid: string, now: number): Promise<Landing[] | null> {
       FROM s WHERE landing IS NOT NULL GROUP BY landing ORDER BY conversions DESC, sessions DESC, landing LIMIT 20`, params);
 }
 
-/** robots.txt ('' when there's none, null when unreadable) and the paths its sitemaps (or /sitemap.xml) list. */
-async function siteFiles(origin: string, fetch: FetchText): Promise<{ robots: string | null; sitemapPaths: string[] }> {
+/** robots.txt: '' when there's none, null when unreadable. */
+export async function robotsTxt(origin: string, fetch: FetchText): Promise<string | null> {
   const r = await fetch(`${origin}/robots.txt`, { maxBytes: 200_000 });
-  const robots = r.status === 200 && !/html/i.test(r.contentType ?? '') ? (r.text ?? '').slice(0, 50_000) : r.status === 404 || r.status === 410 ? '' : null;
+  return r.status === 200 && !/html/i.test(r.contentType ?? '') ? (r.text ?? '').slice(0, 50_000) : r.status === 404 || r.status === 410 ? '' : null;
+}
+
+/** robots.txt ('' when there's none, null when unreadable) and the paths its sitemaps (or /sitemap.xml) list. */
+export async function siteFiles(origin: string, fetch: FetchText): Promise<{ robots: string | null; sitemapPaths: string[] }> {
+  const robots = await robotsTxt(origin, fetch);
   const pending = [...(robots ?? '').matchAll(/^\s*sitemap\s*:\s*(\S+)/gim)].map((m) => m[1]);
   if (!pending.length) pending.push(`${origin}/sitemap.xml`);
   const paths = new Set<string>();

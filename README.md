@@ -336,6 +336,16 @@ AI search is in beta: what it measures, how it measures it and what it costs may
   answers; WGO counts the answers that name it itself, and keeps its other names and domains only when the answers use
   or cite them. Visibility lists them with that count and a quote; owners add one as a competitor or dismiss it, and
   neither is suggested again. One model call a run, counted towards the project's cap.
+- **Why a competitor is cited** (owners start it from a competitor's row on Visibility): WGO fetches and renders the
+  five pages of theirs the answers in the shown range cite most, and up to three of your closest pages (yours the
+  answers cite for the same questions, else sitemap pages of the same kind or about the same words, else the home
+  page), in the site review function. It reads each page itself (schema.org types, stated dates, comparison, list or
+  guide page, words with and without JavaScript, tables, numbered lists, question headings, how many of the
+  question's words its headings use) and each site's robots.txt and llms.txt. The model the agents use then reads the
+  pages next to the questions and lists the likely reasons, whether your pages do the same, and what you could do;
+  quotes are kept only when they're on the page word for word. One model call a crawl, counted towards the project's
+  cap (at the cap, only WGO's own readings are shown); at most 20 crawls a project a day. The latest crawl of each
+  competitor is shown.
 - **Reading the answers** (optional): the model the agents use (see [the GitHub Agent](#github-agent-ai-fixes-for-your-errors-opt-in))
   reads each new answer that mentions the brand or a competitor and says whether it recommends each, in what tone,
   and what it may get wrong or leave out compared with the brand description. A reading is kept only with quotes

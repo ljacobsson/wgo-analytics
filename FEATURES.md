@@ -172,6 +172,9 @@ AI search is in beta: what it measures and how may still change.
   mentioned and cited, where numbered lists rank them, and each one's share of voice.
 - 🔎 After each run, a model reads the answers for other businesses they name and suggests adding them as
   competitors, with how many answers named each. Add one in a click, or dismiss it for good.
+- 🕵️ Ask why a competitor gets cited: WGO crawls the pages answers cite for them and your closest pages, checks
+  each (structured data, dates, comparison or list pages, tables, FAQs, text readable without JavaScript, robots.txt
+  and llms.txt), and a model explains the likely reasons, says whether you do the same, and suggests what to do.
 - 🧐 Optionally, a model reads each answer that mentions you or a competitor: whether it recommends each, in what
   tone, and what it gets wrong or leaves out about you compared with your brand description. Each reading is kept
   only with quotes found word for word in the answer.

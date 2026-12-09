@@ -1080,4 +1080,22 @@ export const SCHEMA_STATEMENTS: string[] = [
      seen_at timestamptz NOT NULL,
      PRIMARY KEY (project_id, id)
    )`,
+  // why competitors are cited (lib/aiSearch/competitorCrawl.ts): one row per crawl an owner started; result is the
+  // pages read, their sites' signals and the model's reasons (AiCompetitorCrawl's questions, pages, sites, reasons)
+  `CREATE TABLE IF NOT EXISTS ai_search_competitor_crawls (
+     project_id uuid NOT NULL,
+     id uuid NOT NULL,
+     competitor_id text NOT NULL,
+     status text NOT NULL,
+     requested_by text,
+     window_from timestamptz NOT NULL,
+     window_to timestamptz NOT NULL,
+     result jsonb,
+     cost_usd double precision,
+     error text,
+     created_at timestamptz NOT NULL DEFAULT now(),
+     started_at timestamptz,
+     finished_at timestamptz,
+     PRIMARY KEY (project_id, id)
+   )`,
 ];

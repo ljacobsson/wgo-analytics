@@ -90,7 +90,7 @@ export async function listAnalyses(pid: string): Promise<AiAnalysis[]> {
 }
 
 /** A requested window: the last 30 days by default, at most 400 days, ending by now. */
-function rangeOf(q: { from?: unknown; to?: unknown }, now: number): Window {
+export function rangeOf(q: { from?: unknown; to?: unknown }, now: number): Window {
   const to = q.to ? new Date(String(q.to)) : new Date(now);
   const from = q.from ? new Date(String(q.from)) : new Date(to.getTime() - DEFAULT_DAYS * DAY);
   if (Number.isNaN(to.getTime()) || Number.isNaN(from.getTime())) throw new HttpError(400, 'Invalid from/to');
