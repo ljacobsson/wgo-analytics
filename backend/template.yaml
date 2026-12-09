@@ -624,6 +624,9 @@ Resources:
         ApiPost:
           Type: HttpApi
           Properties: { ApiId: !Ref HttpApi, Path: '/api/{proxy+}', Method: POST, Auth: { Authorizer: Cognito } }
+        ApiPut:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Path: '/api/{proxy+}', Method: PUT, Auth: { Authorizer: Cognito } }
         ApiPatch:
           Type: HttpApi
           Properties: { ApiId: !Ref HttpApi, Path: '/api/{proxy+}', Method: PATCH, Auth: { Authorizer: Cognito } }
