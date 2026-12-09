@@ -1,18 +1,22 @@
-import { Info } from 'lucide-react';
-import type { AiCompetitorReport } from '../../api/contract';
-import { useAiCompetitors, type AiReportFilters } from '../../api/hooks';
+import { useState } from 'react';
+import { AlertTriangle, Info, Plus, X } from 'lucide-react';
+import type { AiCompetitorReport, AiCompetitorSuggestion } from '../../api/contract';
+import {
+  useAcceptAiCompetitorSuggestion, useAiCompetitors, useAiCompetitorSuggestions, useDismissAiCompetitorSuggestion, type AiReportFilters,
+} from '../../api/hooks';
 import { TimeChart, type ChartMarker } from '../../charts/TimeChart';
 import { cn, fmtNum } from '../../lib/format';
 import { useProject } from '../../lib/project';
 import { useSetParams } from '../../lib/router';
 import { useTime } from '../../lib/time';
-import { Card, CardHeader, ErrorState, Skeleton } from '../../ui/kit';
+import { Button, Card, CardHeader, ErrorState, Skeleton, useToast } from '../../ui/kit';
 import { fmtRate } from '../Goals';
 import { RateCell } from './shared';
 
 /**
  * The brand next to its competitors on the Visibility tab: how often answers mention and cite each, where they place
- * them, each one's share of all their mentions, and per topic and day.
+ * them, each one's share of all their mentions, and per topic and day. Above it, the businesses the latest run's
+ * answers name that aren't competitors yet, for owners to add or dismiss.
  */
 
 const COLORS = ['var(--s1)', 'var(--s5)', 'var(--s3)', 'var(--s7)', 'var(--s2)', 'var(--s6)', 'var(--s4)', 'var(--s8)'];
@@ -119,5 +123,80 @@ function Topics({ c }: { c: AiCompetitorReport }) {
         );
       })}
     </div>
+  );
+}
+
+/**
+ * Businesses the latest run's answers name that aren't in Setup (found by the agents' model after each run). Owners
+ * add one as a competitor, or dismiss it; members see them. Nothing to suggest: nothing shown, except to owners a scan
+ * that failed.
+ */
+export function SuggestedCompetitorsCard() {
+  const { project } = useProject();
+  const set = useSetParams();
+  const toast = useToast();
+  const q = useAiCompetitorSuggestions(project.id);
+  const accept = useAcceptAiCompetitorSuggestion(project.id);
+  const dismiss = useDismissAiCompetitorSuggestion(project.id);
+  const [added, setAdded] = useState<string[]>([]);
+  const owner = project.role === 'owner';
+  if (!q.data) return null;
+  const { suggestions, latest } = q.data;
+  const busy = accept.isPending || dismiss.isPending;
+
+  if (!suggestions.length && !added.length) {
+    if (!owner || latest?.status !== 'failed') return null;
+    return (
+      <Card className="flex flex-wrap items-center gap-2 px-4 py-2.5 text-[12.5px] text-muted">
+        <AlertTriangle size={13} className="text-warn" />
+        <span className="mr-auto">Couldn’t look for other competitors in the latest run’s answers{latest.error ? `: ${latest.error}` : ''}.</span>
+      </Card>
+    );
+  }
+  const add = (x: AiCompetitorSuggestion) => accept.mutate(x.id, {
+    onSuccess: () => setAdded((l) => [...l, x.name]),
+    onError: (er) => toast({ title: `Couldn’t add ${x.name}`, body: (er as Error).message, tone: 'bad' }),
+  });
+  const drop = (x: AiCompetitorSuggestion) => dismiss.mutate(x.id, {
+    onError: (er) => toast({ title: 'Couldn’t dismiss it', body: (er as Error).message, tone: 'bad' }),
+  });
+  return (
+    <Card>
+      <CardHeader title="Other businesses in the answers"
+        sub={owner
+          ? 'The latest run’s answers also name these, and they aren’t among your competitors. Add the ones that compete with you to compare them with you.'
+          : 'The latest run’s answers also name these, and they aren’t among the project’s competitors. An owner can add them.'} />
+      {suggestions.length > 0 && (
+        <div className="border-t border-line">
+          {suggestions.map((x) => (
+            <div key={x.id} className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-line/60 px-4 py-2.5 text-[13px] last:border-b-0">
+              <div className="min-w-[180px] flex-1">
+                <div className="flex flex-wrap items-baseline gap-x-2">
+                  <span className="font-medium">{x.name}</span>
+                  {x.aliases.length > 0 && <span className="text-[11.5px] text-faint">also {x.aliases.join(', ')}</span>}
+                  {x.domains.length > 0 && <span className="font-mono text-[11.5px] text-faint">{x.domains.join(', ')}</span>}
+                </div>
+                {x.evidence[0] && <p className="mt-0.5 truncate text-[12px] italic text-muted" title={x.evidence[0].quote}>“{x.evidence[0].quote}”</p>}
+              </div>
+              <span className="tnum text-[12.5px] text-muted" title="Answers of the latest run that name it">in {fmtNum(x.answers)} of {fmtNum(x.of)} answers</span>
+              {owner && (
+                <span className="flex gap-1.5">
+                  <Button size="sm" disabled={busy} onClick={() => add(x)}><Plus size={13} />Add</Button>
+                  <Button size="sm" variant="ghost" disabled={busy} aria-label={`Dismiss ${x.name}`} title="Not a competitor: don’t suggest it again" onClick={() => drop(x)}><X size={13} /></Button>
+                </span>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+      {added.length > 0 && (
+        <p className="flex flex-wrap items-center gap-x-1.5 border-t border-line px-4 py-2.5 text-[12px] text-muted">
+          <Info size={12} className="text-faint" />
+          Added {added.join(', ')}: answers from the next run on compare {added.length === 1 ? 'it' : 'them'} with you. To count earlier answers too,
+          <button className="text-accent hover:underline cursor-pointer" onClick={() => set({ tab: 'setup' })}>analyse them again in Setup</button>.
+        </p>
+      )}
+      <p className="border-t border-line px-4 py-2 text-[11.5px] text-faint">Found by the agents’ model; WGO checks each name is in the answers and counts them itself. Quotes are the answers’ words.</p>
+    </Card>
   );
 }

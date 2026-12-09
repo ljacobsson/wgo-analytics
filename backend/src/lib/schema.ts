@@ -1055,4 +1055,29 @@ export const SCHEMA_STATEMENTS: string[] = [
   // pull request was merged: when it was deployed, and later the before/after measurement (lib/aiSearch/outcomes.ts)
   `ALTER TABLE fix_runs ADD COLUMN IF NOT EXISTS pr_merged_at timestamptz`,
   `ALTER TABLE site_findings ADD COLUMN IF NOT EXISTS outcome jsonb`,
+  // suggested competitors (lib/aiSearch/competitorScan.ts): whether to look for them after each run (NULL: on); when the
+  // monitor handed a finished run's scan over, and how it ended (AiCompetitorScan without runId)
+  `ALTER TABLE ai_search_settings ADD COLUMN IF NOT EXISTS suggest_competitors boolean`,
+  `ALTER TABLE ai_search_runs ADD COLUMN IF NOT EXISTS scanned_at timestamptz`,
+  `ALTER TABLE ai_search_runs ADD COLUMN IF NOT EXISTS scan jsonb`,
+  // one row per business an answer named that isn't the brand or a competitor in Setup (id derived from its normalized
+  // name, so a later run finds the same row): what the latest run that named it said, and whether it's open, added or
+  // dismissed
+  `CREATE TABLE IF NOT EXISTS ai_search_competitor_suggestions (
+     project_id uuid NOT NULL,
+     id uuid NOT NULL,
+     name text NOT NULL,
+     aliases jsonb,
+     domains jsonb,
+     answers int NOT NULL,
+     total int NOT NULL,
+     evidence jsonb,
+     run_id uuid NOT NULL,
+     status text NOT NULL,
+     decided_by text,
+     decided_at timestamptz,
+     created_at timestamptz NOT NULL DEFAULT now(),
+     seen_at timestamptz NOT NULL,
+     PRIMARY KEY (project_id, id)
+   )`,
 ];

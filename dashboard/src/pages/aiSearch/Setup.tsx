@@ -11,12 +11,12 @@ import { ANALYSIS_STATUS, usd } from './shared';
 /**
  * A project's AI search settings (owners): monitoring on or off, the brand and competitors to look for in answers,
  * the models to ask, where to ask from, the schedule and an optional monthly cap; whether the agents' model reads the
- * answers; and analysing stored answers again.
+ * answers, and looks in each run's answers for competitors to suggest; and analysing stored answers again.
  */
 
 interface CompetitorDraft { id?: string; name: string; aliases: string; domains: string }
 interface Draft {
-  brand: string; aliases: string; domains: string; description: string; competitors: CompetitorDraft[]; classify: boolean;
+  brand: string; aliases: string; domains: string; description: string; competitors: CompetitorDraft[]; classify: boolean; suggestCompetitors: boolean;
   models: string[]; // "provider:model"
   country: string; city: string;
   schedule: AiSearchSchedule; weekday: number; hour: number; tz: string;
@@ -29,7 +29,7 @@ const listOf = (s: string) => s.split(/[,\n]/).map((x) => x.trim()).filter(Boole
 const keyOf = (provider: string, model: string) => `${provider}:${model}`;
 
 const draftOf = (s: AiSearchSettings): Draft => ({
-  brand: s.brand, aliases: s.aliases.join(', '), domains: s.domains.join(', '), description: s.description, classify: s.classify,
+  brand: s.brand, aliases: s.aliases.join(', '), domains: s.domains.join(', '), description: s.description, classify: s.classify, suggestCompetitors: s.suggestCompetitors,
   competitors: s.competitors.map((c) => ({ id: c.id, name: c.name, aliases: c.aliases.join(', '), domains: c.domains.join(', ') })),
   models: s.providers.filter((p) => p.enabled).map((p) => keyOf(p.provider, p.model)),
   country: s.location?.country ?? '', city: s.location?.city ?? '',
@@ -48,7 +48,7 @@ function inputOf(d: Draft): Partial<AiSearchSettingsInput> | string {
   const unnamed = d.competitors.find((c) => !c.name.trim() && (c.aliases.trim() || c.domains.trim()));
   if (unnamed) return 'Each competitor needs a name';
   return {
-    brand: d.brand.trim(), aliases: listOf(d.aliases), domains: listOf(d.domains), description: d.description.trim(), classify: d.classify,
+    brand: d.brand.trim(), aliases: listOf(d.aliases), domains: listOf(d.domains), description: d.description.trim(), classify: d.classify, suggestCompetitors: d.suggestCompetitors,
     competitors: d.competitors.filter((c) => c.name.trim()).map((c) => ({ ...(c.id ? { id: c.id } : {}), name: c.name.trim(), aliases: listOf(c.aliases), domains: listOf(c.domains) })),
     providers: d.models.map((k) => { const [provider, ...m] = k.split(':'); return { provider: provider as AiProviderId, model: m.join(':'), enabled: true }; }),
     location: d.country.trim() ? { country: d.country.trim().toUpperCase(), ...(d.city.trim() ? { city: d.city.trim() } : {}) } : null,
@@ -220,6 +220,18 @@ function SetupForm({ s }: { s: AiSearchSettings }) {
           </p>
           <p className="text-faint">Only the question, the answer and the brand’s names and description are sent to the model, never visitor data. What it says is kept only with quotes found word for word in the answer.</p>
           {d.classify && !d.description.trim() && <p className="flex items-center gap-1.5 text-warn"><AlertTriangle size={13} />Describe the brand above to find what answers get wrong about it.</p>}
+        </div>
+      </Card>
+
+      <Card>
+        <CardHeader title="Suggesting competitors"
+          sub="After each run, the agents’ model reads its answers for other businesses they name, ones you could add as competitors. The Visibility tab shows them, with how many answers named each."
+          right={<Switch checked={d.suggestCompetitors} onChange={(v) => set({ suggestCompetitors: v })} label={<span className="text-[12.5px] text-fg">{d.suggestCompetitors ? 'On' : 'Off'}</span>} />} />
+        <div className="space-y-1.5 px-4 pb-4 text-[12.5px] text-muted">
+          <p>
+            {s.analysisModel.label}: {s.analysisModel.perRunScanUsd != null ? `about ${fineUsd(s.analysisModel.perRunScanUsd)} a run, counted towards this project’s monthly cap` : 'WGO has no price for this model, so its cost isn’t counted'}.
+          </p>
+          <p className="text-faint">Only the questions, the answers and the brand’s and competitors’ names and description are sent to the model, never visitor data. A business is suggested only when its name is in the answers; WGO counts the answers that name it itself.</p>
         </div>
       </Card>
 

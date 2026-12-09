@@ -1067,6 +1067,9 @@ export interface AiSearchSettingsInput {
   // after each run, have the agents' model classify the answers that mention the brand or a competitor: whether they
   // recommend it, their tone, and what they get wrong about the brand. Its cost counts towards the project's cap
   classify: boolean;
+  // after each run, have the agents' model read its answers for businesses they name that aren't the brand or one of
+  // the competitors above, to suggest as competitors (AiCompetitorSuggestions). One call a run; it counts towards the cap
+  suggestCompetitors: boolean;
 }
 export interface AiSearchSettings extends Omit<AiSearchSettingsInput, 'competitors'> {
   competitors: AiCompetitor[];
@@ -1075,7 +1078,7 @@ export interface AiSearchSettings extends Omit<AiSearchSettingsInput, 'competito
   usage: { month: string; spentUsd: number; capUsd: number | null };
   suspended: { at: string; reason: string } | null; // 'cap': this project's cap is used up for the month
   nextRunAt: string | null;
-  analysisModel: { label: string; perAnswerUsd: number | null }; // what classifying uses, and about what one answer costs
+  analysisModel: { label: string; perAnswerUsd: number | null; perRunScanUsd: number | null }; // what classifying and competitor suggestions use, about what one answer and one run's scan cost
   updatedBy: string | null;
   updatedAt: string | null;
 }
@@ -1192,6 +1195,38 @@ export interface AiAnalysisEstimate {
 export interface AiOpportunityStatus {
   checkedAt: string | null; // the last check that finished
   startedAt: string | null; // the last one started (checking while it's after checkedAt, for up to 15 minutes)
+}
+// Suggested competitors: after each finished run (when suggestCompetitors is on), the agents' model reads its answers
+// and names the businesses they mention that compete with the brand and aren't in Setup. WGO keeps one only when its
+// name is found in the answers, counts the answers that mention it itself, and keeps its other names and domains only
+// when they're in the answers or their citations. Accepting one adds it to the settings' competitors; a dismissed or
+// accepted one isn't suggested again.
+// GET  /api/projects/{pid}/ai-search/competitor-suggestions              -> AiCompetitorSuggestions
+// POST /api/projects/{pid}/ai-search/competitor-suggestions/{id}/accept  -> AiSearchSettings (owners; 409 at 20 competitors)
+// POST /api/projects/{pid}/ai-search/competitor-suggestions/{id}/dismiss -> AiCompetitorSuggestions (owners)
+export interface AiCompetitorSuggestion {
+  id: string;
+  name: string;
+  aliases: string[];
+  domains: string[];
+  answers: number; // the run's answers that mention it
+  of: number; // the run's answers
+  evidence: Array<{ responseId: string; quote: string }>; // copied word for word from the answers (up to 2)
+  runId: string;
+  seenAt: string;
+}
+export interface AiCompetitorScan {
+  runId: string;
+  status: 'done' | 'failed' | 'skipped';
+  at: string;
+  found: number;
+  costUsd: number | null;
+  error: string | null; // why it failed or was skipped
+}
+export interface AiCompetitorSuggestions {
+  suggestions: AiCompetitorSuggestion[]; // open ones from the latest scanned run, most mentioned first
+  latest: AiCompetitorScan | null; // the latest run's scan
+  scanning: boolean; // a finished run is waiting for its scan or being scanned
 }
 // Runs: each asks every enabled prompt (or the given ones) of every enabled provider model in the settings, through a
 // queue. Owners start (Run now) and cancel them; members read them.

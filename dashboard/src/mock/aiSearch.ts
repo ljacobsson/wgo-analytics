@@ -1,5 +1,5 @@
 import type {
-  AiAnalysis, AiAnalysisEstimate, AiCitationReport, AiCompetitor, AiCompetitorEntity, AiCompetitorReport, AiExecutionStatus, AiIssue, AiIssueReport, AiModelChange, AiPrompt, AiPromptInput,
+  AiAnalysis, AiAnalysisEstimate, AiCitationReport, AiCompetitor, AiCompetitorEntity, AiCompetitorReport, AiCompetitorSuggestion, AiCompetitorSuggestions, AiExecutionStatus, AiIssue, AiIssueReport, AiModelChange, AiPrompt, AiPromptInput,
   AiPromptSuggestion, AiProviderId, AiRate, AiResponse, AiResponseCitation, AiSearchEstimate, AiSearchExecution, AiSearchRun, AiSearchRunDetail, AiSearchSettings, AiSearchSettingsInput,
   AiOpportunityStatus, AiSentiment, AiSuggestionBatch, AiSuggestionState, AiVisibility, AiVisibilityMetrics,
 } from '../api/contract';
@@ -33,6 +33,8 @@ interface StoredAnalysis { id: string; at: number; requestedBy: string; from: nu
 interface ProjectState {
   settings: Settings; prompts: Array<AiPrompt & { deleted?: boolean }>; runs: StoredRun[]; suggestions?: StoredBatch[]; analyses?: StoredAnalysis[];
   opportunities?: { startedAt: number; checkedAt: number };
+  /** suggested competitors accepted or dismissed, by name */
+  decided?: Record<string, 'added' | 'dismissed'>;
 }
 
 const load = (): Record<string, ProjectState> => { try { return JSON.parse(localStorage.getItem(KEY) ?? '{}'); } catch { return {}; } };
@@ -66,7 +68,7 @@ function seed(pid: string, now: number): ProjectState {
       { id: uuidOf(7, 2), name: 'Kiln & Co', aliases: [], domains: ['kilnandco.example'] },
     ] : [],
     providers: demo ? [{ provider: 'openai', model: 'gpt-5-mini', enabled: true }, { provider: 'openai', model: 'gpt-4.1-mini', enabled: true }] : [],
-    schedule: demo ? 'daily' : 'off', weekday: 1, hour: 7, tz: demo ? 'Europe/Stockholm' : tz(), projectCapUsd: demo ? 20 : null, classify: demo,
+    schedule: demo ? 'daily' : 'off', weekday: 1, hour: 7, tz: demo ? 'Europe/Stockholm' : tz(), projectCapUsd: demo ? 20 : null, classify: demo, suggestCompetitors: true,
     updatedBy: demo ? 'owner@example.com' : null, updatedAt: demo ? created : null,
   };
   if (!demo) return { settings, prompts: [], runs: [] };
@@ -654,6 +656,56 @@ function analysesApi(s: ProjectState, email: string, method: string, id: string 
   throw new AiSearchMockError(405, 'Method not allowed');
 }
 
+// ---------------------------------------------------------------- suggested competitors
+
+const SCAN_USD = 0.15;
+
+/**
+ * The businesses of the latest finished run's answers that aren't the brand or a competitor in the settings (here
+ * from the made-up answers' list of potters), as a scan would find them a few seconds after the run.
+ */
+function competitorSuggestions(s: ProjectState, now: number): AiCompetitorSuggestions {
+  const on = s.settings.enabled && !!s.settings.brand && s.settings.suggestCompetitors !== false;
+  const done = [...s.runs].reverse().map((r) => runOf(r, now)).find((r) => r.status === 'done' || r.status === 'partial');
+  if (!on || !done?.finishedAt) return { suggestions: [], latest: null, scanning: false };
+  const at = Date.parse(done.finishedAt) + 4_000;
+  if (now < at) return { suggestions: [], latest: null, scanning: true };
+  const run = s.runs.find((r) => r.id === done.id)!;
+  const list = answers(s.settings, [run], now).filter((a) => a.status === 'ok' && a.text);
+  const lower = (x: string) => x.toLowerCase();
+  const known = [s.settings.brand, ...s.settings.aliases, ...s.settings.competitors.flatMap((c) => [c.name, ...c.aliases])].map(lower);
+  const suggestions: AiCompetitorSuggestion[] = OTHERS
+    .filter(([name]) => !known.includes(lower(name)) && !s.decided?.[name])
+    .map(([name, host]) => {
+      const naming = list.filter((a) => a.text!.includes(name));
+      const line = naming[0]?.text!.split('\n').find((l) => l.includes(name))?.replace(/\s*\(\[.*$/, '').replace(/^\d+\.\s*/, '').replace(/\*\*/g, '');
+      return {
+        id: uuidOf(14, OTHERS.findIndex(([n]) => n === name)), name, aliases: [], domains: naming.some((a) => a.citations.some((c) => c.url.includes(host))) ? [host] : [],
+        answers: naming.length, of: list.length, evidence: line ? [{ responseId: naming[0].id, quote: line.slice(0, 200) }] : [], runId: run.id, seenAt: new Date(at).toISOString(),
+      };
+    })
+    .filter((x) => x.answers > 0)
+    .sort((a, b) => b.answers - a.answers || a.name.localeCompare(b.name));
+  return { suggestions, latest: { runId: run.id, status: 'done', at: new Date(at).toISOString(), found: suggestions.length, costUsd: 0.11, error: null }, scanning: false };
+}
+
+function competitorSuggestionsApi(s: ProjectState, email: string, method: string, id: string | undefined, action: string | undefined, now: number, commit: () => void) {
+  if (method === 'GET' && !id) return competitorSuggestions(s, now);
+  const x = competitorSuggestions(s, now).suggestions.find((c) => c.id === id);
+  if (!x || method !== 'POST') throw new AiSearchMockError(404, 'Suggestion not found');
+  if (action === 'dismiss') {
+    s.decided = { ...s.decided, [x.name]: 'dismissed' };
+    commit();
+    return competitorSuggestions(s, now);
+  }
+  if (action !== 'accept') throw new AiSearchMockError(404, 'Not found');
+  if (s.settings.competitors.length >= 20) throw new AiSearchMockError(409, 'A project compares at most 20 competitors: remove one in Setup first');
+  s.settings = { ...s.settings, competitors: [...s.settings.competitors, { id: uuidOf(11, now), name: x.name, aliases: x.aliases, domains: x.domains }], updatedBy: email, updatedAt: new Date(now).toISOString() };
+  s.decided = { ...s.decided, [x.name]: 'added' };
+  commit();
+  return settingsView(s, now);
+}
+
 // ---------------------------------------------------------------- the API
 
 function settingsView(s: ProjectState, now: number): AiSearchSettings {
@@ -662,7 +714,8 @@ function settingsView(s: ProjectState, now: number): AiSearchSettings {
   const spent = answers(s.settings, s.runs, now).filter((a) => a.at.startsWith(month)).reduce((x, a) => x + (a.costUsd ?? 0), 0)
     + (s.suggestions ?? []).filter((b) => new Date(b.at).toISOString().startsWith(month)).length * SUGGEST_COST;
   return {
-    ...input, classify: input.classify ?? false, installEnabled: aiSearchOn(), available: availableModels(), analysisModel: { label: CLASSIFY_MODEL, perAnswerUsd: CLASSIFY_USD },
+    ...input, classify: input.classify ?? false, installEnabled: aiSearchOn(), available: availableModels(), suggestCompetitors: input.suggestCompetitors ?? true,
+    analysisModel: { label: CLASSIFY_MODEL, perAnswerUsd: CLASSIFY_USD, perRunScanUsd: SCAN_USD },
     usage: { month, spentUsd: Math.round(spent * 100) / 100, capUsd: input.projectCapUsd }, suspended: null,
     nextRunAt: aiSearchOn() ? nextRunAt(s.settings, now) : null, updatedBy, updatedAt,
   };
@@ -693,6 +746,7 @@ function saveSettings(s: ProjectState, b: Partial<AiSearchSettingsInput>, email:
   if (b.domains !== undefined) n.domains = [...new Set(b.domains.map(domain))];
   if (b.description !== undefined) n.description = text(b.description, 'The description', 4000);
   if (b.classify !== undefined) n.classify = !!b.classify;
+  if (b.suggestCompetitors !== undefined) n.suggestCompetitors = !!b.suggestCompetitors;
   if (b.location !== undefined) n.location = b.location ? { country: country(b.location.country), ...(b.location.city?.trim() ? { city: text(b.location.city, 'The city', 100) } : {}) } : null;
   if (b.competitors !== undefined) {
     if (b.competitors.length > 20) throw new AiSearchMockError(400, 'competitors: at most 20');
@@ -769,6 +823,7 @@ export function aiSearchApi(pid: string, owner: boolean, email: string, method: 
     if (method === 'DELETE') { p.deleted = true; commit(); return { ok: true }; }
   }
 
+  if (what === 'competitor-suggestions') return competitorSuggestionsApi(s, email, method, id, action, now, commit);
   if (what === 'suggestions') return suggestionsApi(s, email, method, id, action, body, qp, now, commit);
   if (what === 'analyses') return analysesApi(s, email, method, id, body, qp, now, commit);
 

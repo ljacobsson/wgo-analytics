@@ -9,7 +9,7 @@ import { useRoute, useSetParams } from '../../lib/router';
 import { useTime } from '../../lib/time';
 import { Button, Card, CardHeader, EmptyState, ErrorState, Segmented, Skeleton } from '../../ui/kit';
 import { fmtRate } from '../Goals';
-import { CompetitorsCard } from './Competitors';
+import { CompetitorsCard, SuggestedCompetitorsCard } from './Competitors';
 import { changeMarkers, FilterSelect, IssueItem, languageName, marketName, ModelChanges, RateCell, RateTile, reportFilters, TONES } from './shared';
 
 /**
@@ -63,6 +63,7 @@ export function Visibility() {
       ) : (<>
         <Kpis data={data} />
         <TrendCard data={data} />
+        <SuggestedCompetitorsCard />
         <CompetitorsCard f={f} markers={markers} />
         {data.classified > 0 ? <ReadingCard data={data} open={(promptId) => set({ tab: 'prompts', prompt: promptId })} /> : !s.classify && project.role === 'owner' && (
           <Card className="flex flex-wrap items-center gap-2 px-4 py-3 text-[12.5px] text-muted">

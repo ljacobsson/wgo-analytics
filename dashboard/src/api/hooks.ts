@@ -19,7 +19,7 @@ import type { LighthouseFormFactor, LighthouseOverview, LighthousePage, Lighthou
 import type { ErasureInput, ErasureRequest, ServerKey } from './contract';
 import type { GoogleAppSettings, SearchQueryRow, SearchReport, SearchSetup, SearchSite } from './contract';
 import type {
-  AiCitationReport, AiCompetitorReport, AiPrompt, AiPromptInput, AiResponse, AiSearchEstimate, AiSearchRun, AiSearchRunDetail, AiSearchSettings, AiSearchSettingsInput, AiVisibility,
+  AiCitationReport, AiCompetitorReport, AiCompetitorSuggestions, AiPrompt, AiPromptInput, AiResponse, AiSearchEstimate, AiSearchRun, AiSearchRunDetail, AiSearchSettings, AiSearchSettingsInput, AiVisibility,
   AiSuggestionBatch, AiSuggestionState, AiAnalysis, AiAnalysisEstimate, AiOpportunityStatus,
 } from './contract';
 import type { AdsAccount, AdsAppSettings, AdsChange, AdsPlan, AdsPlanStatus, AdsReport, AdsSettingsInput, AdsSetup } from './contract';
@@ -973,7 +973,7 @@ export function useAiRuns(pid: string, enabled = true) {
       const done = (r: AiSearchRun) => !AI_LIVE(r.status);
       const counts = (l: AiSearchRun[] | undefined) => (l ?? []).map((r) => `${r.id}:${r.counts.done + r.counts.failed}`).join();
       if (prev && (counts(prev) !== counts(runs) || prev.filter(done).length !== runs.filter(done).length)) {
-        for (const k of ['responses', 'visibility', 'competitors', 'settings']) void qc.invalidateQueries({ queryKey: ['ai-search', pid, k] });
+        for (const k of ['responses', 'visibility', 'competitors', 'competitor-suggestions', 'settings']) void qc.invalidateQueries({ queryKey: ['ai-search', pid, k] });
       }
       return runs;
     },
@@ -1128,6 +1128,27 @@ export const useAiCompetitors = (pid: string, range: AiWindow, f: AiReportFilter
     queryFn: ({ signal }) => api<AiCompetitorReport>(`${aiBase(pid)}/competitors`, { params: aiParams(range, f), signal }),
     enabled, staleTime: STALE, placeholderData: keepPreviousData,
   });
+/** Businesses the latest run's answers name that aren't competitors yet; polled while a finished run waits for its scan. */
+export const useAiCompetitorSuggestions = (pid: string, enabled = true) =>
+  useQuery({
+    queryKey: ['ai-search', pid, 'competitor-suggestions'] as const,
+    queryFn: () => api<AiCompetitorSuggestions>(`${aiBase(pid)}/competitor-suggestions`),
+    enabled, staleTime: 30_000,
+    refetchInterval: (q) => (q.state.data?.scanning ? 10_000 : false),
+  });
+function useAiCompetitorSuggestionMutation<R>(pid: string, action: 'accept' | 'dismiss') {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api<R>(`${aiBase(pid)}/competitor-suggestions/${id}/${action}`, { method: 'POST' }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['ai-search', pid, 'competitor-suggestions'] });
+      // an accepted one is a competitor in Setup, compared from the next run on
+      if (action === 'accept') for (const k of ['settings', 'competitors']) void qc.invalidateQueries({ queryKey: ['ai-search', pid, k] });
+    },
+  });
+}
+export const useAcceptAiCompetitorSuggestion = (pid: string) => useAiCompetitorSuggestionMutation<AiSearchSettings>(pid, 'accept');
+export const useDismissAiCompetitorSuggestion = (pid: string) => useAiCompetitorSuggestionMutation<AiCompetitorSuggestions>(pid, 'dismiss');
 export const useAiCitations = (pid: string, range: AiWindow, f: AiReportFilters = {}, enabled = true) =>
   useQuery({
     queryKey: ['ai-search', pid, 'citations', range.from, range.to, f] as const,

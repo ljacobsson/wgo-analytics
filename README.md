@@ -331,6 +331,11 @@ AI search is in beta: what it measures, how it measures it and what it costs may
   word), cite the site, or used it as a source, per provider, model, topic, language, market and question, with a trend
   per day on which model updates are marked. **You and your competitors** compares the same rates for each
   competitor, the average place in numbered lists, and each one's share of voice.
+- **Suggested competitors** (on unless turned off in Setup): after each run, the model the agents use reads its answers
+  for businesses they name that aren't the brand or a competitor yet. One is suggested only when its name is in the
+  answers; WGO counts the answers that name it itself, and keeps its other names and domains only when the answers use
+  or cite them. Visibility lists them with that count and a quote; owners add one as a competitor or dismiss it, and
+  neither is suggested again. One model call a run, counted towards the project's cap.
 - **Reading the answers** (optional): the model the agents use (see [the GitHub Agent](#github-agent-ai-fixes-for-your-errors-opt-in))
   reads each new answer that mentions the brand or a competitor and says whether it recommends each, in what tone,
   and what it may get wrong or leave out compared with the brand description. A reading is kept only with quotes
@@ -715,7 +720,7 @@ It then sees exactly the projects you're a member of. The tools are:
 - **OpenTelemetry:** `list_services`, `list_traces`, `get_trace`, `search_logs`, `list_metrics`, `get_metric_series`
 - **GitHub Agent** (when the install has [the GitHub Agent](#github-agent-ai-fixes-for-your-errors-opt-in)): `list_fix_runs` shows each run's status, pull request and root cause. `start_fix_run` starts one on an error group, a failed span, an error log, site review findings or a page's failing Lighthouse audits, for projects whose owners turned the agent on.
 - **Site review** (when the install has [Site reviews](#site-review-an-agent-that-reviews-your-website-opt-in)): `list_site_reviews`, `get_site_review` (findings with the page, evidence, suggestion and exact before/after text), `start_site_review`, and `update_site_findings` to mark findings done or dismissed once you've made the changes.
-- **AI search** (when an admin turned on [AI search](#ai-search-what-ai-assistants-answer-about-you-beta-opt-in)): `get_ai_visibility` (mention, citation and source rates per provider, model, topic and question, with competitors; with a `findingId`, the before/after measurement of a finding's deployed change), `list_ai_prompts`, `list_ai_responses` (answers with their sources and what WGO found in them), `get_ai_citations` (the most cited domains and pages), and `start_ai_visibility_check`, which asks the project's questions now (owners only; it costs API credits). Visits from AI assistants are `get_ai_traffic`, under product analytics.
+- **AI search** (when an admin turned on [AI search](#ai-search-what-ai-assistants-answer-about-you-beta-opt-in)): `get_ai_visibility` (mention, citation and source rates per provider, model, topic and question, with competitors and the businesses answers name that aren't competitors yet; with a `findingId`, the before/after measurement of a finding's deployed change), `list_ai_prompts`, `list_ai_responses` (answers with their sources and what WGO found in them), `get_ai_citations` (the most cited domains and pages), and `start_ai_visibility_check`, which asks the project's questions now (owners only; it costs API credits). Visits from AI assistants are `get_ai_traffic`, under product analytics.
 
 The tools that change anything (`create_project`, `set_click_alias`, the goal and trigger tools, `start_fix_run`, `start_site_review`, `update_site_findings` and `start_ai_visibility_check`) only do what any project member can also do in the dashboard, and never touch recorded data.
 

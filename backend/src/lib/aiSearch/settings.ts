@@ -7,6 +7,7 @@ import { HttpError } from '../http';
 import { aiSearchOn } from '../installSettings';
 import { lastSlot, nextSlot, siteOrigin, validTz } from '../siteReviews';
 import { CLASSIFY_ESTIMATE } from './classify';
+import { SCAN_ESTIMATE } from './scan';
 import { monthOf, providerRows, providerUsable } from './install';
 import { isProviderId, providerInfo } from './providers';
 
@@ -34,6 +35,7 @@ interface Row {
   last_slot: Date | null;
   project_cap_usd: number | null;
   classify: boolean | null;
+  suggest_competitors: boolean | null;
   month: string | null;
   month_spent_usd: number;
   suspended_at: Date | null;
@@ -46,6 +48,7 @@ type Input = Omit<AiSearchSettingsInput, 'competitors'> & { competitors: AiCompe
 const DEFAULTS: Input = {
   enabled: false, brand: '', aliases: [], domains: [], description: '', markets: [], languages: [], location: null, segments: '',
   competitors: [], providers: [], schedule: 'off', weekday: 1, hour: 6, tz: 'UTC', projectCapUsd: null, classify: false,
+  suggestCompetitors: true,
 };
 const MAX_PROVIDERS = 6, MAX_COMPETITORS = 20, MAX_LIST = 10, MAX_CAP_USD = 1_000_000;
 
@@ -57,6 +60,7 @@ function inputOf(r: Row): Input {
     markets: r.markets ?? [], languages: r.languages ?? [], location: r.location, segments: r.segments ?? '', competitors: r.competitors ?? [],
     providers: r.providers ?? [], schedule: r.schedule, weekday: r.weekday, hour: r.hour, tz: r.tz,
     projectCapUsd: r.project_cap_usd == null ? null : Number(r.project_cap_usd), classify: !!r.classify,
+    suggestCompetitors: r.suggest_competitors !== false,
   };
 }
 
@@ -93,7 +97,9 @@ export async function getSettings(pid: string, now = Date.now()): Promise<AiSear
     usage: { month, spentUsd: r && r.month === month ? Number(r.month_spent_usd) : 0, capUsd: s.projectCapUsd },
     suspended: capSuspension(r, now),
     nextRunAt: next == null ? null : new Date(next).toISOString(),
-    analysisModel: { label: modelLabel(cfg.provider, cfg.modelId), perAnswerUsd: estimateCost(cfg.modelId, CLASSIFY_ESTIMATE) },
+    analysisModel: {
+      label: modelLabel(cfg.provider, cfg.modelId), perAnswerUsd: estimateCost(cfg.modelId, CLASSIFY_ESTIMATE), perRunScanUsd: estimateCost(cfg.modelId, SCAN_ESTIMATE),
+    },
     updatedBy: r?.updated_by ?? null,
     updatedAt: r?.updated_at?.toISOString() ?? null,
   };
@@ -200,6 +206,10 @@ export async function saveSettings(pid: string, email: string, body: Partial<AiS
     if (typeof body.classify !== 'boolean') throw new HttpError(400, 'classify must be true or false');
     next.classify = body.classify;
   }
+  if (body.suggestCompetitors !== undefined) {
+    if (typeof body.suggestCompetitors !== 'boolean') throw new HttpError(400, 'suggestCompetitors must be true or false');
+    next.suggestCompetitors = body.suggestCompetitors;
+  }
   if (body.projectCapUsd !== undefined) {
     const c = body.projectCapUsd;
     if (c !== null && (typeof c !== 'number' || !Number.isFinite(c) || c <= 0 || c > MAX_CAP_USD)) throw new HttpError(400, `projectCapUsd must be null or more than 0 and at most ${MAX_CAP_USD}`);
@@ -244,20 +254,21 @@ export async function saveSettings(pid: string, email: string, body: Partial<AiS
 
   await query(
     `INSERT INTO ai_search_settings (project_id, enabled, brand, aliases, domains, description, markets, languages, location, segments,
-       competitors, providers, schedule, weekday, hour, tz, last_slot, project_cap_usd, classify, updated_by, updated_at)
-     VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6, $7::jsonb, $8::jsonb, $9::jsonb, $10, $11::jsonb, $12::jsonb, $13, $14, $15, $16, $17, $18, $21, $19, now())
+       competitors, providers, schedule, weekday, hour, tz, last_slot, project_cap_usd, classify, suggest_competitors, updated_by, updated_at)
+     VALUES ($1, $2, $3, $4::jsonb, $5::jsonb, $6, $7::jsonb, $8::jsonb, $9::jsonb, $10, $11::jsonb, $12::jsonb, $13, $14, $15, $16, $17, $18, $21, $22, $19, now())
      ON CONFLICT (project_id) DO UPDATE SET enabled = EXCLUDED.enabled, brand = EXCLUDED.brand, aliases = EXCLUDED.aliases,
        domains = EXCLUDED.domains, description = EXCLUDED.description, markets = EXCLUDED.markets, languages = EXCLUDED.languages,
        location = EXCLUDED.location, segments = EXCLUDED.segments, competitors = EXCLUDED.competitors, providers = EXCLUDED.providers,
        schedule = EXCLUDED.schedule, weekday = EXCLUDED.weekday, hour = EXCLUDED.hour, tz = EXCLUDED.tz, last_slot = EXCLUDED.last_slot,
-       project_cap_usd = EXCLUDED.project_cap_usd, classify = EXCLUDED.classify, updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at,
+       project_cap_usd = EXCLUDED.project_cap_usd, classify = EXCLUDED.classify,
+       suggest_competitors = EXCLUDED.suggest_competitors, updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at,
        suspended_at = CASE WHEN $20 THEN NULL ELSE ai_search_settings.suspended_at END,
        suspended_reason = CASE WHEN $20 THEN NULL ELSE ai_search_settings.suspended_reason END`,
     [
       pid, next.enabled, next.brand || null, JSON.stringify(next.aliases), JSON.stringify(next.domains), next.description || null,
       JSON.stringify(next.markets), JSON.stringify(next.languages), next.location ? JSON.stringify(next.location) : null, next.segments || null,
       JSON.stringify(next.competitors), JSON.stringify(next.providers), next.schedule, next.weekday, next.hour, next.tz,
-      slot == null ? null : new Date(slot), next.projectCapUsd, email, liftCap, next.classify,
+      slot == null ? null : new Date(slot), next.projectCapUsd, email, liftCap, next.classify, next.suggestCompetitors,
     ],
   );
   return getSettings(pid, now);

@@ -1,4 +1,5 @@
 import { dispatchAnalyses } from '../lib/aiSearch/analysis';
+import { dispatchScans as dispatchCompetitorScans } from '../lib/aiSearch/competitorScan';
 import { dispatchChecks as dispatchOpportunityChecks } from '../lib/aiSearch/opportunities';
 import { sweep as aiSearchSweep } from '../lib/aiSearch/runs';
 import { sweepDeployments } from '../lib/deployments';
@@ -9,8 +10,8 @@ import { sweep as siteReviewSweep } from '../lib/siteReviews';
 /**
  * Scheduled every minute: evaluates threshold and anomaly triggers, starts automatic GitHub Agent runs (every five
  * minutes, for projects that turned them on), checks whether its open pull requests were merged, and starts scheduled
- * site reviews and AI search runs, and hands analyses of AI search answers, and the opportunity checks after each finished AI search run, to
- * SiteReviewFunction. With none in use it costs a few small DSQL queries, so an idle
+ * site reviews and AI search runs, and hands analyses of AI search answers, and the opportunity checks and competitor scan after each finished AI search run,
+ * to SiteReviewFunction. With none in use it costs a few small DSQL queries, so an idle
  * install stays close to free.
  */
 export async function handler(): Promise<object> {
@@ -32,6 +33,8 @@ export async function handler(): Promise<object> {
     dispatchAnalyses().catch((err) => console.warn(JSON.stringify({ msg: 'handing over ai search analyses failed', error: String(err) }))),
     // AI search's opportunity checks for runs that finished since the last minute
     dispatchOpportunityChecks().catch((err) => console.warn(JSON.stringify({ msg: 'handing over ai search opportunity checks failed', error: String(err) }))),
+    // the businesses in the latest finished AI search run's answers that aren't named as competitors yet
+    dispatchCompetitorScans().catch((err) => console.warn(JSON.stringify({ msg: 'handing over ai search competitor scans failed', error: String(err) }))),
   ]);
   if (result.evaluated || result.failed || fixes.started) console.log(JSON.stringify({ ...result, fixRunsStarted: fixes.started }));
   return { ...result, fixRunsStarted: fixes.started };

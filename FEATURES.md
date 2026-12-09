@@ -170,6 +170,8 @@ AI search is in beta: what it measures and how may still change.
 - 📊 See the share of answers that mention you, cite your site or used it as a source, per provider, model, topic,
   language, market and question, with model updates marked on the trend. Next to your competitors: how often each is
   mentioned and cited, where numbered lists rank them, and each one's share of voice.
+- 🔎 After each run, a model reads the answers for other businesses they name and suggests adding them as
+  competitors, with how many answers named each. Add one in a click, or dismiss it for good.
 - 🧐 Optionally, a model reads each answer that mentions you or a competitor: whether it recommends each, in what
   tone, and what it gets wrong or leaves out about you compared with your brand description. Each reading is kept
   only with quotes found word for word in the answer.
