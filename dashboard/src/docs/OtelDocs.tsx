@@ -294,6 +294,7 @@ def handler(event, context):
 
           <Section id="check" title="Checking that it works">
             <P>Send a few requests, then open your project's <span className="text-fg">Traces</span>, <span className="text-fg">Logs</span> and <span className="text-fg">Metrics</span> pages. Services show up under the name you set in <C>OTEL_SERVICE_NAME</C>, or the function name on Lambda. Server SDKs send in batches, so allow a few seconds.</P>
+            <P>The <span className="text-fg">Architecture</span> page then draws your system: your sites, services, databases, queues and external APIs, with the traffic between them over time. Requests from your pages link to the pageview or click that sent them on their own: the web script sends a <C>traceparent</C> header with requests to your site's origin. For an API on another origin, list it in the script's <C>traceOrigins</C> and allow the <C>traceparent</C> request header in that API's CORS settings.</P>
             <P>If nothing arrives, set <C>OTEL_LOG_LEVEL=debug</C> (Node.js) to see the exporter's requests. WGO queues each request and checks the write key afterwards, so a missing or wrong key doesn't cause an error response: the data just never appears. Check that the key is in <C>OTEL_EXPORTER_OTLP_HEADERS</C> as <C>x-wgo-key=…</C>. Requests over about 750 KB are rejected with <C>400</C>; gzip compression or smaller batches keep them under the limit.</P>
           </Section>
         </main>

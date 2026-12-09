@@ -4,7 +4,7 @@ import type {
   Device, DeviceCreated, Kiosk, KioskConfig,
   AiProviderId, AiProviderInput, AiProviderTest, AiSearchInstall, AiTrafficReport, BreakdownRow, ClickRow, ErrorGroup, EventsResponse, GeoResponse, HttpErrorGroup, LogsResponse, Me, Member, MetricInfo,
   MetricSeriesResponse, PageRow, Project, ServiceRow, StatsResponse, Totals, TraceResponse, TraceSummary, VitalsResponse, FieldsResponse, FieldValuesResponse, FilterScope, SlackIntegration, SlackChannel, Destination, DestinationInput, DestinationLevel, Trigger, TriggerInput, TriggerTestResult, SlackSetup, SlackTemplate, SlackWorkspace,
-  SavedView, SavedViewInput, Goal, GoalInput, GoalStep, GoalFunnel, FlowMode, FlowsResponse, ConversionsResponse, ClickAlias, RetentionResponse,
+  SavedView, SavedViewInput, Goal, GoalInput, GoalStep, GoalFunnel, FlowMode, FlowsResponse, TopologyResponse, ConversionsResponse, ClickAlias, RetentionResponse,
   ReleasesResponse, Explanation, ExplainMetric, Filter, UploadKey, FrustrationRow, HeatmapResponse, ScrollmapResponse, HoursResponse,
   UptimeCheck, UptimeCheckInput, UptimeResults, UptimeRunResult, CostsResponse, TriggerPreview, ErrorSuppression, ErrorSuppressionInput, Budget, BudgetInput,
   RecordingsResponse, RecordingResponse, RecordingSettings, RecordingSettingsResponse, RecordingFilters, ProjectSite,
@@ -43,7 +43,7 @@ export function useMe() {
 // which filter scope (URL param) applies to each endpoint
 const SCOPE: Record<string, FilterScope | undefined> = {
   stats: 'events', hours: 'events', totals: 'events', clicks: 'events', frustration: 'events', heatmap: 'events', scrollmap: 'events', pages: 'events', errors: 'events', 'http-errors': 'events', breakdown: 'events', 'ai-traffic': 'events',
-  vitals: 'events', geo: 'events', conversions: 'events', flows: 'events', releases: 'events', explain: 'events', services: 'spans', traces: 'spans',
+  vitals: 'events', geo: 'events', conversions: 'events', flows: 'events', topology: 'events', releases: 'events', explain: 'events', services: 'spans', traces: 'spans',
 };
 
 function q<T>(pid: string, name: string, r: TimeRange, path: string, extra: Record<string, string | number | boolean | undefined> = {}, enabled = true) {
@@ -103,6 +103,8 @@ export function useGoalFunnel(pid: string, goalId: string, r: TimeRange, steps?:
 /** User flows: pages (and in clicks mode, clicks) one after another from the entry page (or `start`), with exits and errors per step. */
 export const useFlows = (pid: string, r: TimeRange, start: string | null, steps: number, mode: FlowMode = 'pages') =>
   useQuery(q<FlowsResponse>(pid, 'flows', r, 'flows', { start: start ?? undefined, steps, mode: mode === 'clicks' ? mode : undefined }));
+/** The system's architecture: visitors, sites, services and data stores, with the traffic between them per time bucket. */
+export const useTopology = (pid: string, r: TimeRange) => useQuery(q<TopologyResponse>(pid, 'topology', r, 'topology'));
 export interface RetentionParams { from: string; to: string; period: string; start: string; return: string; split: string }
 /** Retention cohorts. Not scoped to the page filters: visitor_days hold their own 400 days, so the page picks its own range. */
 export const useRetention = (pid: string, p: RetentionParams) => useQuery({

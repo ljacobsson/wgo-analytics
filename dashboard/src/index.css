@@ -237,3 +237,36 @@ select.field optgroup { background: var(--raised); color: var(--muted); font-sty
 .geo-callout-time { flex: none; color: var(--faint); font-variant-numeric: tabular-nums; font-size: 10.5px; }
 .geo-map .maplibregl-ctrl-attrib.maplibregl-compact, .geo-map .maplibregl-ctrl-attrib.maplibregl-compact-show { background-color: color-mix(in srgb, var(--raised) 85%, transparent); color: var(--faint); }
 .geo-callout-compact { width: 196px; }
+
+/* Architecture map (architecture/TopologyMap.tsx). Dark in both themes: the glow needs a dark surface. A node's
+   --c is its role colour and --g (0–1) how busy it is right now. */
+.topo-surface {
+  background:
+    radial-gradient(900px 520px at 18% 8%, rgba(152,135,239,0.11), transparent 62%),
+    radial-gradient(820px 520px at 88% 96%, rgba(0,168,136,0.08), transparent 62%),
+    radial-gradient(rgba(255,255,255,0.075) 1px, transparent 1.3px) 0 0 / 22px 22px,
+    #08080d;
+}
+.topo-node {
+  background: linear-gradient(180deg, rgba(255,255,255,0.065), rgba(255,255,255,0.02)), rgba(12,12,19,0.88);
+  border: 1px solid color-mix(in srgb, var(--c) calc(18% + var(--g) * 52%), rgba(255,255,255,0.08));
+  box-shadow:
+    0 0 calc(4px + var(--g) * 38px) calc(var(--g) * 3px) color-mix(in srgb, var(--c) calc(var(--g) * 55%), transparent),
+    inset 0 1px 0 rgba(255,255,255,0.07),
+    0 8px 24px -10px rgba(0,0,0,0.8);
+  backdrop-filter: blur(10px);
+}
+.topo-node:hover { border-color: color-mix(in srgb, var(--c) 80%, transparent); }
+.topo-node:focus-visible { outline: 2px solid var(--c); outline-offset: 2px; }
+.topo-selected { border-color: var(--c); box-shadow: 0 0 0 1px var(--c), 0 0 42px 2px color-mix(in srgb, var(--c) 50%, transparent), inset 0 1px 0 rgba(255,255,255,0.08); }
+.topo-icon {
+  color: var(--c);
+  background: radial-gradient(circle at 30% 25%, color-mix(in srgb, var(--c) 38%, transparent), color-mix(in srgb, var(--c) 12%, transparent));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c) 40%, transparent), 0 0 calc(var(--g) * 18px) color-mix(in srgb, var(--c) 60%, transparent);
+}
+.topo-ping { animation: topo-ping 2s cubic-bezier(.2,.6,.3,1) infinite; box-shadow: 0 0 0 0 var(--c); }
+@keyframes topo-ping { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--c) 70%, transparent); } 100% { box-shadow: 0 0 0 12px transparent; } }
+.topo-failing:not(.topo-selected) { border-color: color-mix(in srgb, #f87171 70%, transparent); box-shadow: 0 0 28px -2px rgba(248,113,113,0.45), inset 0 1px 0 rgba(255,255,255,0.07); }
+.topo-ghost { background: rgba(255,255,255,0.015); border: 1px dashed rgba(255,255,255,0.24); box-shadow: none; backdrop-filter: none; }
+.topo-ghost .topo-icon { color: #8d8c9c; background: rgba(255,255,255,0.04); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.1); }
+@media (prefers-reduced-motion: reduce) { .topo-ping { animation: none; } }

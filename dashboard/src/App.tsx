@@ -31,6 +31,7 @@ import { SurveysPage } from './pages/Surveys';
 import { SiteReviewPage } from './pages/SiteReview';
 import { GoalFunnelPage } from './pages/GoalFunnel';
 import { TracesPage } from './pages/Traces';
+import { ArchitecturePage } from './pages/Architecture';
 import { LogsPage } from './pages/Logs';
 import { MetricsPage } from './pages/Metrics';
 import { SettingsPage } from './pages/Settings';
@@ -93,6 +94,7 @@ function Authed({ email }: { email: string }) {
       case 'retention': return <RetentionPage />;
       case 'surveys': return <SurveysPage sub={sub} />;
       case 'triggers': return <TriggersPage />;
+      case 'architecture': return <ArchitecturePage />;
       case 'traces': return <TracesPage traceId={sub ?? null} />;
       case 'logs': return <LogsPage />;
       case 'metrics': return <MetricsPage />;

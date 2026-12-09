@@ -28,6 +28,7 @@ export const PAGES: PageDef[] = [
   { id: 'releases', label: 'Releases', group: 'Reliability', key: 'd', icon: 'releases' },
   { id: 'uptime', label: 'Uptime', group: 'Reliability', key: 'u', icon: 'uptime' },
   { id: 'lighthouse', label: 'Lighthouse', group: 'Reliability', key: 'x', icon: 'lighthouse' },
+  { id: 'architecture', label: 'Architecture', group: 'Observability', key: 'z', icon: 'architecture' },
   { id: 'traces', label: 'Traces', group: 'Observability', key: 't', icon: 'traces' },
   { id: 'logs', label: 'Logs', group: 'Observability', key: 'g', icon: 'logs' },
   { id: 'metrics', label: 'Metrics', group: 'Observability', key: 'm', icon: 'metrics' },

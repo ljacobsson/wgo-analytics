@@ -7,6 +7,7 @@ import * as REL from './releases';
 import * as EX from './explain';
 import * as QY from './query';
 import * as AIT from './aiTraffic';
+import * as TOPO from './topology';
 
 type Q = Record<string, string | undefined>;
 export type ProjectRoute = (pid: string, q: Q, rest: string[]) => Promise<unknown>;
@@ -37,6 +38,7 @@ export const READ_ROUTES: Record<string, ProjectRoute> = {
   flows: (pid, q) => FL.flows(pid, q),
   traces: (pid, q, rest) => (rest[0] ? A.trace(pid, rest[0], q) : A.traces(pid, q)),
   services: (pid, q) => A.services(pid, q),
+  topology: (pid, q) => TOPO.topology(pid, q),
   logs: (pid, q) => A.logs(pid, q),
   releases: (pid, q) => REL.releases(pid, q),
   explain: (pid, q) => EX.explain(pid, q),

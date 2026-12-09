@@ -208,6 +208,31 @@ describe('trace propagation', () => {
     expect(new Headers(init.headers).get('x-app')).toBe('1')
   })
 
+  it('starts the trace id with the event that caused the request: a recent click, else the pageview', async () => {
+    const f = appFetch(200)
+    A.init(cfg({ autocapture: { ...on, pageviews: true, clicks: true } }))
+    const traceOf = async (path: string) => {
+      await fetch(`${location.origin}${path}`)
+      return TP.exec(sent(f, `${location.origin}${path}`)!)![1]
+    }
+    const hex = (id: string) => id.replace(/-/g, '').slice(0, 16)
+    const t1 = await traceOf('/on-load')
+    const t2 = await traceOf('/on-load-2')
+    document.body.innerHTML = '<button id="buy">Buy</button>'
+    document.getElementById('buy')!.click()
+    const t3 = await traceOf('/after-click')
+    vi.advanceTimersByTime(2000)
+    const t4 = await traceOf('/later')
+    await A.flush()
+    const evs = eventsOf(f)
+    const pv = evs.find((e) => e.t === 'pageview')!, click = evs.find((e) => e.t === 'click')!
+    expect(t1.slice(0, 16)).toBe(hex(pv.id))
+    expect(t3.slice(0, 16)).toBe(hex(click.id))
+    expect(t4.slice(0, 16)).toBe(hex(pv.id))
+    // still unique per request
+    expect(new Set([t1, t2, t4]).size).toBe(3)
+  })
+
   it('leaves cross-origin requests alone unless their origin is listed', async () => {
     const f = appFetch(200)
     A.init(cfg({ autocapture: on, traceOrigins: ['https://api.partner.test', /^https:\/\/svc\d\.test\//] }))

@@ -90,6 +90,9 @@ next to your web analytics, in the same project.
   and split a series by any attribute.
 - 🧵 Each trace opens as a span waterfall. Logs can be filtered by severity, service and text, and link to
   their trace.
+- 🗺️ An architecture map of your system, drawn from what it sends: visitors, your sites, services, databases,
+  queues and external APIs. Lines glow with the traffic at any moment in the range, and each one says which clicks
+  and pageviews caused it, down to the database query. Play the range back, or follow one click through the system.
 - 📦 OTLP over HTTP, as protobuf or JSON, gzipped or not.
 
 ```sh

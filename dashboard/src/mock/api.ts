@@ -5,6 +5,7 @@ import type { ClickAlias, ClickAliasInput, Device, Goal, GoalInput, Kiosk, Kiosk
 import * as D from './data';
 import { funnel } from './funnel';
 import * as FLOWS from './flows';
+import * as TOPO from './topology';
 import { hex } from './rng';
 import * as F from './filters';
 import * as REC from './recordings';
@@ -694,6 +695,7 @@ export function handleApi(method: string, url: URL, body: unknown, email: string
     }
     case 'events': return D.events({ from, to, before: qp('before') ? Date.parse(qp('before')!) : undefined, type: qp('type'), q: qp('q'), sessionId: qp('sessionId'), fingerprint: qp('fingerprint'), filters: F.parse(qp('filters')), located: qp('located') === '1', lat: qp('lat') ? Number(qp('lat')) : undefined, lon: qp('lon') ? Number(qp('lon')) : undefined, limit });
     case 'services': return D.services(from, to);
+    case 'topology': return TOPO.topology(from, to);
     case 'traces':
       if (parts[3]) return D.browserTrace(parts[3]) ?? { spans: D.genTrace(D.slotOf(parts[3])) };
       return D.traces({ from, to, service: qp('service'), minDurationMs: qp('minDurationMs') ? Number(qp('minDurationMs')) : undefined, errorsOnly: qp('errorsOnly') === '1', q: qp('q'), limit });

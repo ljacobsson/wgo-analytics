@@ -730,6 +730,58 @@ export interface FlowsResponse {
   exitPages: FlowExitPage[]; // top 10 by exits
 }
 
+// GET /api/projects/{pid}/topology?from&to[&filters][&bots][&dev]
+//   The monitored system as a graph: visitors → the website(s) → backend services → databases, queues and external
+//   APIs, with the traffic between them in time buckets. Spans join to the pageview or click that caused them
+//   through the trace id (the web SDK starts it with that event's id), so every edge, down to the database, says
+//   which visitor actions sent its traffic. Filters (events scope) choose the website traffic.
+export type TopologyNodeKind = 'visitors' | 'web' | 'callers' | 'service' | 'database' | 'queue' | 'external';
+export interface TopologyNode {
+  id: string; // 'visitors', 'web:{host}', 'callers', 'svc:{service}', 'db:{system}:{name}', 'mq:{system}:{dest}', 'ext:{host}'
+  kind: TopologyNodeKind;
+  label: string;
+  sub: string | null; // e.g. the database name, a queue's destination
+  calls: number; // requests it received (visitors: sessions; web: pageviews and clicks)
+  errors: number;
+}
+/** 'pageview' and 'click' are visitor actions; 'request' is a trace's entry span when no visitor action started it. */
+export type TopologyTriggerType = 'pageview' | 'click' | 'request';
+export interface TopologyTrigger {
+  type: TopologyTriggerType;
+  key: string; // path, click selector or span name
+  label: string; // path, click alias/name/text, span name
+  page: string | null; // clicks: the page it's most clicked on
+  count: number;
+  errors: number;
+  series: number[]; // per bucket
+}
+export interface TopologyEdge {
+  id: string; // `${source}>${target}`
+  source: string;
+  target: string;
+  count: number;
+  errors: number;
+  avgMs: number | null; // mean duration of the calls (spans), null for visitor → website
+  series: number[]; // per bucket
+  errorSeries: number[];
+  triggers: TopologyTrigger[]; // top TOPOLOGY_TRIGGERS by count; the rest are summed in `otherTriggers`
+  otherTriggers: number;
+  operations: Array<{ name: string; count: number }>; // top 5: routes, span names, queries
+}
+export const TOPOLOGY_TRIGGERS = 8;
+export interface TopologyResponse {
+  from: string;
+  to: string;
+  bucketMs: number;
+  buckets: number;
+  nodes: TopologyNode[];
+  edges: TopologyEdge[];
+  backend: boolean; // any spans in the range
+  backendEver: boolean; // any spans in the project's stored data (false: OpenTelemetry isn't set up)
+  linked: number; // traces started by a pageview or click
+  unlinked: number; // traces nothing on the website started (other callers, or an older web SDK)
+}
+
 // GET /api/projects/{pid}/stats?from&to[&compare=0]
 //   Ranges of 3+ days (or reaching past the project's retention) without filters are served from hourly
 //   rollups: buckets of 1h or more, sessions/users are HyperLogLog estimates (about ±2%).

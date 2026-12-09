@@ -91,7 +91,7 @@ if [ "$FRONTEND_ONLY" = false ]; then
   npm run typecheck
   npx vitest run --exclude 'test/integration.*'
   # SAM's esbuild builder looks for esbuild on PATH; use the project's own (a devDependency)
-  PATH="$ROOT/backend/node_modules/.bin:$PATH" sam build
+  PATH="$ROOT/backend/node_modules/.bin:$PATH" sam build --parallel --cached
 
   overrides=()
   [ -n "$CUSTOM_DOMAIN" ] && overrides+=("CustomDomain=$CUSTOM_DOMAIN" "CertificateArn=$CERTIFICATE_ARN")

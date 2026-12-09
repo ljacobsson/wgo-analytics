@@ -13,6 +13,9 @@ import { ls, matchesAny, memoryStore, on, uuid } from './util'
 import { unit } from './replay/sample'
 import { campaignOf } from './campaign'
 
+/** A request this soon after a click counts as caused by it (see traceparent). */
+const CAUSE_MS = 1500
+
 function resolve(c: Config): ResolvedConfig {
   const a = c.autocapture || {}
   return {
@@ -69,6 +72,9 @@ export class Client {
   /** @internal the survey WGO.showSurvey() asked for while wgo-surveys.js was loading */
   want?: string
   private svLoading = false
+  /** what the page's requests are attributed to (see traceparent): this page's pageview id, and the last click's id and time */
+  private pv?: string
+  private ck?: [string, number]
 
   constructor(config: Config) {
     const cfg = (this.cfg = resolve(config))
@@ -173,12 +179,18 @@ export class Client {
   /**
    * W3C trace context ids for one of the page's requests: same-origin ones, and those matching `traceOrigins`. A
    * cross-origin header triggers a CORS preflight the API has to allow, so other origins are opt-in.
+   *
+   * The trace id's first 8 bytes are those of the event that caused the request: a click in the last CAUSE_MS, else
+   * this page's pageview. The backend joins a trace to that event by them (lib/topology.ts). The last 8 bytes stay
+   * random, so ids stay unique and W3C's random flag (rightmost 7 bytes random) holds.
    */
   private traceparent(u: string): [string, string] | null {
     const c = this.cfg
     try { if (!c.tracePropagation || (new URL(u).origin !== location.origin && !matchesAny(c.traceOrigins, u))) return null } catch { return null }
+    const k = this.ck && Date.now() - this.ck[1] <= CAUSE_MS ? this.ck[0] : this.pv
     // random v4 uuids: never all zeros, as W3C requires
-    return [uuid().replace(/-/g, ''), uuid().replace(/-/g, '').slice(16)]
+    const r = uuid().replace(/-/g, '')
+    return [(k ? k.replace(/-/g, '') : r).slice(0, 16) + r.slice(16), uuid().replace(/-/g, '').slice(16)]
   }
 
   /** @internal */
@@ -212,6 +224,7 @@ export class Client {
         e = r
       }
       this.transport.push(e, o.priority || t === 'error' || t === 'http_error')
+      if (!of) t === 'pageview' ? (this.pv = e.id, this.ck = undefined) : t === 'click' && (this.ck = [e.id, e.ts])
       this.subs.forEach((f) => { try { f(e) } catch { /* the recorder must not break tracking */ } })
       if (this.ev && this.ev.push(e) > 20) this.ev.shift()
       return e
