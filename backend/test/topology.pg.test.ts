@@ -23,7 +23,7 @@ d('system topology (PostgreSQL)', async () => {
   const { writeRows } = await import('../src/lib/store/write');
   const { SCHEMA_STATEMENTS } = await import('../src/lib/schema');
   const { normalizeBatch } = await import('../src/lib/events');
-  const { topology } = await import('../src/lib/topology');
+  const { topology, topologyGroups, setTopologyGroup } = await import('../src/lib/topology');
 
   const pid = randomUUID();
   const now = Date.now();
@@ -86,8 +86,15 @@ d('system topology (PostgreSQL)', async () => {
       // a database reported as a service of its own
       span(tr, c, 'postgres', 'UPDATE carts', 3, t0 + 5104, { 'db.system': 'postgresql' });
     }
-    // nothing on the website started this one
-    span(hex(), null, 'gateway', 'GET /health', 2, t0 + 7000);
+    // nothing on the website started this one: uploads to two S3 buckets and a DynamoDB lookup (AWS SDK spans)
+    {
+      const tr = hex();
+      const g = span(tr, null, 'gateway', 'GET /health', 2, t0 + 7000);
+      const s3 = (bucket: string | null, at: number) =>
+        span(tr, g, 'gateway', 'S3.PutObject', 3, at, { 'rpc.system': 'aws-api', 'rpc.service': 'S3', 'rpc.method': 'PutObject', ...(bucket ? { 'aws.s3.bucket': bucket } : {}) });
+      s3('invoices', t0 + 7001); s3('invoices', t0 + 7002); s3('avatars', t0 + 7003); s3(null, t0 + 7004);
+      span(tr, g, 'gateway', 'DynamoDB.GetItem', 3, t0 + 7005, { 'rpc.system': 'aws-api', 'rpc.service': 'DynamoDB', 'db.system': 'dynamodb', 'aws.dynamodb.table_names': ['users'] });
+    }
     await writeRows('spans', spans);
     res = await topology(pid, range);
   });
@@ -106,10 +113,13 @@ d('system topology (PostgreSQL)', async () => {
       'svc:catalog': 'service:catalog',
       'svc:cart': 'service:cart',
       'svc:postgres': 'service:postgres',
-      'db:postgresql:shop': 'database:PostgreSQL/shop',
-      'mq:kafka:orders': 'queue:Kafka/orders',
+      'db:postgresql#shop': 'database:shop/PostgreSQL',
+      'mq:kafka#orders': 'queue:orders/Kafka',
       'ext:api.stripe.com': 'external:api.stripe.com',
+      'rpc:aws-api:S3': 'external:S3/aws-api',
+      'db:dynamodb': 'database:DynamoDB',
     });
+    expect(res.nodes.find((n) => n.id === 'rpc:aws-api:S3')).toMatchObject({ depType: 'rpc:aws-api:S3', calls: 4 });
     expect(res.nodes.find((n) => n.id === 'visitors')?.calls).toBe(3);
     expect(res.backend).toBe(true);
     expect(res.linked).toBe(4);
@@ -125,13 +135,13 @@ d('system topology (PostgreSQL)', async () => {
   it('links every edge of a trace to the action that started it', () => {
     expect(triggers('web:shop.test>svc:gateway')).toEqual(['pageview:/products=3', 'click:Add to cart button=1']);
     expect(triggers('svc:gateway>svc:catalog')).toEqual(['pageview:/products=3']);
-    expect(triggers('svc:catalog>db:postgresql:shop')).toEqual(['pageview:/products=3']);
+    expect(triggers('svc:catalog>db:postgresql#shop')).toEqual(['pageview:/products=3']);
     expect(triggers('svc:cart>ext:api.stripe.com')).toEqual(['click:Add to cart button=1']);
     expect(triggers('callers>svc:gateway')).toEqual(['request:GET /health=1']);
     expect(edge('svc:cart>ext:api.stripe.com')).toMatchObject({ count: 1, errors: 1, avgMs: 20 });
     expect(edge('web:shop.test>svc:gateway')).toMatchObject({ count: 4, errors: 1 });
-    expect(edge('svc:catalog>db:postgresql:shop')?.operations).toEqual([{ name: 'SELECT', count: 3 }]);
-    expect(edge('svc:cart>mq:kafka:orders')?.count).toBe(1);
+    expect(edge('svc:catalog>db:postgresql#shop')?.operations).toEqual([{ name: 'SELECT', count: 3 }]);
+    expect(edge('svc:cart>mq:kafka#orders')?.count).toBe(1);
     expect(res.edges.find((e) => e.source === 'svc:postgres')).toBeUndefined();
     expect(edge('svc:cart>svc:postgres')?.count).toBe(1);
   });
@@ -142,6 +152,45 @@ d('system topology (PostgreSQL)', async () => {
     expect(e.series.reduce((a, b) => a + b, 0)).toBe(4);
     const b = Math.floor((now - 1800_000 - Date.parse(res.from)) / res.bucketMs);
     expect(e.series[b]).toBeGreaterThan(0);
+  });
+
+  it('lists the kinds of dependency with the attributes that could split them', async () => {
+    const g = await topologyGroups(pid, range);
+    expect(g.types.map((t) => `${t.type}=${t.spans}`)).toEqual(['db:postgresql=4', 'rpc:aws-api:S3=4', 'db:dynamodb=1', 'mq:kafka=1']);
+    const s3 = g.types.find((t) => t.type === 'rpc:aws-api:S3')!;
+    expect(s3).toMatchObject({ kind: 'external', label: 'S3', sub: 'aws-api', attribute: null, defaultAttribute: null });
+    // the bucket splits well (2 values, on most calls); the method has one value; the kind's own keys aren't offered
+    expect(s3.attributes.map((a) => `${a.key}:${a.spans}/${a.values}`)).toEqual(['aws.s3.bucket:3/2', 'rpc.method:4/1']);
+    expect(g.types.find((t) => t.type === 'db:postgresql')).toMatchObject({ label: 'PostgreSQL', defaultAttribute: 'db.namespace' });
+  });
+
+  it('splits a kind into a node per value of the chosen attribute, and back', async () => {
+    let g = await setTopologyGroup(pid, 'me@x.test', { type: 'rpc:aws-api:S3', attribute: 'aws.s3.bucket' }, range);
+    expect(g.types.find((t) => t.type === 'rpc:aws-api:S3')).toMatchObject({ attribute: 'aws.s3.bucket', updatedBy: 'me@x.test' });
+    // an array attribute counts by its first element
+    await setTopologyGroup(pid, 'me@x.test', { type: 'db:dynamodb', attribute: 'aws.dynamodb.table_names' }, range);
+    // a database split by host instead of name
+    await setTopologyGroup(pid, 'me@x.test', { type: 'db:postgresql', attribute: 'db.operation' }, range);
+    const split = await topology(pid, range);
+    const deps = Object.fromEntries(split.nodes.filter((n) => n.depType).map((n) => [n.id, `${n.label}/${n.sub}=${n.calls}`]));
+    expect(deps).toEqual({
+      'rpc:aws-api:S3#invoices': 'invoices/S3=2',
+      'rpc:aws-api:S3#avatars': 'avatars/S3=1',
+      'rpc:aws-api:S3#(none)': 'S3/No aws.s3.bucket=1',
+      'db:dynamodb#users': 'users/DynamoDB=1',
+      'db:postgresql#SELECT': 'SELECT/PostgreSQL=3',
+      'mq:kafka#orders': 'orders/Kafka=1',
+    });
+    expect(split.edges.find((e) => e.id === 'svc:gateway>rpc:aws-api:S3#invoices')?.operations).toEqual([{ name: 'PutObject', count: 2 }]);
+
+    g = await setTopologyGroup(pid, 'me@x.test', { type: 'rpc:aws-api:S3', attribute: null }, range);
+    expect(g.types.find((t) => t.type === 'rpc:aws-api:S3')?.attribute).toBeNull();
+    expect((await topology(pid, range)).nodes.some((n) => n.id === 'rpc:aws-api:S3')).toBe(true);
+  });
+
+  it('rejects malformed choices', async () => {
+    await expect(setTopologyGroup(pid, 'x', { type: 'S3', attribute: 'a' }, range)).rejects.toThrow(/type must be/);
+    await expect(setTopologyGroup(pid, 'x', { type: 'db:postgresql', attribute: ' ' }, range)).rejects.toThrow(/attribute must be/);
   });
 
   it('says whether the backend ever sent spans', async () => {

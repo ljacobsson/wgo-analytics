@@ -1,10 +1,12 @@
 import {
-  TOPOLOGY_TRIGGERS, type TopologyEdge, type TopologyNode, type TopologyNodeKind, type TopologyResponse, type TopologyTrigger, type TopologyTriggerType,
+  TOPOLOGY_GROUP_NODES, TOPOLOGY_TRIGGERS, type TopologyEdge, type TopologyGroupAttr, type TopologyGroupInput, type TopologyGroupsResponse, type TopologyGroupType, type TopologyNode, type TopologyNodeKind, type TopologyResponse, type TopologyTrigger, type TopologyTriggerType,
 } from '../contract';
 import { parseRange } from './analytics';
 import { aliasMap } from './clickAliases';
-import { filtersFrom } from './filters';
+import { filtersFrom, jsonPath } from './filters';
 import { projectRetention } from './retention';
+import { query } from './db';
+import { HttpError } from './http';
 import { rawQuery } from './store/duck';
 
 /**
@@ -44,25 +46,58 @@ export function topologyBuckets(fromMs: number, toMs: number): { bucketMs: numbe
  * - o: span edge a → d, operation tk; n = calls (top OPERATIONS per edge)
  * - t: span edge a → d, trigger (tt, tk) or NULL for the rest, bucket b; n = calls, e = errors
  * - l: n = traces a pageview or click started, e = traces nothing on the website started
+ * - n: dependency node a: tt = its kind of dependency (DepType), tk = the value of the grouping attribute (or NULL)
  */
 export interface TopologyRow {
-  kind: 'v' | 'h' | 'w' | 'c' | 'b' | 'o' | 't' | 'l';
+  kind: 'v' | 'h' | 'w' | 'c' | 'b' | 'o' | 't' | 'l' | 'n';
   a: string | null; d: string | null; tt: string | null; tk: string | null; p: string | null;
   b: number | null; n: number; e: number | null; ms: number | null;
 }
 
-const jp = (k: string) => `json_extract_string(s.attributes, '$."${k}"')`;
+const jp = (k: string, t = 's') => `json_extract_string(${t}.attributes, '$."${k}"')`;
 const host = (col: string) => `nullif(regexp_extract(${col}, '^[a-zA-Z][a-zA-Z0-9+.-]*://([^/?#:]+)', 1), '')`;
 const bucketSql = (col: string, fromMs: number, bucketMs: number, buckets: number) =>
   `least(greatest(floor((epoch_ms(${col}) - ${fromMs}) / ${bucketMs}), 0), ${buckets - 1})::int`;
 
-/** Where a client or producer span goes: a database, a queue or an external host (NULL: nowhere we can name). */
-const DEP_ID = `CASE
-  WHEN ${jp('db.system')} IS NOT NULL THEN 'db:' || ${jp('db.system')} || ':' || coalesce(${jp('db.namespace')}, ${jp('db.name')}, '')
-  WHEN ${jp('messaging.system')} IS NOT NULL THEN 'mq:' || ${jp('messaging.system')} || ':' || coalesce(${jp('messaging.destination.name')}, ${jp('messaging.destination')}, '')
-  WHEN s.kind = 3 THEN 'ext:' || coalesce(${jp('peer.service')}, ${jp('server.address')}, ${jp('net.peer.name')}, ${host(`coalesce(${jp('url.full')}, ${jp('http.url')})`)})
+/**
+ * The kind of dependency a client or producer span calls, by the OpenTelemetry conventions: 'db:{db.system}',
+ * 'mq:{messaging.system}' or 'rpc:{rpc.system}:{rpc.service}' (an AWS SDK call to S3 is 'rpc:aws-api:S3'). NULL: a
+ * plain HTTP call, named by its host instead.
+ */
+const DEP_TYPE = `CASE
+  WHEN ${jp('db.system')} IS NOT NULL THEN 'db:' || ${jp('db.system')}
+  WHEN ${jp('messaging.system')} IS NOT NULL THEN 'mq:' || ${jp('messaging.system')}
+  WHEN ${jp('rpc.system')} IS NOT NULL THEN 'rpc:' || ${jp('rpc.system')} || ':' || coalesce(${jp('rpc.service')}, '')
 END`;
-const DEP_OP = `coalesce(${jp('db.operation.name')}, ${jp('db.operation')}, ${jp('messaging.operation')}, s.name)`;
+/** The attributes that define a kind: never offered for splitting it (they have one value). */
+const TYPE_KEYS = new Set(['db.system', 'messaging.system', 'rpc.system', 'rpc.service']);
+const EXT_HOST = `coalesce(${jp('peer.service', 'd')}, ${jp('server.address', 'd')}, ${jp('net.peer.name', 'd')}, ${host(`coalesce(${jp('url.full', 'd')}, ${jp('http.url', 'd')})`)})`;
+const DEP_OP = `coalesce(${jp('db.operation.name')}, ${jp('db.operation')}, ${jp('messaging.operation')}, ${jp('rpc.method')}, s.name)`;
+/** What splits a kind without a saved choice: databases by name, queues by destination; RPC services stay one node. */
+export const DEFAULT_GROUP: Record<'db' | 'mq', string[]> = { db: ['db.namespace', 'db.name'], mq: ['messaging.destination.name', 'messaging.destination'] };
+const NONE = '(none)';
+const OTHER = '(other)';
+
+/**
+ * The value that splits a dependency into nodes (gv), from the project's choices (`rules`: kind → attribute) or the
+ * defaults. An array attribute (aws.dynamodb.table_names) counts by its first element; a span without the chosen
+ * attribute gets NONE.
+ */
+function groupSql(rules: Map<string, string>, params: unknown[]): string {
+  const cases = [...rules].map(([type, attr]) => {
+    const t = `$${params.push(type)}`, first = `$${params.push(jsonPath([attr]) + '[0]')}`, whole = `$${params.push(jsonPath([attr]))}`;
+    return `WHEN d.dtype = ${t} THEN coalesce(json_extract_string(d.attributes, ${first}), json_extract_string(d.attributes, ${whole}), '${NONE}')`;
+  });
+  const def = (k: 'db' | 'mq') => `coalesce(${DEFAULT_GROUP[k].map((a) => jp(a, 'd')).join(', ')})`;
+  return `CASE ${cases.join(' ')} WHEN d.dtype LIKE 'db:%' THEN ${def('db')} WHEN d.dtype LIKE 'mq:%' THEN ${def('mq')} END`;
+}
+
+/** The saved choices: kind of dependency → attribute. */
+async function groupRules(pid: string): Promise<Map<string, string>> {
+  const rows = await query<{ dep_type: string; attribute: string }>('SELECT dep_type, attribute FROM topology_groups WHERE project_id = $1 LIMIT $2', [pid, MAX_RULES]);
+  return new Map(rows.map((r) => [r.dep_type, r.attribute]));
+}
+const MAX_RULES = 200;
 
 export async function topology(pid: string, p: Record<string, string | undefined>): Promise<TopologyResponse> {
   const r = parseRange(p, 3600_000);
@@ -97,6 +132,9 @@ export async function topology(pid: string, p: Record<string, string | undefined
   );
 
   // spans: edges, each attributed to what started its trace
+  const rules = await groupRules(pid);
+  const spanParams: unknown[] = [pid, r.from, r.to, look];
+  const GV = groupSql(rules, spanParams);
   const spans = rawQuery<TopologyRow>(pid, { from: look, to: r.to },
     `WITH sp AS (
        SELECT trace_id, span_id, parent_span_id, service, name, kind, status_code = 2 AS err, duration_ms, start_time, attributes, ${B('start_time')} AS b
@@ -113,7 +151,15 @@ export async function topology(pid: string, p: Record<string, string | undefined
               FROM (SELECT trace_id, arg_min(name, start_time) AS name FROM lk WHERE NOT hp GROUP BY trace_id) n
               LEFT JOIN ev e ON e.k = substr(n.trace_id, 1, 16)),
      -- client and producer spans that end in this service: where they go
-     dp AS (SELECT s.service, s.trace_id, s.b, s.err, s.duration_ms, ${DEP_ID} AS dep, ${DEP_OP} AS dop FROM lk s WHERE s.kind IN (3, 4) AND NOT s.hc),
+     d0 AS (SELECT s.service, s.trace_id, s.b, s.err, s.duration_ms, s.kind, s.attributes, ${DEP_TYPE} AS dtype, ${DEP_OP} AS dop
+              FROM lk s WHERE s.kind IN (3, 4) AND NOT s.hc),
+     d1 AS (SELECT d.*, ${GV} AS gv, CASE WHEN d.dtype IS NULL AND d.kind = 3 THEN ${EXT_HOST} END AS xh FROM d0 d),
+     -- a kind splits into its busiest TOPOLOGY_GROUP_NODES values; the rest share one node
+     gr AS (SELECT dtype, gv, row_number() OVER (PARTITION BY dtype ORDER BY count(*) DESC, gv) AS r FROM d1 WHERE dtype IS NOT NULL AND gv IS NOT NULL GROUP BY dtype, gv),
+     dp AS (SELECT d.service, d.trace_id, d.b, d.err, d.duration_ms, d.dop, d.dtype, g.gv,
+                   CASE WHEN d.dtype IS NOT NULL THEN d.dtype || coalesce('#' || g.gv, '') WHEN d.xh IS NOT NULL THEN 'ext:' || d.xh END AS dep
+              FROM d1 d LEFT JOIN (SELECT dtype, gv AS raw, CASE WHEN r <= ${TOPOLOGY_GROUP_NODES} THEN gv ELSE '${OTHER}' END AS gv FROM gr) g
+                ON g.dtype = d.dtype AND g.raw = d.gv),
      ed AS (
        SELECT CASE WHEN s.hp THEN 'svc:' || s.psvc WHEN t.etype IS NOT NULL THEN 'web:' || t.host ELSE 'callers' END AS a,
               'svc:' || s.service AS d, s.name AS op, s.trace_id, s.b, s.err, s.duration_ms
@@ -122,7 +168,8 @@ export async function topology(pid: string, p: Record<string, string | undefined
        SELECT 'svc:' || service, dep, dop, trace_id, b, err, duration_ms FROM dp
         WHERE dep IS NOT NULL
           -- a database that reports spans as a service of its own ("postgres") is already a service edge
-          AND (dep LIKE 'ext:%' OR (strpos(lower(split_part(dep, ':', 2)), lower(service)) = 0 AND strpos(lower(service), lower(split_part(dep, ':', 2))) = 0))),
+          AND (dtype IS NULL OR dtype LIKE 'rpc:%'
+               OR (strpos(lower(split_part(dtype, ':', 2)), lower(service)) = 0 AND strpos(lower(service), lower(split_part(dtype, ':', 2))) = 0))),
      et AS (SELECT ed.*, coalesce(t.etype, 'request') AS tt, t.tk FROM ed LEFT JOIN tr t ON t.trace_id = ed.trace_id),
      top AS (SELECT a, d, tt, tk, row_number() OVER (PARTITION BY a, d ORDER BY count(*) DESC, tk) AS r FROM et GROUP BY a, d, tt, tk),
      op AS (SELECT a, d, op, count(*)::int AS n, row_number() OVER (PARTITION BY a, d ORDER BY count(*) DESC, op) AS r FROM ed GROUP BY a, d, op)
@@ -132,12 +179,13 @@ export async function topology(pid: string, p: Record<string, string | undefined
      UNION ALL (SELECT 't', et.a, et.d, CASE WHEN top.r <= ${TOPOLOGY_TRIGGERS} THEN et.tt END, CASE WHEN top.r <= ${TOPOLOGY_TRIGGERS} THEN et.tk END, NULL,
                        et.b, count(*)::int, count(*) FILTER (WHERE et.err)::int, NULL
                   FROM et JOIN top ON top.a = et.a AND top.d = et.d AND top.tt = et.tt AND top.tk IS NOT DISTINCT FROM et.tk GROUP BY ALL)
-     UNION ALL (SELECT 'l', NULL, NULL, NULL, NULL, NULL, NULL, count(*) FILTER (WHERE etype IS NOT NULL)::int, count(*) FILTER (WHERE etype IS NULL)::int, NULL FROM tr)`,
-    [pid, r.from, r.to, look],
+     UNION ALL (SELECT 'l', NULL, NULL, NULL, NULL, NULL, NULL, count(*) FILTER (WHERE etype IS NOT NULL)::int, count(*) FILTER (WHERE etype IS NULL)::int, NULL FROM tr)
+     UNION ALL (SELECT DISTINCT 'n', dep, NULL, dtype, gv, NULL, NULL, 0, NULL, NULL FROM dp WHERE dtype IS NOT NULL AND dep IN (SELECT d FROM ed))`,
+    spanParams,
   );
 
   const [webRows, spanRows, aliases] = await Promise.all([web, spans, aliasMap(pid)]);
-  const out = buildTopology([...webRows, ...spanRows], { from: r.from.toISOString(), to: r.to.toISOString(), bucketMs, buckets }, aliases);
+  const out = buildTopology([...webRows, ...spanRows], { from: r.from.toISOString(), to: r.to.toISOString(), bucketMs, buckets }, aliases, rules);
   if (!out.backend) out.backendEver = await anySpans(pid);
   return out;
 }
@@ -158,27 +206,47 @@ const DB_NAMES: Record<string, string> = {
 };
 const MQ_NAMES: Record<string, string> = { kafka: 'Kafka', rabbitmq: 'RabbitMQ', aws_sqs: 'SQS', aws_sns: 'SNS', gcp_pubsub: 'Pub/Sub', servicebus: 'Service Bus', eventhubs: 'Event Hubs', nats: 'NATS', kinesis: 'Kinesis' };
 
-/** A node for an id: its kind, label and sub-label. */
-export function describeNode(id: string): Pick<TopologyNode, 'kind' | 'label' | 'sub'> {
-  if (id === 'visitors') return { kind: 'visitors', label: 'Visitors', sub: null };
-  if (id === 'callers') return { kind: 'callers', label: 'Other callers', sub: 'API clients, jobs, apps' };
+/** How a kind of dependency is shown: "PostgreSQL", "S3" (sub "aws-api"), "Kafka". */
+export function describeType(type: string): { kind: 'database' | 'queue' | 'external'; label: string; sub: string | null } {
+  const [k, sys = '', ...svc] = type.split(':');
+  const service = svc.join(':');
+  if (k === 'db') return { kind: 'database', label: DB_NAMES[sys.toLowerCase()] ?? sys, sub: null };
+  if (k === 'mq') return { kind: 'queue', label: MQ_NAMES[sys.toLowerCase()] ?? sys, sub: null };
+  return { kind: 'external', label: service || sys, sub: service ? sys : null };
+}
+
+/**
+ * A node for an id: its kind, label and sub-label. A dependency split by an attribute (`dep`: its kind and value)
+ * is named by the value ("orders-bucket", sub "S3"); unsplit, by its kind ("S3", sub "aws-api").
+ */
+export function describeNode(id: string, dep?: { type: string; value: string | null }, rules?: Map<string, string>): Pick<TopologyNode, 'kind' | 'label' | 'sub' | 'depType'> {
+  if (id === 'visitors') return { kind: 'visitors', label: 'Visitors', sub: null, depType: null };
+  if (id === 'callers') return { kind: 'callers', label: 'Other callers', sub: 'API clients, jobs, apps', depType: null };
+  if (dep) {
+    const t = describeType(dep.type);
+    const base = { kind: t.kind, depType: dep.type };
+    if (dep.value == null) return { ...base, label: t.label, sub: t.sub };
+    if (dep.value === OTHER) return { ...base, label: t.label, sub: 'Everything else' };
+    if (dep.value === NONE) return { ...base, label: t.label, sub: `No ${rules?.get(dep.type) ?? 'value'}` };
+    // a bare number (Redis reports its database index as db.namespace) reads better next to the system: "Redis 0"
+    return { ...base, label: /^\d+$/.test(dep.value) ? `${t.label} ${dep.value}` : dep.value, sub: t.label };
+  }
   const [k, ...rest] = id.split(':');
   const name = rest.join(':');
-  if (k === 'web') return { kind: 'web', label: name === '(other)' ? 'Other sites' : name, sub: null };
-  if (k === 'svc') return { kind: 'service', label: name, sub: null };
-  if (k === 'db' || k === 'mq') {
-    const [sys, ...d] = name.split(':');
-    const dest = d.join(':') || null;
-    return { kind: k === 'db' ? 'database' : 'queue', label: (k === 'db' ? DB_NAMES : MQ_NAMES)[sys.toLowerCase()] ?? sys, sub: dest };
-  }
-  return { kind: 'external' as TopologyNodeKind, label: name, sub: null };
+  if (k === 'web') return { kind: 'web', label: name === '(other)' ? 'Other sites' : name, sub: null, depType: null };
+  if (k === 'svc') return { kind: 'service', label: name, sub: null, depType: null };
+  return { kind: 'external' as TopologyNodeKind, label: name, sub: null, depType: null };
 }
 
 interface Acc { edge: TopologyEdge; ms: number; spans: number; trig: Map<string, TopologyTrigger> }
 
 /** The response from the statements' rows. `aliases` (selector → alias) name clicks ahead of their text. */
-export function buildTopology(rows: TopologyRow[], w: { from: string; to: string; bucketMs: number; buckets: number }, aliases: Map<string, string> = new Map()): TopologyResponse {
+export function buildTopology(
+  rows: TopologyRow[], w: { from: string; to: string; bucketMs: number; buckets: number }, aliases: Map<string, string> = new Map(), rules: Map<string, string> = new Map(),
+): TopologyResponse {
   const zeros = () => new Array<number>(w.buckets).fill(0);
+  const deps = new Map<string, { type: string; value: string | null }>();
+  for (const x of rows) if (x.kind === 'n' && x.a && x.tt) deps.set(x.a, { type: x.tt, value: x.tk });
   const clicks = new Map<string, { txt: string | null; page: string | null }>();
   for (const x of rows) if (x.kind === 'c' && x.tk) clicks.set(x.tk, { txt: x.a, page: x.p });
 
@@ -240,7 +308,7 @@ export function buildTopology(rows: TopologyRow[], w: { from: string; to: string
   const nodes = new Map<string, TopologyNode>();
   const node = (id: string) => {
     let n = nodes.get(id);
-    if (!n) nodes.set(id, (n = { id, ...describeNode(id), calls: 0, errors: 0 }));
+    if (!n) nodes.set(id, (n = { id, ...describeNode(id, deps.get(id), rules), calls: 0, errors: 0 }));
     return n;
   };
   if (visitors) node('visitors').calls = visitors;
@@ -261,4 +329,72 @@ export function buildTopology(rows: TopologyRow[], w: { from: string; to: string
   out.sort((a, b) => b.count - a.count || a.id.localeCompare(b.id));
   const backend = out.some((e) => e.source !== 'visitors');
   return { from: w.from, to: w.to, bucketMs: w.bucketMs, buckets: w.buckets, nodes: [...nodes.values()], edges: out, backend, backendEver: backend, linked, unlinked };
+}
+
+// ---------------- grouping choices ----------------
+
+const MAX_ATTRS = 40;
+const TYPE_RE = /^(db|mq):[^:#]{1,100}$|^rpc:[^:#]{1,100}:[^#]{0,200}$/;
+
+/**
+ * The kinds of dependency calls in the range (plus any with a saved choice), each with the span attributes that
+ * could split it: those its calls carry, with how many calls have each and its distinct values. Attributes with a
+ * few values on most calls come first: they make good nodes.
+ */
+export async function topologyGroups(pid: string, p: Record<string, string | undefined>): Promise<TopologyGroupsResponse> {
+  const r = parseRange(p, 3600_000);
+  const [rows, saved] = await Promise.all([
+    rawQuery<{ kind: 't' | 'k'; dtype: string; key: string | null; n: number; v: number | null }>(pid, r,
+      `WITH sp AS (SELECT trace_id, span_id, parent_span_id, kind, attributes FROM spans WHERE project_id = $1 AND start_time >= $2 AND start_time < $3),
+       ch AS (SELECT DISTINCT trace_id, parent_span_id AS id FROM sp WHERE parent_span_id IS NOT NULL),
+       d AS (SELECT * FROM (SELECT ${DEP_TYPE} AS dtype, s.attributes FROM sp s LEFT JOIN ch c ON c.trace_id = s.trace_id AND c.id = s.span_id
+                              WHERE s.kind IN (3, 4) AND c.id IS NULL) x WHERE dtype IS NOT NULL),
+       k AS (SELECT dtype, unnest(json_keys(attributes)) AS key, attributes FROM d)
+       SELECT 't' AS kind, dtype, NULL::text AS key, count(*)::int AS n, NULL::int AS v FROM d GROUP BY dtype
+       UNION ALL (SELECT 'k', dtype, key, count(*)::int,
+                         count(DISTINCT json_extract_string(attributes, '$."' || replace(replace(key, '\\', '\\\\'), '"', '\\"') || '"'))::int
+                    FROM k GROUP BY dtype, key)`,
+      [pid, r.from, r.to]),
+    query<{ dep_type: string; attribute: string; updated_by: string; updated_at: Date }>('SELECT * FROM topology_groups WHERE project_id = $1 LIMIT $2', [pid, MAX_RULES]),
+  ]);
+  const types = new Map<string, TopologyGroupType>();
+  const type = (t: string) => {
+    let x = types.get(t);
+    if (!x) {
+      const k = t.split(':')[0] as 'db' | 'mq' | 'rpc';
+      types.set(t, (x = { type: t, ...describeType(t), spans: 0, attribute: null, defaultAttribute: k === 'rpc' ? null : DEFAULT_GROUP[k][0], attributes: [], updatedBy: null, updatedAt: null }));
+    }
+    return x;
+  };
+  for (const x of rows) {
+    if (x.kind === 't') type(x.dtype).spans = x.n;
+    else if (x.key && !TYPE_KEYS.has(x.key)) type(x.dtype).attributes.push({ key: x.key, spans: x.n, values: x.v ?? 0 });
+  }
+  for (const s of saved) Object.assign(type(s.dep_type), { attribute: s.attribute, updatedBy: s.updated_by, updatedAt: s.updated_at.toISOString() });
+  for (const t of types.values()) t.attributes = rankAttributes(t.attributes, t.spans).slice(0, MAX_ATTRS);
+  return { types: [...types.values()].sort((a, b) => b.spans - a.spans || a.type.localeCompare(b.type)) };
+}
+
+/** Good splitters first: on most calls, with between 2 and a map's worth of values; then by coverage and fewer values. */
+export function rankAttributes(attrs: TopologyGroupAttr[], spans: number): TopologyGroupAttr[] {
+  const good = (a: TopologyGroupAttr) => (a.values >= 2 && a.values <= TOPOLOGY_GROUP_NODES * 4 && a.spans >= spans * 0.5 ? 1 : 0);
+  return [...attrs].sort((a, b) => good(b) - good(a) || b.spans - a.spans || a.values - b.values || a.key.localeCompare(b.key));
+}
+
+/** Saves (or, with attribute null, clears) the choice for one kind of dependency. */
+export async function setTopologyGroup(pid: string, email: string, body: Partial<TopologyGroupInput>, p: Record<string, string | undefined>): Promise<TopologyGroupsResponse> {
+  const type = typeof body.type === 'string' ? body.type.trim() : '';
+  if (!TYPE_RE.test(type)) throw new HttpError(400, 'type must be db:{system}, mq:{system} or rpc:{system}:{service}');
+  const attr = body.attribute == null ? null : typeof body.attribute === 'string' ? body.attribute.trim() : '';
+  if (attr === '' || (attr && attr.length > 200)) throw new HttpError(400, 'attribute must be 1-200 characters, or null');
+  if (attr === null) await query('DELETE FROM topology_groups WHERE project_id = $1 AND dep_type = $2', [pid, type]);
+  else {
+    const [{ n }] = await query<{ n: number }>('SELECT count(*)::int AS n FROM topology_groups WHERE project_id = $1 AND dep_type <> $2', [pid, type]);
+    if (n >= MAX_RULES) throw new HttpError(400, `A project can have at most ${MAX_RULES} groupings`);
+    await query(
+      `INSERT INTO topology_groups (project_id, dep_type, attribute, updated_by, updated_at) VALUES ($1, $2, $3, $4, now())
+       ON CONFLICT (project_id, dep_type) DO UPDATE SET attribute = EXCLUDED.attribute, updated_by = EXCLUDED.updated_by, updated_at = now()`,
+      [pid, type, attr, email]);
+  }
+  return topologyGroups(pid, p);
 }

@@ -743,6 +743,7 @@ export interface TopologyNode {
   sub: string | null; // e.g. the database name, a queue's destination
   calls: number; // requests it received (visitors: sessions; web: pageviews and clicks)
   errors: number;
+  depType: string | null; // databases, queues and RPC services: the kind of dependency it is (a TopologyGroupType.type)
 }
 /** 'pageview' and 'click' are visitor actions; 'request' is a trace's entry span when no visitor action started it. */
 export type TopologyTriggerType = 'pageview' | 'click' | 'request';
@@ -781,6 +782,36 @@ export interface TopologyResponse {
   linked: number; // traces started by a pageview or click
   unlinked: number; // traces nothing on the website started (other callers, or an older web SDK)
 }
+
+// GET /api/projects/{pid}/topology-groups?from&to   -> TopologyGroupsResponse
+// PUT /api/projects/{pid}/topology-groups           <- TopologyGroupInput -> TopologyGroupsResponse
+//   How the map splits databases, queues and RPC services into nodes: per kind of dependency, the span attribute
+//   whose values become nodes (one node per S3 bucket with aws.s3.bucket). Kinds follow the OpenTelemetry
+//   conventions: 'db:{db.system}', 'mq:{messaging.system}', 'rpc:{rpc.system}:{rpc.service}'. Any member can edit.
+export interface TopologyGroupAttr {
+  key: string; // a span attribute on calls of this kind
+  spans: number; // calls in the range that have it
+  values: number; // its distinct values among them
+}
+export interface TopologyGroupType {
+  type: string;
+  kind: 'database' | 'queue' | 'external';
+  label: string; // "PostgreSQL", "S3"
+  sub: string | null; // "aws-api"
+  spans: number; // calls in the range
+  attribute: string | null; // the saved choice; null: the default
+  defaultAttribute: string | null; // what splits it without a choice (db.namespace for databases), null: one node
+  attributes: TopologyGroupAttr[]; // the candidates, most useful first
+  updatedBy: string | null;
+  updatedAt: string | null;
+}
+export interface TopologyGroupsResponse { types: TopologyGroupType[] }
+export interface TopologyGroupInput {
+  type: string;
+  attribute: string | null; // null: back to the default
+}
+/** Nodes one kind of dependency splits into at most; the quieter values share one "(other)" node. */
+export const TOPOLOGY_GROUP_NODES = 12;
 
 // GET /api/projects/{pid}/stats?from&to[&compare=0]
 //   Ranges of 3+ days (or reaching past the project's retention) without filters are served from hourly

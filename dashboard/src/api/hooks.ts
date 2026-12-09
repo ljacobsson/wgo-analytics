@@ -4,7 +4,7 @@ import type {
   Device, DeviceCreated, Kiosk, KioskConfig,
   AiProviderId, AiProviderInput, AiProviderTest, AiSearchInstall, AiTrafficReport, BreakdownRow, ClickRow, ErrorGroup, EventsResponse, GeoResponse, HttpErrorGroup, LogsResponse, Me, Member, MetricInfo,
   MetricSeriesResponse, PageRow, Project, ServiceRow, StatsResponse, Totals, TraceResponse, TraceSummary, VitalsResponse, FieldsResponse, FieldValuesResponse, FilterScope, SlackIntegration, SlackChannel, Destination, DestinationInput, DestinationLevel, Trigger, TriggerInput, TriggerTestResult, SlackSetup, SlackTemplate, SlackWorkspace,
-  SavedView, SavedViewInput, Goal, GoalInput, GoalStep, GoalFunnel, FlowMode, FlowsResponse, TopologyResponse, ConversionsResponse, ClickAlias, RetentionResponse,
+  SavedView, SavedViewInput, Goal, GoalInput, GoalStep, GoalFunnel, FlowMode, FlowsResponse, TopologyResponse, TopologyGroupsResponse, TopologyGroupInput, ConversionsResponse, ClickAlias, RetentionResponse,
   ReleasesResponse, Explanation, ExplainMetric, Filter, UploadKey, FrustrationRow, HeatmapResponse, ScrollmapResponse, HoursResponse,
   UptimeCheck, UptimeCheckInput, UptimeResults, UptimeRunResult, CostsResponse, TriggerPreview, ErrorSuppression, ErrorSuppressionInput, Budget, BudgetInput,
   RecordingsResponse, RecordingResponse, RecordingSettings, RecordingSettingsResponse, RecordingFilters, ProjectSite,
@@ -105,6 +105,21 @@ export const useFlows = (pid: string, r: TimeRange, start: string | null, steps:
   useQuery(q<FlowsResponse>(pid, 'flows', r, 'flows', { start: start ?? undefined, steps, mode: mode === 'clicks' ? mode : undefined }));
 /** The system's architecture: visitors, sites, services and data stores, with the traffic between them per time bucket. */
 export const useTopology = (pid: string, r: TimeRange) => useQuery(q<TopologyResponse>(pid, 'topology', r, 'topology'));
+/** The kinds of dependency in the range and how each splits into nodes (with the attributes that could split it). */
+export const useTopologyGroups = (pid: string, r: TimeRange, enabled: boolean) => useQuery({
+  queryKey: ['topology-groups', pid, r.from, r.to] as const,
+  queryFn: ({ signal }: { signal: AbortSignal }) => api<TopologyGroupsResponse>(`${base(pid)}/topology-groups`, { params: rp(r), signal }),
+  staleTime: STALE, enabled,
+});
+/** Saves how one kind of dependency splits into nodes (attribute null: the default); the map redraws. */
+export function useSetTopologyGroup(pid: string, r: TimeRange) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: TopologyGroupInput) => api<TopologyGroupsResponse>(`${base(pid)}/topology-groups`, { method: 'PUT', body: input, params: rp(r) }),
+    onSuccess: (d) => qc.setQueryData(['topology-groups', pid, r.from, r.to], d),
+    onSettled: () => Promise.all([qc.invalidateQueries({ queryKey: ['topology', pid] }), qc.invalidateQueries({ queryKey: ['topology-groups', pid] })]),
+  });
+}
 export interface RetentionParams { from: string; to: string; period: string; start: string; return: string; split: string }
 /** Retention cohorts. Not scoped to the page filters: visitor_days hold their own 400 days, so the page picks its own range. */
 export const useRetention = (pid: string, p: RetentionParams) => useQuery({

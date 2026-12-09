@@ -2,6 +2,7 @@ import type { APIGatewayProxyEventV2WithJWTAuthorizer, APIGatewayProxyResultV2 }
 import { allowlistMessage, emailAllowed } from '../lib/allowlist';
 import { handleError, HttpError, json, jsonBody } from '../lib/http';
 import * as CA from '../lib/clickAliases';
+import * as TOPO from '../lib/topology';
 import { isAdmin, requireAdmin } from '../lib/admins';
 import * as DST from '../lib/destinations';
 import * as ER from '../lib/erasures';
@@ -256,6 +257,14 @@ async function route(method: string, parts: string[], q: Q, email: string, event
     if (id && action === 'duplicate' && method === 'POST') return DB.duplicateDashboard(pid, id, email);
     if (id && action === 'tiles' && method === 'POST') return DB.addTile(pid, id, jsonBody(event));
     if (id && action === 'tiles' && rest[2] && rest[3] === 'data' && method === 'GET') return DB.tileData(pid, id, rest[2], q);
+    throw new HttpError(405, 'Method not allowed');
+  }
+
+  // how the architecture map splits databases, queues and RPC services into nodes; any member can change it
+  if (sub === 'topology-groups') {
+    await P.getProject(email, pid); // authorization: caller must be a member
+    if (method === 'GET') return TOPO.topologyGroups(pid, q);
+    if (method === 'PUT') return TOPO.setTopologyGroup(pid, email, jsonBody(event), q);
     throw new HttpError(405, 'Method not allowed');
   }
 

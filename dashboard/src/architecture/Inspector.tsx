@@ -1,4 +1,4 @@
-import { ArrowRight, Crosshair, ListTree, ScrollText, Waypoints, X } from 'lucide-react';
+import { ArrowRight, Crosshair, ListTree, ScrollText, Split, Waypoints, X } from 'lucide-react';
 import type { Filter, TopologyEdge, TopologyTrigger } from '../api/contract';
 import { Sparkline } from '../charts/Sparkline';
 import { cn, fmtMs, fmtNum } from '../lib/format';
@@ -19,6 +19,7 @@ interface Props {
   setFollow: (id: string | null) => void;
   onSelect: (id: string | null) => void;
   atLabel: string; // the playhead's time, e.g. "21:31"
+  onSplit: (depType: string) => void; // opens the choice of how a kind of dependency splits into nodes
 }
 
 const pct = (a: number, b: number) => (b ? `${((a / b) * 100).toFixed(a / b >= 0.1 ? 0 : 1)}%` : '–');
@@ -154,7 +155,7 @@ function EdgeDetails({ pid, params, layout, edge, t, bucketMs, follow, setFollow
   );
 }
 
-function NodeDetails({ pid, params, layout, node, t, bucketMs, onSelect }: Props & { node: PlacedNode }) {
+function NodeDetails({ pid, params, layout, node, t, bucketMs, onSelect, onSplit }: Props & { node: PlacedNode }) {
   const Icon = KIND_ICON[node.kind];
   const color = ROLE_COLOR[ROLE[node.kind]];
   const ins = layout.edges.filter((e) => e.edge.target === node.id).map((e) => e.edge);
@@ -192,6 +193,12 @@ function NodeDetails({ pid, params, layout, node, t, bucketMs, onSelect }: Props
         {ins.length > 0 && <Section title="Called by">{list(ins, (e) => e.source)}</Section>}
         {outs.length > 0 && <Section title={node.kind === 'visitors' ? 'Visits' : 'Calls'}>{list(outs, (e) => e.target)}</Section>}
       </div>
+      {node.depType && (
+        <div className="border-t border-white/[0.07] px-4 py-3">
+          <p className="mb-2 text-[11.5px] leading-relaxed text-[#8d8c9c]">Give each bucket, table or server its own node: split <span className="font-mono text-[#c9c8d3]">{node.depType}</span> by a span attribute.</p>
+          <LinkButton icon={<Split size={13} />} onClick={() => onSplit(node.depType!)}>Split into nodes…</LinkButton>
+        </div>
+      )}
       {svc && (
         <div className="flex flex-wrap gap-2 border-t border-white/[0.07] px-4 py-3">
           <LinkButton icon={<Waypoints size={13} />} onClick={() => navigate(pageHref(pid, 'traces', params, { service: svc }))}>Traces</LinkButton>

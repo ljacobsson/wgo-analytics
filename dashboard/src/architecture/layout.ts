@@ -105,7 +105,9 @@ export function layout(nodes: TopologyNode[], edges: TopologyEdge[], available: 
   const width = Math.max(available, minWidth(cols) + reserve);
   const NODE_W = Math.max(NODE_MIN, Math.min(NODE_MAX, (width - reserve - PAD_X * 2 - (cols - 1) * GAP_MIN) / cols));
   const tallest = Math.max(...byCol.map((c) => c.length));
-  const height = Math.max(520, tallest * ROW + PAD_Y * 2);
+  // a tall column (e.g. dependencies split into one node per bucket) packs its nodes closer, down to 18px apart
+  const row = tallest > 6 ? Math.max(NODE_H + 18, ROW - (tallest - 6) * 6) : ROW;
+  const height = Math.max(520, tallest * row + PAD_Y * 2);
   const usable = width - reserve - PAD_X * 2 - NODE_W;
   const placed = new Map<string, PlacedNode>();
   byCol.forEach((c, ci) => {

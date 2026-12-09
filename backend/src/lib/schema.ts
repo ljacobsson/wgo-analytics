@@ -1098,4 +1098,15 @@ export const SCHEMA_STATEMENTS: string[] = [
      finished_at timestamptz,
      PRIMARY KEY (project_id, id)
    )`,
+
+  // the architecture map (lib/topology.ts): which span attribute splits a kind of dependency into nodes, e.g.
+  // aws.s3.bucket for 'rpc:aws-api:S3' (one node per bucket)
+  `CREATE TABLE IF NOT EXISTS topology_groups (
+     project_id uuid NOT NULL,
+     dep_type text NOT NULL,
+     attribute text NOT NULL,
+     updated_by text NOT NULL,
+     updated_at timestamptz NOT NULL DEFAULT now(),
+     PRIMARY KEY (project_id, dep_type)
+   )`,
 ];

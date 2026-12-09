@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { BookOpen, Crosshair, Network, Settings2, X } from 'lucide-react';
+import { BookOpen, Crosshair, Network, Settings2, Split, X } from 'lucide-react';
 import type { TopologyEdge, TopologyNode, TopologyResponse } from '../api/contract';
 import { useTopology } from '../api/hooks';
+import { GroupEditor } from '../architecture/GroupEditor';
 import { Inspector } from '../architecture/Inspector';
 import { ERROR_COLOR, layout as layoutGraph, ROLE_COLOR } from '../architecture/layout';
 import { initialBucket, maxValue, triggerId, triggerVerb } from '../architecture/model';
@@ -24,7 +25,7 @@ const OTEL_DOCS = '#/docs/opentelemetry';
 function withGhosts(d: TopologyResponse): { nodes: TopologyNode[]; edges: TopologyEdge[]; ghosts: Set<string> } {
   if (d.backend) return { nodes: d.nodes, edges: d.edges, ghosts: new Set() };
   const z = () => new Array<number>(d.buckets).fill(0);
-  const ghost = (id: string, kind: TopologyNode['kind'], label: string, sub: string): TopologyNode => ({ id, kind, label, sub, calls: 0, errors: 0 });
+  const ghost = (id: string, kind: TopologyNode['kind'], label: string, sub: string): TopologyNode => ({ id, kind, label, sub, calls: 0, errors: 0, depType: null });
   const nodes = [...d.nodes, ghost('svc:~api', 'service', 'Your services', 'No traces yet'), ghost('db:~db', 'database', 'Your databases', 'Seen in traces')];
   const edge = (source: string, target: string): TopologyEdge => ({ id: `${source}>${target}`, source, target, count: 0, errors: 0, avgMs: null, series: z(), errorSeries: z(), triggers: [], otherTriggers: 0, operations: [] });
   const sites = d.nodes.filter((n) => n.kind === 'web');
@@ -60,6 +61,8 @@ export function ArchitecturePage() {
   const [playing, setPlaying] = useState(false);
   const [follow, setFollow] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
+  // the choice of how dependencies split into nodes: closed (false), or open, on one kind or none
+  const [grouping, setGrouping] = useState<string | null | false>(false);
   const latest = data ? initialBucket(data) : 0;
   // a new range opens on its latest complete bucket
   useEffect(() => { if (data) { setT(initialBucket(data)); setPlaying(false); } }, [data?.from, data?.to, data?.buckets]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -159,6 +162,12 @@ export function ArchitecturePage() {
               <Legend color={ROLE_COLOR.service} label="Services" />
               <Legend color={ROLE_COLOR.data} label="Data stores and APIs" />
               <Legend color={ERROR_COLOR} label="Failed" />
+              {data?.backend && (
+                <button type="button" onClick={() => setGrouping(null)} title="Give each bucket, table or server its own node"
+                  className="flex items-center gap-1.5 rounded-lg border border-white/10 px-2.5 py-1 text-[12px] text-[#d6d5de] transition hover:border-white/20 hover:bg-white/5 cursor-pointer">
+                  <Split size={13} />Split dependencies
+                </button>
+              )}
               <InfoTip align="end" label="How is the map built?">
                 Lines are calls seen in the range; their width is the traffic at the moment under the playhead. Spans join the
                 pageview or click that started them: the web script begins each request's trace id with that event's id (a click in
@@ -185,7 +194,7 @@ export function ArchitecturePage() {
                     </div>
                   )}
                   {!data.backend && <ConnectBackend ever={data.backendEver} pid={project.id} params={route.params} />}
-                  {selected && <Inspector pid={project.id} params={route.params} layout={lay} id={selected} t={t} bucketMs={data.bucketMs} follow={follow} setFollow={setFollow} onSelect={setSelected}
+                  {selected && <Inspector pid={project.id} params={route.params} layout={lay} id={selected} t={t} bucketMs={data.bucketMs} follow={follow} setFollow={setFollow} onSelect={setSelected} onSplit={(type) => setGrouping(type)}
                     atLabel={new Date(Date.parse(data.from) + Math.round(t) * data.bucketMs).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })} />}
                 </div>
               </div>
@@ -198,6 +207,8 @@ export function ArchitecturePage() {
           )}
         </section>
       )}
+
+      <GroupEditor pid={project.id} range={range} open={grouping !== false} onClose={() => setGrouping(false)} focus={grouping || null} />
 
       {data?.backend && data.linked === 0 && data.nodes.some((n) => n.kind === 'web') && (
         <p className="px-1 text-[12.5px] leading-relaxed text-muted">
