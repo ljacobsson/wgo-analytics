@@ -19,7 +19,7 @@ export const PAGES: PageDef[] = [
   { id: 'goals', label: 'Goals', group: 'Conversion', key: 'r', icon: 'goals' },
   { id: 'search', label: 'Google Search', group: 'Conversion', key: 'k', icon: 'search' },
   { id: 'google-ads', label: 'Google Ads', group: 'Conversion', key: 'i', icon: 'google-ads' },
-  { id: 'ai-search', label: 'AI search (beta)', group: 'Conversion', key: 'j', icon: 'ai-search' },
+  { id: 'ai-search', label: 'AI search', group: 'Conversion', key: 'j', icon: 'ai-search' },
   { id: 'retention', label: 'Retention', group: 'Conversion', key: 'b', icon: 'retention' },
   { id: 'surveys', label: 'Surveys', group: 'Conversion', key: 'y', icon: 'surveys' },
   { id: 'site-review', label: 'Site review', group: 'Conversion', key: 'w', icon: 'site-review' },
