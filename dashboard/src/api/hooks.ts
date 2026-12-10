@@ -4,7 +4,7 @@ import type {
   Device, DeviceCreated, Kiosk, KioskConfig,
   AiProviderId, AiProviderInput, AiProviderTest, AiSearchInstall, AiTrafficReport, BreakdownRow, ClickRow, ErrorGroup, EventsResponse, GeoResponse, HttpErrorGroup, LogsResponse, Me, Member, MetricInfo,
   MetricSeriesResponse, PageRow, Project, ServiceRow, StatsResponse, Totals, TraceResponse, TraceSummary, VitalsResponse, FieldsResponse, FieldValuesResponse, FilterScope, SlackIntegration, SlackChannel, Destination, DestinationInput, DestinationLevel, Trigger, TriggerInput, TriggerTestResult, SlackSetup, SlackTemplate, SlackWorkspace,
-  SavedView, SavedViewInput, Goal, GoalInput, GoalStep, GoalFunnel, FlowMode, FlowsResponse, TopologyResponse, TopologyGroupsResponse, TopologyGroupInput, ConversionsResponse, ClickAlias, RetentionResponse,
+  SavedView, SavedViewInput, Goal, GoalInput, GoalStep, GoalFunnel, FlowMode, FlowsResponse, TopologyResponse, TopologyGroupsResponse, TopologyGroupInput, TopologyHideInput, ConversionsResponse, ClickAlias, RetentionResponse,
   ReleasesResponse, Explanation, ExplainMetric, Filter, UploadKey, FrustrationRow, HeatmapResponse, ScrollmapResponse, HoursResponse,
   UptimeCheck, UptimeCheckInput, UptimeResults, UptimeRunResult, CostsResponse, TriggerPreview, ErrorSuppression, ErrorSuppressionInput, Budget, BudgetInput,
   RecordingsResponse, RecordingResponse, RecordingSettings, RecordingSettingsResponse, RecordingFilters, ProjectSite,
@@ -118,6 +118,21 @@ export function useSetTopologyGroup(pid: string, r: TimeRange) {
     mutationFn: (input: TopologyGroupInput) => api<TopologyGroupsResponse>(`${base(pid)}/topology-groups`, { method: 'PUT', body: input, params: rp(r) }),
     onSuccess: (d) => qc.setQueryData(['topology-groups', pid, r.from, r.to], d),
     onSettled: () => Promise.all([qc.invalidateQueries({ queryKey: ['topology', pid] }), qc.invalidateQueries({ queryKey: ['topology-groups', pid] })]),
+  });
+}
+/** Hides a node from the map until it's discovered again, or shows it again. It leaves the map at once; the map redraws. */
+export function useHideTopologyNode(pid: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: TopologyHideInput) => api<{ ok: true }>(`${base(pid)}/topology-hidden`, { method: 'PUT', body: input }),
+    onMutate: async (input) => {
+      if (!input.hidden) return;
+      await qc.cancelQueries({ queryKey: ['topology', pid] });
+      qc.setQueriesData<TopologyResponse>({ queryKey: ['topology', pid] }, (d) => d && {
+        ...d, nodes: d.nodes.filter((n) => n.id !== input.id), edges: d.edges.filter((e) => e.source !== input.id && e.target !== input.id),
+      });
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey: ['topology', pid] }),
   });
 }
 export interface RetentionParams { from: string; to: string; period: string; start: string; return: string; split: string }

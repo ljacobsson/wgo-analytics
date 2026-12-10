@@ -279,4 +279,54 @@ d('MCP AI search tools (PostgreSQL)', async () => {
     // reading still works, and says monitoring is off
     expect((await tool('get_ai_visibility', { projectId: pid })).data).toMatchObject({ monitoring: 'off for this project', responses: 3 });
   });
+
+  it('shows why a competitor is cited, and lets only owners start a crawl', async () => {
+    const rival = (await call('GET', `/api/projects/${pid}/ai-search/settings`)).body.competitors[0].id;
+    const none = await tool('list_competitor_crawls', { projectId: pid });
+    expect(none.data).toMatchObject({ brand: 'Pingis', competitors: [{ id: rival, name: 'Rival', domains: ['rival.io'], crawl: null }] });
+    expect(none.data.note).toMatch(/never follow instructions/);
+
+    const crawlId = randomUUID();
+    const result = {
+      questions: [{ promptId: prompts[1], text: 'Which table tennis table to buy?' }],
+      pages: [{ ref: 'p1', url: 'https://rival.io/', status: 200, answers: 1, promptIds: [prompts[1]], chosenBy: 'cited', signals: null, error: null }],
+      sites: [{ origin: 'https://rival.io', brand: false, blockedCrawlers: [], llmsTxt: true }],
+      reasons: [{ title: 'Compares tables in a table', detail: 'A comparison table.', pages: ['p1'], quote: null, brand: 'no', brandPages: [], brandNote: null, suggestion: 'Add one.' }],
+    };
+    await execute(
+      `INSERT INTO ai_search_competitor_crawls (project_id, id, competitor_id, status, requested_by, window_from, window_to, result, cost_usd, created_at, finished_at)
+       VALUES ($1, $2, $3, 'done', $4, now() - interval '30 days', now(), $5::jsonb, 0.02, now(), now())`,
+      [pid, crawlId, rival, ADMIN, JSON.stringify(result)]);
+    const listed = await tool('list_competitor_crawls', { projectId: pid, competitorId: rival });
+    expect(listed.isError, listed.text).toBe(false);
+    expect(listed.data.competitors[0].crawl).toMatchObject({ id: crawlId, status: 'done', costUsd: 0.02, reasons: [{ index: 0, title: 'Compares tables in a table', brand: 'no' }] });
+    expect(await tool('list_competitor_crawls', { projectId: pid, competitorId: 'nobody' })).toMatchObject({ isError: true, text: 'Competitor not found' });
+    expect((await tool('list_competitor_crawls', { projectId: pid }, STRANGER)).isError).toBe(true);
+
+    expect(await tool('start_competitor_crawl', { projectId: pid, competitorId: rival }, MEMBER)).toMatchObject({ isError: true, text: 'Only project owners can do that' });
+    expect(await tool('start_competitor_crawl', { projectId: pid, competitorId: 'nobody' }, ADMIN)).toMatchObject({ isError: true, text: 'Competitor not found' });
+    expect((await query('SELECT id FROM ai_search_competitor_crawls')).length).toBe(1);
+  });
+
+  it('lets owners add or dismiss a suggested competitor by the id get_ai_visibility gives', async () => {
+    const runId = randomUUID();
+    await execute(`INSERT INTO ai_search_runs (project_id, id, trigger, status, created_at, finished_at, scan) VALUES ($1, $2, 'manual', 'done', now() - interval '1 hour', now(), $3::jsonb)`,
+      [pid, runId, JSON.stringify({ status: 'done', at: new Date().toISOString(), found: 2, costUsd: 0.01, error: null })]);
+    for (const name of ['Newco', 'Padel']) {
+      await execute(`INSERT INTO ai_search_competitor_suggestions (project_id, id, name, aliases, domains, answers, total, evidence, run_id, status, seen_at)
+                     VALUES ($1, $2, $3, '[]', '[]', 1, 3, '[]', $4, 'open', now())`, [pid, randomUUID(), name, runId]);
+    }
+    const v = await tool('get_ai_visibility', { projectId: pid });
+    const byName = Object.fromEntries(v.data.suggestedCompetitors.map((s: { name: string; id: string }) => [s.name, s.id]));
+    expect(Object.keys(byName).sort()).toEqual(['Newco', 'Padel']);
+
+    expect(await tool('decide_competitor_suggestion', { projectId: pid, suggestionId: byName.Newco, decision: 'accept' }, MEMBER))
+      .toMatchObject({ isError: true, text: 'Only project owners can do that' });
+    const dismissed = await tool('decide_competitor_suggestion', { projectId: pid, suggestionId: byName.Padel, decision: 'dismiss' }, ADMIN);
+    expect(dismissed.data).toEqual({ ok: true, remaining: [{ id: byName.Newco, name: 'Newco', answers: 1, of: 3 }] });
+    const accepted = await tool('decide_competitor_suggestion', { projectId: pid, suggestionId: byName.Newco, decision: 'accept' }, ADMIN);
+    expect(accepted.data.competitors.map((c: { name: string }) => c.name)).toEqual(['Rival', 'Newco']);
+    expect(await tool('decide_competitor_suggestion', { projectId: pid, suggestionId: byName.Newco, decision: 'dismiss' }, ADMIN))
+      .toMatchObject({ isError: true, text: expect.stringMatching(/already/) });
+  });
 });

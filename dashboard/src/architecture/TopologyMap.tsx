@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, AppWindow, Cloud, Database, FileText, Layers, MousePointerClick, Server, Users, Workflow, Zap } from 'lucide-react';
+import { AlertTriangle, AppWindow, Cloud, Database, EyeOff, FileText, Layers, MousePointerClick, Server, Users, Workflow, Zap } from 'lucide-react';
 import type { TopologyNodeKind, TopologyTriggerType } from '../api/contract';
 import { cn, fmtMs } from '../lib/format';
 import { ERROR_COLOR, NODE_H, ROLE, ROLE_COLOR, type Layout, type PlacedEdge, type PlacedNode } from './layout';
@@ -22,14 +22,35 @@ export interface MapProps {
   selected: string | null; // node or edge id
   onSelect: (id: string | null) => void;
   scale: number; // the CSS scale the map is shown at (pointer positions are divided by it)
+  onHide?: (id: string) => void; // right-click on a node: hide it until it's discovered again
 }
 
 interface EdgeState { p: PlacedEdge; v: number; i: number; width: number; err: number; speed: number; color1: string; color2: string; dim: boolean; on: boolean }
 
 const reduceMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-export function TopologyMap({ layout, t, bucketMs, vmax, follow, selected, onSelect, scale }: MapProps) {
+export function TopologyMap({ layout, t, bucketMs, vmax, follow, selected, onSelect, scale, onHide }: MapProps) {
   const [hover, setHover] = useState<string | null>(null);
+  const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null);
+  const menuEl = useRef<HTMLDivElement>(null);
+  // the menu closes on a click elsewhere, Escape, scrolling and a new layout
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    const down = (e: MouseEvent) => { if (!menuEl.current?.contains(e.target as Node)) close(); };
+    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+    document.addEventListener('mousedown', down);
+    document.addEventListener('keydown', key, true);
+    window.addEventListener('scroll', close, true);
+    window.addEventListener('resize', close);
+    return () => {
+      document.removeEventListener('mousedown', down);
+      document.removeEventListener('keydown', key, true);
+      window.removeEventListener('scroll', close, true);
+      window.removeEventListener('resize', close);
+    };
+  }, [menu]);
+  useEffect(() => setMenu(null), [layout]);
   const [tip, setTip] = useState<{ id: string; x: number; y: number } | null>(null);
   const wrap = useRef<HTMLDivElement>(null);
   const nodeById = useMemo(() => new Map(layout.nodes.map((n) => [n.id, n])), [layout]);
@@ -165,8 +186,30 @@ export function TopologyMap({ layout, t, bucketMs, vmax, follow, selected, onSel
         const a = activity.get(n.id) ?? { v: 0, err: 0 };
         return <NodeCard key={n.id} n={n} w={layout.nodeW} v={a.v} errShare={a.v ? a.err / a.v : 0} glow={Math.sqrt(a.v / nodeMax)} bucketMs={bucketMs}
           dim={!!focusSet && !focusSet.has(n.id)} selected={selected === n.id}
-          onEnter={() => setHover(n.id)} onLeave={() => setHover(null)} onClick={() => onSelect(n.ghost ? null : n.id)} />;
+          onEnter={() => setHover(n.id)} onLeave={() => setHover(null)} onClick={() => onSelect(n.ghost ? null : n.id)}
+          onMenu={onHide && !n.ghost && n.kind !== 'visitors' ? (ev) => {
+            ev.preventDefault();
+            const r = wrap.current!.getBoundingClientRect();
+            // from the keyboard (no pointer position): at the node
+            const at = ev.clientX || ev.clientY ? { x: (ev.clientX - r.left) / scale, y: (ev.clientY - r.top) / scale } : { x: n.x, y: n.y };
+            setTip(null); setMenu({ id: n.id, ...at });
+          } : undefined} />;
       })}
+
+      {menu && onHide && (
+        <div ref={menuEl} role="menu" aria-label="Node actions" className="anim-pop absolute z-40 min-w-[250px] rounded-xl border border-white/10 bg-[#12121a]/95 p-1 text-[12.5px] text-[#f0efec] shadow-2xl backdrop-blur"
+          style={{ left: Math.max(4, Math.min(menu.x, layout.width - 262)), top: Math.max(4, Math.min(menu.y, layout.height - 70)) }}
+          onClick={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()}>
+          <button type="button" role="menuitem" autoFocus onClick={() => { onHide(menu.id); setMenu(null); }}
+            className="flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-white/[0.07] focus:bg-white/[0.07] focus:outline-none cursor-pointer">
+            <EyeOff size={14} className="mt-0.5 shrink-0 text-[#a3a2b0]" />
+            <span>
+              <span className="block">Hide until it’s discovered again</span>
+              <span className="mt-0.5 block text-[11px] text-[#8d8c9c]">It comes back when it gets new traffic</span>
+            </span>
+          </button>
+        </div>
+      )}
 
       {tip && tipEdge && <EdgeTip e={tipEdge} t={t} bucketMs={bucketMs} x={tip.x} y={tip.y} w={layout.width} h={layout.height} from={nodeById.get(tipEdge.p.edge.source)!} to={nodeById.get(tipEdge.p.edge.target)!} />}
     </div>
@@ -177,14 +220,15 @@ const gid = (id: string) => 'tg-' + id.replace(/[^a-zA-Z0-9_-]/g, (c) => c.charC
 /** Distance between dots: busier lines carry more of them. */
 const period = (i: number) => (i > 0.7 ? 18 : i > 0.45 ? 24 : i > 0.25 ? 32 : i > 0.1 ? 46 : 70);
 
-function NodeCard({ n, w, v, errShare, glow, bucketMs, dim, selected, onEnter, onLeave, onClick }: {
+function NodeCard({ n, w, v, errShare, glow, bucketMs, dim, selected, onEnter, onLeave, onClick, onMenu }: {
   n: PlacedNode; w: number; v: number; errShare: number; glow: number; bucketMs: number; dim: boolean; selected: boolean; onEnter: () => void; onLeave: () => void; onClick: () => void;
+  onMenu?: (e: React.MouseEvent) => void;
 }) {
   const Icon = KIND_ICON[n.kind];
   const c = n.ghost ? '#6c6b7a' : ROLE_COLOR[ROLE[n.kind]];
   const g = n.ghost ? 0 : glow;
   return (
-    <button type="button" onMouseEnter={onEnter} onMouseLeave={onLeave} onClick={(e) => { e.stopPropagation(); onClick(); }}
+    <button type="button" onMouseEnter={onEnter} onMouseLeave={onLeave} onClick={(e) => { e.stopPropagation(); onClick(); }} onContextMenu={onMenu}
       className={cn('topo-node absolute flex items-center rounded-[14px] text-left', w < 180 ? 'gap-2 px-2' : 'gap-2.5 px-2.5', 'transition-[opacity,box-shadow,border-color] duration-300 cursor-pointer', n.ghost && 'topo-ghost', dim && 'opacity-35', selected && 'topo-selected', errShare >= 0.05 && 'topo-failing')}
       style={{
         left: n.x - w / 2, top: n.y - NODE_H / 2, width: w, height: NODE_H, '--c': c, '--g': g.toFixed(3),

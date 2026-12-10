@@ -781,7 +781,25 @@ export interface TopologyResponse {
   backendEver: boolean; // any spans in the project's stored data (false: OpenTelemetry isn't set up)
   linked: number; // traces started by a pageview or click
   unlinked: number; // traces nothing on the website started (other callers, or an older web SDK)
+  hidden: TopologyHiddenNode[]; // nodes left off the map because someone hid them (see topology-hidden)
 }
+
+// PUT /api/projects/{pid}/topology-hidden  <- TopologyHideInput -> { ok: true }
+//   Hides a node from the map until it's discovered again, e.g. a service or table that was removed from the code:
+//   a range leaves it off while all of its traffic there is older than the hiding, and shows it again once it has
+//   traffic in a time bucket that starts after it. Its lines go with it, and nodes only they reached. `hidden: false`
+//   shows it again at once. Any member can hide nodes.
+export interface TopologyHiddenNode {
+  id: string;
+  kind: TopologyNodeKind;
+  label: string;
+  sub: string | null;
+  hiddenBy: string;
+  hiddenAt: string;
+}
+export interface TopologyHideInput { id: string; hidden: boolean }
+/** Hidden nodes a project keeps at most. */
+export const TOPOLOGY_HIDDEN_MAX = 500;
 
 // GET /api/projects/{pid}/topology-groups?from&to   -> TopologyGroupsResponse
 // PUT /api/projects/{pid}/topology-groups           <- TopologyGroupInput -> TopologyGroupsResponse

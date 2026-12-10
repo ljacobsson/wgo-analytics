@@ -268,6 +268,13 @@ async function route(method: string, parts: string[], q: Q, email: string, event
     throw new HttpError(405, 'Method not allowed');
   }
 
+  // nodes hidden from the architecture map until they're discovered again; any member can hide one
+  if (sub === 'topology-hidden') {
+    await P.getProject(email, pid); // authorization: caller must be a member
+    if (method === 'PUT') return TOPO.setTopologyHidden(pid, email, jsonBody(event));
+    throw new HttpError(405, 'Method not allowed');
+  }
+
   if (sub === 'click-aliases') {
     await P.getProject(email, pid); // authorization: caller must be a member
     if (method === 'GET') return CA.listAliases(pid);

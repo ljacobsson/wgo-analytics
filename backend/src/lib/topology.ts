@@ -1,5 +1,5 @@
 import {
-  TOPOLOGY_GROUP_NODES, TOPOLOGY_TRIGGERS, type TopologyEdge, type TopologyGroupAttr, type TopologyGroupInput, type TopologyGroupsResponse, type TopologyGroupType, type TopologyNode, type TopologyNodeKind, type TopologyResponse, type TopologyTrigger, type TopologyTriggerType,
+  TOPOLOGY_GROUP_NODES, TOPOLOGY_HIDDEN_MAX, TOPOLOGY_TRIGGERS, type TopologyEdge, type TopologyGroupAttr, type TopologyGroupInput, type TopologyGroupsResponse, type TopologyGroupType, type TopologyHideInput, type TopologyNode, type TopologyNodeKind, type TopologyResponse, type TopologyTrigger, type TopologyTriggerType,
 } from '../contract';
 import { parseRange } from './analytics';
 import { aliasMap } from './clickAliases';
@@ -218,8 +218,8 @@ export async function topology(pid: string, p: Record<string, string | undefined
     spanParams,
   );
 
-  const [webRows, spanRows, aliases] = await Promise.all([web, spans, aliasMap(pid)]);
-  const out = buildTopology([...webRows, ...spanRows], { from: r.from.toISOString(), to: r.to.toISOString(), bucketMs, buckets }, aliases, rules);
+  const [webRows, spanRows, aliases, hidden] = await Promise.all([web, spans, aliasMap(pid), hiddenNodes(pid)]);
+  const out = hideNodes(buildTopology([...webRows, ...spanRows], { from: r.from.toISOString(), to: r.to.toISOString(), bucketMs, buckets }, aliases, rules), hidden);
   if (!out.backend) out.backendEver = await anySpans(pid);
   return out;
 }
@@ -364,7 +364,76 @@ export function buildTopology(
   }
   out.sort((a, b) => b.count - a.count || a.id.localeCompare(b.id));
   const backend = out.some((e) => e.source !== 'visitors');
-  return { from: w.from, to: w.to, bucketMs: w.bucketMs, buckets: w.buckets, nodes: [...nodes.values()], edges: out, backend, backendEver: backend, linked, unlinked };
+  return { from: w.from, to: w.to, bucketMs: w.bucketMs, buckets: w.buckets, nodes: [...nodes.values()], edges: out, backend, backendEver: backend, linked, unlinked, hidden: [] };
+}
+
+// ---------------- hidden nodes ----------------
+
+export interface HiddenNode { by: string; at: number }
+
+async function hiddenNodes(pid: string): Promise<Map<string, HiddenNode>> {
+  const rows = await query<{ node_id: string; hidden_by: string; hidden_at: Date }>(
+    'SELECT node_id, hidden_by, hidden_at FROM topology_hidden WHERE project_id = $1 LIMIT $2', [pid, TOPOLOGY_HIDDEN_MAX]);
+  return new Map(rows.map((r) => [r.node_id, { by: r.hidden_by, at: new Date(r.hidden_at).getTime() }]));
+}
+
+/**
+ * Leaves hidden nodes off the map unless they were discovered again: a node is back when any of its lines (in or
+ * out) has traffic in a bucket that starts at or after the hiding. The lines of a node left off go too, and so do
+ * nodes only those lines reached; the nodes they called lose those calls.
+ */
+export function hideNodes(t: TopologyResponse, hidden: Map<string, HiddenNode>): TopologyResponse {
+  if (!hidden.size) return t;
+  const from = Date.parse(t.from);
+  const off = new Set<string>();
+  for (const n of t.nodes) {
+    const h = hidden.get(n.id);
+    if (!h || n.kind === 'visitors') continue;
+    const first = Math.max(0, Math.ceil((h.at - from) / t.bucketMs)); // the first bucket wholly after the hiding
+    const back = t.edges.some((e) => (e.source === n.id || e.target === n.id) && e.series.slice(first).some((v) => v > 0));
+    if (!back) off.add(n.id);
+  }
+  if (!off.size) return t;
+  const gone = (e: TopologyEdge) => off.has(e.source) || off.has(e.target);
+  const edges = t.edges.filter((e) => !gone(e));
+  const linked = new Set(edges.flatMap((e) => [e.source, e.target]));
+  const before = new Set(t.edges.flatMap((e) => [e.source, e.target]));
+  const lost = new Map<string, { calls: number; errors: number }>();
+  for (const e of t.edges) {
+    if (!gone(e) || off.has(e.target)) continue;
+    const l = lost.get(e.target) ?? { calls: 0, errors: 0 };
+    l.calls += e.count; l.errors += e.errors;
+    lost.set(e.target, l);
+  }
+  const nodes = t.nodes.filter((n) => !off.has(n.id) && (linked.has(n.id) || !before.has(n.id))).map((n) => {
+    const l = lost.get(n.id);
+    return l && n.kind !== 'visitors' ? { ...n, calls: Math.max(0, n.calls - l.calls), errors: Math.max(0, n.errors - l.errors) } : n;
+  });
+  return {
+    ...t, nodes, edges, backend: edges.some((e) => e.source !== 'visitors'),
+    hidden: t.nodes.filter((n) => off.has(n.id)).map((n) => ({
+      id: n.id, kind: n.kind, label: n.label, sub: n.sub, hiddenBy: hidden.get(n.id)!.by, hiddenAt: new Date(hidden.get(n.id)!.at).toISOString(),
+    })),
+  };
+}
+
+/** Hides a node until it's discovered again (hiding it again starts over from now), or shows it again. */
+export async function setTopologyHidden(pid: string, email: string, body: Partial<TopologyHideInput>): Promise<{ ok: true }> {
+  const id = typeof body.id === 'string' ? body.id.trim() : '';
+  if (!id || id.length > 500) throw new HttpError(400, 'id must be a node id of 1-500 characters');
+  if (id === 'visitors') throw new HttpError(400, 'Visitors can’t be hidden');
+  if (typeof body.hidden !== 'boolean') throw new HttpError(400, 'hidden must be true or false');
+  if (!body.hidden) {
+    await query('DELETE FROM topology_hidden WHERE project_id = $1 AND node_id = $2', [pid, id]);
+    return { ok: true };
+  }
+  const [{ n }] = await query<{ n: number }>('SELECT count(*)::int AS n FROM topology_hidden WHERE project_id = $1 AND node_id <> $2', [pid, id]);
+  if (n >= TOPOLOGY_HIDDEN_MAX) throw new HttpError(400, `A project can hide at most ${TOPOLOGY_HIDDEN_MAX} nodes`);
+  await query(
+    `INSERT INTO topology_hidden (project_id, node_id, hidden_by, hidden_at) VALUES ($1, $2, $3, now())
+     ON CONFLICT (project_id, node_id) DO UPDATE SET hidden_by = EXCLUDED.hidden_by, hidden_at = now()`,
+    [pid, id, email]);
+  return { ok: true };
 }
 
 // ---------------- grouping choices ----------------

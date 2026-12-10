@@ -1,5 +1,5 @@
 import {
-  TOPOLOGY_TRIGGERS, type TopologyEdge, type TopologyGroupInput, type TopologyGroupsResponse, type TopologyGroupType, type TopologyNode,
+  TOPOLOGY_TRIGGERS, type TopologyEdge, type TopologyHiddenNode, type TopologyGroupInput, type TopologyGroupsResponse, type TopologyGroupType, type TopologyNode,
   type TopologyResponse, type TopologyTrigger, type TopologyTriggerType,
 } from '../api/contract';
 import { rate, rnd } from './rng';
@@ -159,6 +159,38 @@ export function topologyGroups(pid: string, from: number, to: number, method: st
   return { types: [...types.values()].filter((t) => t.spans || t.attribute).sort((a, b) => b.spans - a.spans) };
 }
 
+const HIDDEN_KEY = (pid: string) => `wgo.mock.topologyHidden.${pid}`;
+type MockHidden = Record<string, { by: string; at: string }>;
+function loadHidden(pid: string): MockHidden {
+  try { return JSON.parse(localStorage.getItem(HIDDEN_KEY(pid)) ?? '{}'); } catch { return {}; }
+}
+/** Mock of PUT /topology-hidden. */
+export function setHidden(pid: string, id: string, hidden: boolean, email: string) {
+  const all = loadHidden(pid);
+  if (hidden) all[id] = { by: email, at: new Date().toISOString() }; else delete all[id];
+  localStorage.setItem(HIDDEN_KEY(pid), JSON.stringify(all));
+}
+
+/**
+ * Hidden nodes off the map, as backend/src/lib/topology.ts hideNodes() does. The demo's traffic never stops, so here a
+ * hidden node counts as removed from the code: it isn't discovered again until it's shown again by hand.
+ */
+function hideNodes(t: TopologyResponse, pid: string): TopologyResponse {
+  const hidden = loadHidden(pid);
+  const off = new Set(t.nodes.filter((n) => hidden[n.id] && n.kind !== 'visitors').map((n) => n.id));
+  if (!off.size) return t;
+  const gone = (e: TopologyEdge) => off.has(e.source) || off.has(e.target);
+  const edges = t.edges.filter((e) => !gone(e));
+  const linked = new Set(edges.flatMap((e) => [e.source, e.target]));
+  const lost = new Map<string, number>();
+  for (const e of t.edges) if (gone(e) && !off.has(e.target)) lost.set(e.target, (lost.get(e.target) ?? 0) + e.count);
+  const out: TopologyHiddenNode[] = t.nodes.filter((n) => off.has(n.id)).map((n) => ({ id: n.id, kind: n.kind, label: n.label, sub: n.sub, hiddenBy: hidden[n.id].by, hiddenAt: hidden[n.id].at }));
+  return {
+    ...t, edges, backend: edges.some((e) => e.source !== 'visitors'), hidden: out,
+    nodes: t.nodes.filter((n) => linked.has(n.id)).map((n) => (lost.has(n.id) && n.kind !== 'visitors' ? { ...n, calls: Math.max(0, n.calls - lost.get(n.id)!) } : n)),
+  };
+}
+
 const noBackend = () => /[?&]nobackend=1\b/.test(location.hash);
 
 export function topology(from: number, to: number, now = Date.now(), pid = ''): TopologyResponse {
@@ -245,5 +277,5 @@ export function topology(from: number, to: number, now = Date.now(), pid = ''): 
   const backend = out.some((e) => e.source !== 'visitors');
   const linked = out.filter((e) => e.source.startsWith('web:')).reduce((a, e) => a + e.count, 0);
   const unlinked = out.filter((e) => e.source === 'callers').reduce((a, e) => a + e.count, 0);
-  return { from: new Date(from).toISOString(), to: new Date(to).toISOString(), bucketMs, buckets, nodes: [...nodes.values()], edges: out, backend, backendEver: backend, linked, unlinked };
+  return hideNodes({ from: new Date(from).toISOString(), to: new Date(to).toISOString(), bucketMs, buckets, nodes: [...nodes.values()], edges: out, backend, backendEver: backend, linked, unlinked, hidden: [] }, pid);
 }

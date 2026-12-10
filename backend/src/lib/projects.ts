@@ -206,7 +206,7 @@ export async function rotateKey(email: string, projectId: string): Promise<Proje
  * channels stop working right away. All are small (a handful of rows per project).
  */
 export const PROJECT_CONFIG_TABLES = [
-  'project_members', 'kiosks', 'triggers', 'integrations', 'saved_views', 'goals', 'click_aliases', 'topology_groups', 'recording_settings',
+  'project_members', 'kiosks', 'triggers', 'integrations', 'saved_views', 'goals', 'click_aliases', 'topology_groups', 'topology_hidden', 'recording_settings',
   'error_suppressions', 'budgets', 'destinations', 'slack_workspaces', 'dashboards', 'fix_settings', 'fix_repos', 'surveys',
   'search_console', 'lighthouse_settings', 'lighthouse_pages', 'lighthouse_reports', 'ai_search_settings', 'ai_search_prompts',
 ] as const;

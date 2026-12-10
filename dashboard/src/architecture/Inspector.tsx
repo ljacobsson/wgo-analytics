@@ -1,4 +1,4 @@
-import { ArrowRight, Crosshair, ListTree, ScrollText, Split, Waypoints, X } from 'lucide-react';
+import { ArrowRight, Crosshair, EyeOff, ListTree, ScrollText, Split, Waypoints, X } from 'lucide-react';
 import type { Filter, TopologyEdge, TopologyTrigger } from '../api/contract';
 import { Sparkline } from '../charts/Sparkline';
 import { cn, fmtMs, fmtNum } from '../lib/format';
@@ -20,6 +20,7 @@ interface Props {
   onSelect: (id: string | null) => void;
   atLabel: string; // the playhead's time, e.g. "21:31"
   onSplit: (depType: string) => void; // opens the choice of how a kind of dependency splits into nodes
+  onHide?: (id: string) => void; // hides a node until it's discovered again
 }
 
 const pct = (a: number, b: number) => (b ? `${((a / b) * 100).toFixed(a / b >= 0.1 ? 0 : 1)}%` : '–');
@@ -155,7 +156,7 @@ function EdgeDetails({ pid, params, layout, edge, t, bucketMs, follow, setFollow
   );
 }
 
-function NodeDetails({ pid, params, layout, node, t, bucketMs, onSelect, onSplit }: Props & { node: PlacedNode }) {
+function NodeDetails({ pid, params, layout, node, t, bucketMs, onSelect, onSplit, onHide }: Props & { node: PlacedNode }) {
   const Icon = KIND_ICON[node.kind];
   const color = ROLE_COLOR[ROLE[node.kind]];
   const ins = layout.edges.filter((e) => e.edge.target === node.id).map((e) => e.edge);
@@ -208,6 +209,12 @@ function NodeDetails({ pid, params, layout, node, t, bucketMs, onSelect, onSplit
       {node.kind === 'web' && (
         <div className="flex flex-wrap gap-2 border-t border-white/[0.07] px-4 py-3">
           <LinkButton icon={<ListTree size={13} />} onClick={() => navigate(pageHref(pid, 'events', params))}>Events</LinkButton>
+        </div>
+      )}
+      {onHide && node.kind !== 'visitors' && (
+        <div className="border-t border-white/[0.07] px-4 py-3">
+          <p className="mb-2 text-[11.5px] leading-relaxed text-[#8d8c9c]">Gone from your code? Hide it, and its lines, until it gets new traffic.</p>
+          <LinkButton icon={<EyeOff size={13} />} onClick={() => { onHide(node.id); onSelect(null); }}>Hide until it’s discovered again</LinkButton>
         </div>
       )}
     </>

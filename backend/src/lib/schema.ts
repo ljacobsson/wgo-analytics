@@ -1109,4 +1109,13 @@ export const SCHEMA_STATEMENTS: string[] = [
      updated_at timestamptz NOT NULL DEFAULT now(),
      PRIMARY KEY (project_id, dep_type)
    )`,
+
+  // the architecture map (lib/topology.ts): nodes hidden until they're discovered again (traffic after hidden_at)
+  `CREATE TABLE IF NOT EXISTS topology_hidden (
+     project_id uuid NOT NULL,
+     node_id text NOT NULL,
+     hidden_by text NOT NULL,
+     hidden_at timestamptz NOT NULL DEFAULT now(),
+     PRIMARY KEY (project_id, node_id)
+   )`,
 ];

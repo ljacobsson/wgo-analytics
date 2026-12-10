@@ -1,20 +1,22 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { BookOpen, Crosshair, Network, Settings2, Split, X } from 'lucide-react';
-import type { TopologyEdge, TopologyNode, TopologyResponse } from '../api/contract';
-import { useTopology } from '../api/hooks';
+import { BookOpen, Crosshair, EyeOff, Network, Settings2, Split, X } from 'lucide-react';
+import type { TopologyEdge, TopologyHiddenNode, TopologyNode, TopologyResponse } from '../api/contract';
+import { useHideTopologyNode, useTopology } from '../api/hooks';
 import { GroupEditor } from '../architecture/GroupEditor';
 import { Inspector } from '../architecture/Inspector';
 import { ERROR_COLOR, layout as layoutGraph, ROLE_COLOR } from '../architecture/layout';
 import { initialBucket, maxValue, triggerId, triggerVerb } from '../architecture/model';
 import { Timeline } from '../architecture/Timeline';
-import { TopologyMap } from '../architecture/TopologyMap';
-import { fmtNum } from '../lib/format';
+import { KIND_ICON, TopologyMap } from '../architecture/TopologyMap';
+import { fmtDateTime, fmtNum } from '../lib/format';
+import { isKiosk } from '../lib/kiosk';
 import { useProject } from '../lib/project';
 import { navigate, pageHref, useRoute } from '../lib/router';
 import { useTime } from '../lib/time';
 import { FilterBar } from '../ui/FilterBar';
 import { InfoTip } from '../ui/InfoTip';
-import { EmptyState, ErrorState, Skeleton } from '../ui/kit';
+import { Popover } from '../ui/Popover';
+import { Button, EmptyState, ErrorState, Skeleton } from '../ui/kit';
 
 /** Seconds a play-through of the whole range takes. */
 const PLAY_SECONDS = 24;
@@ -39,6 +41,8 @@ export function ArchitecturePage() {
   const route = useRoute();
   const q = useTopology(project.id, range);
   const data = q.data;
+  const hide = useHideTopologyNode(project.id);
+  const onHide = isKiosk() ? undefined : (id: string) => hide.mutate({ id, hidden: true });
 
   const box = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
@@ -162,6 +166,7 @@ export function ArchitecturePage() {
               <Legend color={ROLE_COLOR.service} label="Services" />
               <Legend color={ROLE_COLOR.data} label="Data stores and APIs" />
               <Legend color={ERROR_COLOR} label="Failed" />
+              {!!data?.hidden?.length && <HiddenNodes nodes={data.hidden} onShow={(id) => hide.mutate({ id, hidden: false })} disabled={!onHide} />}
               {data?.backend && (
                 <button type="button" onClick={() => setGrouping(null)} title="Give each bucket, table or server its own node"
                   className="flex items-center gap-1.5 rounded-lg border border-white/10 px-2.5 py-1 text-[12px] text-[#d6d5de] transition hover:border-white/20 hover:bg-white/5 cursor-pointer">
@@ -173,7 +178,7 @@ export function ArchitecturePage() {
                 pageview or click that started them: the web script begins each request's trace id with that event's id (a click in
                 the 1.5 seconds before the request, otherwise the page's pageview), so every line, down to the database, knows which
                 visitor actions caused its traffic. Traces nothing on your sites started come from <b className="text-fg">Other callers</b>.
-                Filters apply to the website traffic.
+                Filters apply to the website traffic. To hide a node that's gone from your code until it's discovered again, click it and choose Hide (or right-click it).
               </InfoTip>
             </div>
           </div>
@@ -182,7 +187,7 @@ export function ArchitecturePage() {
             {lay && data && timeline ? (
               <div className="relative" style={{ width: lay.width * scale, height: lay.height * scale, minWidth: '100%' }}>
                 <div className="absolute left-0 top-0 origin-top-left" style={{ width: lay.width, transform: scale < 1 ? `scale(${scale})` : undefined }}>
-                  <TopologyMap layout={lay} t={t} bucketMs={data.bucketMs} vmax={vmax} follow={follow} selected={selected} onSelect={setSelected} scale={scale} />
+                  <TopologyMap layout={lay} t={t} bucketMs={data.bucketMs} vmax={vmax} follow={follow} selected={selected} onSelect={setSelected} scale={scale} onHide={onHide} />
                 </div>
                 {/* overlays stay full size */}
                 <div className="pointer-events-none absolute inset-y-0 left-0 [&>*]:pointer-events-auto" style={{ width: Math.min(lay.width * scale, width) }}>
@@ -194,7 +199,7 @@ export function ArchitecturePage() {
                     </div>
                   )}
                   {!data.backend && <ConnectBackend ever={data.backendEver} pid={project.id} params={route.params} />}
-                  {selected && <Inspector pid={project.id} params={route.params} layout={lay} id={selected} t={t} bucketMs={data.bucketMs} follow={follow} setFollow={setFollow} onSelect={setSelected} onSplit={(type) => setGrouping(type)}
+                  {selected && <Inspector pid={project.id} params={route.params} layout={lay} id={selected} t={t} bucketMs={data.bucketMs} follow={follow} setFollow={setFollow} onSelect={setSelected} onSplit={(type) => setGrouping(type)} onHide={onHide}
                     atLabel={new Date(Date.parse(data.from) + Math.round(t) * data.bucketMs).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })} />}
                 </div>
               </div>
@@ -221,6 +226,39 @@ export function ArchitecturePage() {
         <p className="px-1 text-[12px] text-faint tnum">{fmtNum(data.linked)} traces started by a pageview or click, {fmtNum(data.unlinked)} by other callers.</p>
       )}
     </div>
+  );
+}
+
+/** The nodes hidden from this range's map, each with a way to show it again. */
+function HiddenNodes({ nodes, onShow, disabled }: { nodes: TopologyHiddenNode[]; onShow: (id: string) => void; disabled: boolean }) {
+  const [open, setOpen] = useState(false);
+  const anchor = useRef<HTMLButtonElement>(null);
+  return (
+    <>
+      <button ref={anchor} type="button" onClick={() => setOpen(!open)} aria-expanded={open}
+        className="flex items-center gap-1.5 rounded-lg border border-white/10 px-2.5 py-1 text-[12px] text-[#d6d5de] transition hover:border-white/20 hover:bg-white/5 cursor-pointer">
+        <EyeOff size={13} />{nodes.length} hidden
+      </button>
+      <Popover anchor={anchor} open={open} onClose={() => setOpen(false)} width={340}>
+        <p className="text-[12.5px] font-medium">Hidden until they’re discovered again</p>
+        <p className="mt-1 text-[12px] leading-relaxed text-muted">They had traffic in this range, but none since they were hidden. Each comes back on its own when it gets new traffic.</p>
+        <ul className="mt-2.5 space-y-0.5">
+          {nodes.map((n) => {
+            const Icon = KIND_ICON[n.kind];
+            return (
+              <li key={n.id} className="flex items-center gap-2.5 rounded-lg px-1.5 py-1.5 hover:bg-[var(--hl)]">
+                <Icon size={14} className="shrink-0 text-muted" />
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate text-[12.5px]" title={n.label}>{n.label}{n.sub && <span className="text-muted"> · {n.sub}</span>}</span>
+                  <span className="block truncate text-[11px] text-faint">Hidden by {n.hiddenBy}, {fmtDateTime(n.hiddenAt)}</span>
+                </span>
+                {!disabled && <Button size="sm" variant="ghost" onClick={() => { onShow(n.id); if (nodes.length === 1) setOpen(false); }}>Show</Button>}
+              </li>
+            );
+          })}
+        </ul>
+      </Popover>
+    </>
   );
 }
 

@@ -188,13 +188,15 @@ describe('MCP bearer auth', () => {
     const search = msg.result.tools.find((t: { name: string }) => t.name === 'query_measures');
     expect(JSON.stringify(search.inputSchema)).toMatch(/aiSource \(visit-level: the AI assistant.*chatgpt, claude/);
     expect(JSON.stringify(search.inputSchema)).toContain('pageviewAiSource');
-    // the only tools that write create a project, name a click target, define goals, surveys, triggers and destinations, upload source maps, start agents, mark site findings or file GDPR requests, and they're marked as such
+    // the only tools that write create a project, name a click target, define goals, surveys, triggers and destinations, upload source maps, start agents and audits, pin Lighthouse URLs, decide on suggested competitors, mark site findings or file GDPR requests, and they're marked as such
     const writes = msg.result.tools.filter((t: { annotations?: { readOnlyHint?: boolean } }) => !t.annotations?.readOnlyHint);
     expect(writes.map((t: { name: string }) => t.name).sort()).toEqual([
-      'add_dashboard_tile', 'create_dashboard', 'create_destination', 'create_goal', 'create_project', 'create_survey', 'create_trigger', 'delete_dashboard', 'delete_destination',
-      'delete_goal', 'delete_survey', 'delete_trigger', 'erase_user', 'set_click_alias', 'start_ai_visibility_check', 'start_fix_run', 'start_google_ads_plan', 'start_site_review', 'test_trigger', 'update_dashboard', 'update_goal',
+      'add_dashboard_tile', 'create_dashboard', 'create_destination', 'create_goal', 'create_project', 'create_survey', 'create_trigger', 'decide_competitor_suggestion', 'delete_dashboard', 'delete_destination',
+      'delete_goal', 'delete_survey', 'delete_trigger', 'erase_user', 'pin_lighthouse_url', 'run_lighthouse', 'set_click_alias', 'start_ai_visibility_check', 'start_competitor_crawl', 'start_fix_run', 'start_google_ads_plan', 'start_site_review', 'test_trigger', 'update_dashboard', 'update_goal',
       'update_site_findings', 'update_survey', 'update_trigger', 'upload_sourcemaps',
     ]);
+    expect(names).toEqual(expect.arrayContaining(['get_topology', 'list_competitor_crawls']));
+    expect(msg.result.tools).toHaveLength(80);
     const hints = (name: string) => writes.find((t: { name: string }) => t.name === name).annotations;
     expect(hints('set_click_alias')).toMatchObject({ destructiveHint: false, idempotentHint: true });
     expect(hints('erase_user')).toMatchObject({ destructiveHint: true, idempotentHint: true });
@@ -326,6 +328,11 @@ describe('start_fix_run arguments', () => {
   it('needs both the page and its audits', () => {
     expect(() => fixRunBody({ lighthousePageId: page })).toThrow(/together/);
     expect(() => fixRunBody({ auditIds: ['color-contrast'] })).toThrow(/together/);
+  });
+  it('turns a competitor crawl reason into a cite_reason target, index 0 included', () => {
+    expect(fixRunBody({ crawlId: page, reason: 0, repo: 'acme/web' })).toEqual({ kind: 'cite_reason', crawlId: page, reason: 0, repo: 'acme/web' });
+    expect(() => fixRunBody({ crawlId: page })).toThrow(/crawlId and reason together/);
+    expect(() => fixRunBody({ reason: 2 })).toThrow(/crawlId and reason together/);
   });
   it('keeps the other kinds as before', () => {
     expect(fixRunBody({ fingerprint: 'abc' })).toEqual({ fingerprint: 'abc' });

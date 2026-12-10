@@ -697,6 +697,13 @@ export function handleApi(method: string, url: URL, body: unknown, email: string
     case 'services': return D.services(from, to);
     case 'topology': return TOPO.topology(from, to, Date.now(), pid);
     case 'topology-groups': return TOPO.topologyGroups(pid, from, to, method, body, email);
+    case 'topology-hidden': {
+      if (method !== 'PUT') throw new MockHttpError(405, 'Method not allowed');
+      const b = (body ?? {}) as { id?: string; hidden?: boolean };
+      if (!b.id || b.id === 'visitors') throw new MockHttpError(400, b.id ? 'Visitors can’t be hidden' : 'id must be a node id of 1-500 characters');
+      TOPO.setHidden(pid, b.id, !!b.hidden, email);
+      return { ok: true };
+    }
     case 'traces':
       if (parts[3]) return D.browserTrace(parts[3]) ?? { spans: D.genTrace(D.slotOf(parts[3])) };
       return D.traces({ from, to, service: qp('service'), minDurationMs: qp('minDurationMs') ? Number(qp('minDurationMs')) : undefined, errorsOnly: qp('errorsOnly') === '1', q: qp('q'), limit });

@@ -23,7 +23,7 @@ d('system topology (PostgreSQL)', async () => {
   const { writeRows } = await import('../src/lib/store/write');
   const { SCHEMA_STATEMENTS } = await import('../src/lib/schema');
   const { normalizeBatch } = await import('../src/lib/events');
-  const { topology, topologyGroups, setTopologyGroup } = await import('../src/lib/topology');
+  const { topology, topologyGroups, setTopologyGroup, setTopologyHidden } = await import('../src/lib/topology');
 
   const pid = randomUUID();
   const now = Date.now();
@@ -208,6 +208,30 @@ d('system topology (PostgreSQL)', async () => {
   it('rejects malformed choices', async () => {
     await expect(setTopologyGroup(pid, 'x', { type: 'S3', attribute: 'a' }, range)).rejects.toThrow(/type must be/);
     await expect(setTopologyGroup(pid, 'x', { type: 'db:postgresql', attribute: ' ' }, range)).rejects.toThrow(/attribute must be/);
+  });
+
+  it('hides a node until it has traffic after the hiding', async () => {
+    const ids = (t: TopologyResponse) => t.nodes.map((n) => n.id);
+    await setTopologyHidden(pid, 'me@x.test', { id: 'svc:cart', hidden: true });
+    let t = await topology(pid, range);
+    // its lines go, and what only it called: Stripe, Kafka and the database reported as a service
+    expect(ids(t)).not.toContain('svc:cart');
+    expect(ids(t).filter((id) => /stripe|kafka|postgres$/.test(id))).toEqual([]);
+    expect(t.edges.some((e) => e.source === 'svc:cart' || e.target === 'svc:cart')).toBe(false);
+    expect(t.hidden).toMatchObject([{ id: 'svc:cart', kind: 'service', label: 'cart', hiddenBy: 'me@x.test' }]);
+    // hidden before its traffic: discovered again
+    await query(`UPDATE topology_hidden SET hidden_at = now() - interval '2 hours' WHERE project_id = $1`, [pid]);
+    t = await topology(pid, range);
+    expect(ids(t)).toContain('svc:cart');
+    expect(t.hidden).toEqual([]);
+    // hiding again starts over; showing it removes the row
+    await setTopologyHidden(pid, 'me@x.test', { id: 'svc:cart', hidden: true });
+    expect(ids(await topology(pid, range))).not.toContain('svc:cart');
+    await setTopologyHidden(pid, 'me@x.test', { id: 'svc:cart', hidden: false });
+    expect(ids(await topology(pid, range))).toContain('svc:cart');
+    expect(await query('SELECT * FROM topology_hidden WHERE project_id = $1', [pid])).toEqual([]);
+    await expect(setTopologyHidden(pid, 'x', { id: 'visitors', hidden: true })).rejects.toThrow(/Visitors/);
+    await expect(setTopologyHidden(pid, 'x', { id: 'svc:cart' })).rejects.toThrow(/hidden must be/);
   });
 
   it('says whether the backend ever sent spans', async () => {
