@@ -151,6 +151,96 @@ function Categories({ d, v, money }: { d: CostsResponse; v: View; money: (n: num
   );
 }
 
+const SOURCE = {
+  web: { label: 'Web traffic', color: 'var(--s4)', about: 'Browser events and session recordings from the WGO script.' },
+  otel: { label: 'OpenTelemetry', color: 'var(--s7)', about: 'Spans, log records and metric points from your services.' },
+  rest: { label: 'Not split', color: 'var(--faint)', about: 'Surveys, source maps and intake costs WGO cannot assign to either.' },
+} as const;
+
+/**
+ * The ingestion cost split by where the data came from: web traffic (browser events and recordings) or OpenTelemetry
+ * (spans, logs and metric points). Storage and querying serve both and are not divided, so the card says so.
+ */
+function Sources({ v, money, projectName }: { v: View; money: (n: number) => string; projectName: string }) {
+  const p = v.ingestionPaths;
+  if (!p) return null;
+  const c = v.signals;
+  const web = p.events + p.recordings;
+  const otel = p.otel;
+  const ingestion = v.categories.find((x) => x.category === 'ingestion')?.amount ?? web + otel;
+  const rest = Math.max(0, ingestion - web - otel);
+  if (web + otel <= 0) return null;
+  const whole = web + otel + rest;
+  const pct = (n: number) => (whole > 0 ? Math.round((n / whole) * 100) : 0);
+  const r = rates(p, c);
+  const otelCount = c.spans + c.logs + c.metricPoints;
+
+  // the project's part of each source: its share of each kind, times what taking that kind in cost
+  const ps = v.projectSignals;
+  const share = (a: number, b: number) => (b > 0 ? a / b : 0);
+  const projectWeb = ps ? p.events * share(ps.events, c.events) + p.recordings * share(ps.recordings ?? 0, c.recordings ?? 0) : null;
+  const projectOtel = ps ? p.otel * share(ps.spans + ps.logs + ps.metricPoints, otelCount) : null;
+
+  const shown = (['web', 'otel', 'rest'] as const).filter((k) => k !== 'rest' || rest >= whole * 0.005);
+  const amount = { web, otel, rest };
+  const detail = {
+    web: {
+      took: listed([`${fmtNum(c.events)} events`, ...((c.recordings ?? 0) > 0 ? [`${fmtNum(c.recordings)} recordings`] : [])]),
+      rate: listed([r.events !== null && `${money(r.events)} per million events`, r.recordings !== null && `${money(r.recordings)} per thousand recordings`].filter((x): x is string => !!x)),
+      project: projectWeb,
+    },
+    otel: {
+      took: otelCount > 0
+        ? listed([[c.spans, 'spans'], [c.logs, 'log records'], [c.metricPoints, 'metric points']].filter(([n]) => (n as number) > 0).map(([n, l]) => `${fmtNum(n as number)} ${l}`))
+        : 'Nothing came in',
+      rate: r.otel !== null ? `${money(r.otel)} per million items` : '',
+      project: projectOtel,
+    },
+    rest: { took: '', rate: '', project: null },
+  };
+  const others = v.categories.filter((x) => x.category === 'storage' || x.category === 'querying');
+
+  return (
+    <Card>
+      <CardHeader title="Web traffic and OpenTelemetry" sub={`Ingestion cost, ${subOf(v).toLowerCase()}`} />
+      <div className="px-4 pb-4 pt-1">
+        <div className="flex h-3 w-full overflow-hidden rounded-full bg-[var(--hl)]" role="img"
+          aria-label={shown.map((k) => `${SOURCE[k].label} ${pct(amount[k])}%`).join(', ')}>
+          {shown.map((k) => amount[k] > 0 && (
+            <div key={k} className="h-full" style={{ width: `${(amount[k] / whole) * 100}%`, background: SOURCE[k].color }} title={`${SOURCE[k].label}: ${money(amount[k])}`} />
+          ))}
+        </div>
+        <div className={`mt-4 grid gap-x-6 gap-y-5 ${shown.length > 2 ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
+          {shown.map((k) => {
+            const d = detail[k];
+            return (
+              <div key={k} className="min-w-0">
+                <div className="flex items-center gap-2 text-[12.5px] font-medium">
+                  <span className="h-2.5 w-2.5 shrink-0 rounded-[3px]" style={{ background: SOURCE[k].color }} />
+                  {SOURCE[k].label}
+                </div>
+                <div className="mt-1.5 flex items-baseline gap-2">
+                  <span className="tnum text-[24px] font-semibold leading-none">{money(amount[k])}</span>
+                  <span className="tnum text-[12.5px] text-muted">{pct(amount[k])}%</span>
+                </div>
+                <p className="mt-1 text-[11.5px] leading-snug text-faint">{SOURCE[k].about}</p>
+                {d.took && <p className="mt-2 text-[12.5px] text-muted">{d.took}</p>}
+                {d.rate && <p className="mt-0.5 text-[12px] text-muted">About {d.rate}</p>}
+                {d.project !== null && <p className="mt-1.5 text-[12.5px]"><b>{projectName}</b>: about {money(d.project)}</p>}
+              </div>
+            );
+          })}
+        </div>
+        {others.length > 0 && (
+          <p className="mt-4 text-[12px] text-muted">
+            Only taking data in is split by source. {listed(others.map((x, i) => `${i ? CATEGORY[x.category].label.toLowerCase() : CATEGORY[x.category].label} (${money(x.amount)})`))} serve{others.length > 1 ? '' : 's'} both and {others.length > 1 ? 'are' : 'is'} not divided.
+          </p>
+        )}
+      </div>
+    </Card>
+  );
+}
+
 function Setup({ reason }: { reason?: string }) {
   return (
     <Card className="p-5">
@@ -208,6 +298,8 @@ function Report({ d }: { d: CostsResponse }) {
     return [
       ...kinds.map((k) => ({ label: k.label, value: fmtNum(c[k.key]) })),
       ...(days[i].ingestion ? [
+        { label: 'Ingestion, web traffic', value: money(days[i].ingestion!.events + days[i].ingestion!.recordings) },
+        { label: 'Ingestion, OpenTelemetry', value: money(days[i].ingestion!.otel) },
         { label: 'Ingestion per million events', value: fmt(r.events) },
         ...(kinds.some((k) => k.key === 'recordings') ? [{ label: 'Ingestion per thousand recordings', value: fmt(r.recordings) }] : []),
         ...(kinds.some((k) => k.key !== 'events' && k.key !== 'recordings') ? [{ label: 'Ingestion per million OTel items', value: fmt(r.otel) }] : []),
@@ -237,6 +329,8 @@ function Report({ d }: { d: CostsResponse }) {
           </p>
         )}
       </Card>
+
+      <Sources v={v} money={money} projectName={project.name} />
 
       {v.categories?.length > 0 && <Categories d={d} v={v} money={money} />}
 

@@ -29,6 +29,7 @@ export function CommandPalette({ open, onClose, toggleTheme }: { open: boolean; 
   const cmds = useMemo<Cmd[]>(() => [
     ...PAGES.map((p) => ({ id: 'p-' + p.id, label: `Go to ${p.label}`, group: 'Pages', icon: <PageIcon id={p.id} size={15} />, hint: `g ${p.key}`, run: () => navigate(pageHref(project.id, p.id, route.params)) })),
     { id: 'p-settings', label: 'Go to Settings', group: 'Pages', icon: <PageIcon id="settings" size={15} />, hint: 'g s', run: () => navigate(pageHref(project.id, 'settings', route.params)) },
+    { id: 'p-get-started', label: 'Get started: what to set up next', group: 'Pages', icon: <PageIcon id="get-started" size={15} />, run: () => navigate(pageHref(project.id, 'get-started', route.params)) },
     { id: 'p-kiosks', label: 'Kiosks: show the dashboard on a TV', group: 'Pages', icon: <PageIcon id="kiosks" size={15} />, run: () => navigate(pageHref(project.id, 'kiosks', route.params)) },
     { id: 'p-widget', label: 'Android widget: download & connect', group: 'Pages', icon: <PageIcon id="widget" size={15} />, run: () => navigate(pageHref(project.id, 'widget', route.params)) },
     { id: 'p-mcp', label: 'AI assistants: connect Claude, VS Code or Cursor over MCP', group: 'Pages', icon: <PageIcon id="mcp" size={15} />, run: () => navigate(pageHref(project.id, 'mcp', route.params)) },

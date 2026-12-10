@@ -21,6 +21,8 @@ import { Kbd, Switch } from '../ui/kit';
 import { cn } from '../lib/format';
 import { useLive } from '../live/store';
 import { recordVisit, useFrequentPages } from '../lib/frequentPages';
+import { useGuideState } from '../lib/getStarted';
+import { GetStartedNav } from '../pages/GetStarted';
 
 const DOCS_URL = 'https://wgo-analytics.com/docs/';
 
@@ -123,7 +125,7 @@ export function Shell({ page, children }: { page: string; children: ReactNode })
     window.addEventListener('keydown', h); return () => window.removeEventListener('keydown', h);
   }, [project.id, paramsKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const title = page === 'settings' ? 'Settings' : page === 'widget' ? 'Mobile widget' : page === 'kiosks' ? 'Kiosks' : page === 'costs' ? 'Costs' : page === 'fix-agent' ? 'GitHub Agent' : page === 'pull-requests' ? 'Pull requests' : page === 'agent-activity' ? 'Agent activity' : page === 'mcp' ? 'AI assistants (MCP)' : PAGES.find((p) => p.id === page)?.label ?? '';
+  const title = page === 'settings' ? 'Settings' : page === 'get-started' ? 'Get started' : page === 'widget' ? 'Mobile widget' : page === 'kiosks' ? 'Kiosks' : page === 'costs' ? 'Costs' : page === 'fix-agent' ? 'GitHub Agent' : page === 'pull-requests' ? 'Pull requests' : page === 'agent-activity' ? 'Agent activity' : page === 'mcp' ? 'AI assistants (MCP)' : PAGES.find((p) => p.id === page)?.label ?? '';
   // Pages outside PAGES that sit in the "Connect" section, after Triggers.
   const connectExtras: [string, string][] = [['mcp', 'AI assistants (MCP)'], ['kiosks', 'Kiosks'], ['widget', 'Mobile widget']];
   // The GitHub Agent's pages, in their own section before Connect: what it did, its pull requests, its configuration
@@ -146,6 +148,8 @@ export function Shell({ page, children }: { page: string; children: ReactNode })
   const menuItems = sections.flatMap((s) => s.items);
   const frequentIds = useFrequentPages(menuItems.map(([id]) => id).filter((id) => id !== 'overview'));
   const frequent = menuItems.filter(([id]) => frequentIds.includes(id));
+  // Get started sits on top of the menu, highlighted, until every step is done or skipped; then next to Settings
+  const guideHandled = useGuideState(project.id).handled;
 
   const navItem = (id: string, label: string) => (
     <a key={id} href={'#' + pageHref(project.id, id, route.params)} title={collapsed ? label : undefined}
@@ -173,6 +177,7 @@ export function Shell({ page, children }: { page: string; children: ReactNode })
           </div>
           <ProjectSwitcher collapsed={collapsed} />
           <nav className={cn('mt-4 flex-1 overflow-y-auto', collapsed ? 'space-y-2' : 'space-y-4')}>
+            {!guideHandled && <GetStartedNav active={page === 'get-started'} collapsed={collapsed} href={'#' + pageHref(project.id, 'get-started', route.params)} />}
             {frequent.length > 0 && (
               <div>
                 {!collapsed && <div className="mb-1 px-2.5 text-[12px] font-medium text-faint">Most visited</div>}
@@ -189,6 +194,7 @@ export function Shell({ page, children }: { page: string; children: ReactNode })
             ))}
           </nav>
           <div className="space-y-1 border-t border-line pt-3">
+            {guideHandled && navItem('get-started', 'Get started')}
             {me.data?.admin && navItem('costs', 'Costs')}
             {navItem('settings', 'Settings')}
             <div className={cn('flex items-center gap-2 rounded-lg px-2 py-1.5', collapsed && 'justify-center px-0')}>
@@ -235,7 +241,7 @@ export function Shell({ page, children }: { page: string; children: ReactNode })
   );
 }
 
-const NO_HISTORY_PAGES = new Set(['settings', 'widget', 'live', 'mcp', 'retention']);
+const NO_HISTORY_PAGES = new Set(['settings', 'widget', 'live', 'mcp', 'retention', 'get-started']);
 
 /** Shown when the range reaches back past the project's raw data. */
 function RetentionNote({ page, range }: { page: string; range: TimeRange }) {

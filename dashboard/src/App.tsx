@@ -44,6 +44,7 @@ import { GithubAgentPage } from './pages/FixAgentAdmin';
 import { PullRequestsPage } from './pages/PullRequests';
 import { AgentActivityPage } from './pages/AgentActivity';
 import { McpPage } from './pages/Mcp';
+import { GetStartedPage } from './pages/GetStarted';
 import { OtelDocs } from './docs/OtelDocs';
 import { Docs } from './docs/Docs';
 import { DashboardsPage } from './dashboards/DashboardsPage';
@@ -72,7 +73,8 @@ function Authed({ email }: { email: string }) {
   if (me.isError) return <div className="bg-atmos h-full grid place-items-center"><ErrorState error={me.error} retry={() => me.refetch()} /></div>;
   if (!projects.length || seg0 === 'new' || created) {
     return <Onboarding first={!projects.length} project={created} setProject={setCreated} onBack={() => navigate(`/p/${projects[0].id}/overview`)}
-      onDone={(p) => { setCreated(null); navigate(`/p/${p.id}/overview`); }} />;
+      // a new signup's first project opens on Get started: what to set up next
+      onDone={(p) => { setCreated(null); navigate(`/p/${p.id}/${projects.some((x) => x.id !== p.id) ? 'overview' : 'get-started'}`); }} />;
   }
   if (seg0 === 'projects') return <ProjectsPage projects={projects} email={email} />;
   if (!project) return null;
@@ -111,6 +113,7 @@ function Authed({ email }: { email: string }) {
       case 'pull-requests': return <PullRequestsPage />;
       case 'agent-activity': return <AgentActivityPage />;
       case 'mcp': return <McpPage />;
+      case 'get-started': return <GetStartedPage />;
       default: return <Overview />;
     }
   })();

@@ -1420,8 +1420,8 @@ export const useDeleteGoogleApp = () => useGoogleAppMutation((_: void) => api<Go
 // ---------- Google Ads ----------
 const adsBase = (pid: string) => `${base(pid)}/google-ads`;
 const adsKey = (pid: string) => ['ads-setup', pid] as const;
-export const useAdsSetup = (pid: string) =>
-  useQuery({ queryKey: adsKey(pid), queryFn: ({ signal }) => api<AdsSetup>(adsBase(pid), { signal }), staleTime: 30_000 });
+export const useAdsSetup = (pid: string, enabled = true) =>
+  useQuery({ queryKey: adsKey(pid), queryFn: ({ signal }) => api<AdsSetup>(adsBase(pid), { signal }), enabled, staleTime: 30_000 });
 export const adsInstallUrl = (pid: string) => api<{ url: string }>(`${adsBase(pid)}/install-url`);
 export const useAdsAccounts = (pid: string, enabled: boolean) =>
   useQuery({ queryKey: ['ads-accounts', pid] as const, queryFn: ({ signal }) => api<AdsAccount[]>(`${adsBase(pid)}/accounts`, { signal }), staleTime: 60_000, enabled, retry: false });

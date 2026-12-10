@@ -1,8 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Database, Eye, EyeOff, KeyRound, RotateCw, Trash2, UserPlus } from 'lucide-react';
 import { useDeleteProject, useInviteMember, useMembers, useRemoveMember, useRenameProject, useRotateKey, useRotateUploadKey, useSetDevTraffic, useSetRetention, useUploadKey } from '../api/hooks';
 import type { Project } from '../api/contract';
 import { useProject } from '../lib/project';
+import { useRoute } from '../lib/router';
 import { Badge, Button, Card, CardHeader, CopyButton, Dialog, Skeleton, useToast } from '../ui/kit';
 import { Install } from './Install';
 import { PersonalDataCard } from './PersonalData';
@@ -22,6 +23,13 @@ export function SettingsPage() {
   const [confirm, setConfirm] = useState(false);
   const [inv, setInv] = useState('');
   const key = project.writeKey;
+  // ?section=install|members|sourcemaps (links from Get started) opens the page at that card
+  const section = useRoute().params.get('section');
+  useEffect(() => {
+    if (!section) return;
+    const t = setTimeout(() => document.getElementById(section)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 80);
+    return () => clearTimeout(t);
+  }, [section]);
   return (
     <div className="mx-auto max-w-[920px] space-y-4">
       <Card>
@@ -49,7 +57,7 @@ export function SettingsPage() {
 
       {owner && <SourceMapsCard pid={project.id} />}
 
-      <Card>
+      <Card id="members" className="scroll-mt-4">
         <CardHeader title="Members" sub={<>Invited people get access the next time they sign in with that email. New users create an account at <span className="font-mono">{location.origin + location.pathname}#/signup</span>.</>} />
         {owner && <form className="flex gap-3 px-4 pb-3" onSubmit={(e) => { e.preventDefault(); const v = inv.trim(); if (v) { invite.mutate(v, { onError: (er) => toast({ title: 'Invite failed', body: (er as Error).message, tone: 'bad' }) }); setInv(''); } }}>
           <input className="field" type="email" placeholder="teammate@company.com" value={inv} onChange={(e) => setInv(e.target.value)} /><Button variant="primary" disabled={!inv.trim()}><UserPlus size={14} />Invite</Button></form>}
@@ -64,7 +72,7 @@ export function SettingsPage() {
         </div>
       </Card>
 
-      <Card id="install">
+      <Card id="install" className="scroll-mt-4">
         <CardHeader title="Install" sub="Ready-to-paste snippets with your write key filled in." />
         <div className="px-4 pb-4"><Install project={project} /></div>
       </Card>
@@ -183,7 +191,7 @@ function SourceMapsCard({ pid }: { pid: string }) {
   const key = uk.data?.uploadKey;
   const cmd = `npx wgo-sourcemaps --endpoint ${location.origin} --key ${key ?? 'uk_…'} --release 1.4.0 dist/`;
   return (
-    <Card>
+    <Card id="sourcemaps" className="scroll-mt-4">
       <CardHeader title="Source maps" sub="Upload source maps from your build so error stacks show your original code. The upload key is a secret: keep it in CI, not in client code." />
       <div className="flex flex-wrap items-center gap-3 px-4 pb-3">
         <div className="flex min-w-[220px] flex-1 items-center gap-2 rounded-lg border border-line bg-[var(--hl)] px-3 py-2"><KeyRound size={14} className="text-faint" />
