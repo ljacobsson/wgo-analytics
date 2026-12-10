@@ -123,17 +123,23 @@ export function Shell({ page, children }: { page: string; children: ReactNode })
     window.addEventListener('keydown', h); return () => window.removeEventListener('keydown', h);
   }, [project.id, paramsKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const title = page === 'settings' ? 'Settings' : page === 'widget' ? 'Mobile widget' : page === 'kiosks' ? 'Kiosks' : page === 'costs' ? 'Costs' : page === 'fix-agent' ? 'GitHub Agent' : page === 'pull-requests' ? 'Pull requests' : page === 'mcp' ? 'AI assistants (MCP)' : PAGES.find((p) => p.id === page)?.label ?? '';
+  const title = page === 'settings' ? 'Settings' : page === 'widget' ? 'Mobile widget' : page === 'kiosks' ? 'Kiosks' : page === 'costs' ? 'Costs' : page === 'fix-agent' ? 'GitHub Agent' : page === 'pull-requests' ? 'Pull requests' : page === 'agent-activity' ? 'Agent activity' : page === 'mcp' ? 'AI assistants (MCP)' : PAGES.find((p) => p.id === page)?.label ?? '';
   // Pages outside PAGES that sit in the "Connect" section, after Triggers.
-  const connectExtras: [string, string][] = [
-    ...(me.data?.features?.fixAgent ? [['pull-requests', 'Pull requests'] as [string, string]] : []),
-    ...((me.data?.features?.fixAgent || me.data?.admin) ? [['fix-agent', 'GitHub Agent'] as [string, string]] : []),
-    ['mcp', 'AI assistants (MCP)'], ['kiosks', 'Kiosks'], ['widget', 'Mobile widget'],
+  const connectExtras: [string, string][] = [['mcp', 'AI assistants (MCP)'], ['kiosks', 'Kiosks'], ['widget', 'Mobile widget']];
+  // The GitHub Agent's pages, in their own section before Connect: what it did, its pull requests, its configuration
+  // (admins see the configuration before it's on, to turn it on).
+  const agentOn = !!me.data?.features?.fixAgent;
+  const agentItems: [string, string][] = [
+    ...(agentOn ? [['agent-activity', 'Activity'], ['pull-requests', 'Pull requests']] as Array<[string, string]> : []),
+    ...((agentOn || me.data?.admin) ? [['fix-agent', 'Configuration'] as [string, string]] : []),
   ];
-  const sections = NAV_GROUPS.map((g) => ({
-    group: g,
-    items: [...PAGES.filter((p) => p.group === g && (p.id !== 'site-review' || me.data?.features?.siteReview || me.data?.admin) && (p.id !== 'google-ads' || me.data?.features?.googleAds || me.data?.admin)).map((p) => [p.id, p.label] as [string, string]), ...(g === 'Connect' ? connectExtras : [])],
-  }));
+  const sections: Array<{ group: string; items: [string, string][] }> = NAV_GROUPS.flatMap((g) => [
+    ...(g === 'Connect' && agentItems.length ? [{ group: 'Agents', items: agentItems }] : []),
+    {
+      group: g,
+      items: [...PAGES.filter((p) => p.group === g && (p.id !== 'site-review' || me.data?.features?.siteReview || me.data?.admin) && (p.id !== 'google-ads' || me.data?.features?.googleAds || me.data?.admin)).map((p) => [p.id, p.label] as [string, string]), ...(g === 'Connect' ? connectExtras : [])],
+    },
+  ]);
   // The most visited menu items, repeated at the top of the menu (they stay in their own section too). Overview is
   // left out: it's where a project opens, so it would always be on top, and it's already first in the menu.
   useEffect(() => { if (page !== 'overview') recordVisit(page); }, [page]);

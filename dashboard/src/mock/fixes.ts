@@ -1,4 +1,5 @@
 import * as SR from './siteReview';
+import { AiSearchMockError, citeReasonFinding } from './aiSearch';
 import { aiSearchOn } from './aiSearchInstall';
 import type { InstallFeatures, InstallSettings, FixTarget, FixTargetInfo, ErrorGroup, FixAgentAdmin, FixAgentConfig, FixAgentConfigInput, FixModelOption, FixRun, FixSettings, FixSettingsInput, FixStep, FixSummary, FixUsageRow, GithubAppStatus } from '../api/contract';
 
@@ -105,9 +106,14 @@ export function fixApi(pid: string, owner: boolean, email: string, method: strin
   if (sub === 'fixes') {
     const [id, action] = [parts[3], parts[4]];
     if (!id && method === 'GET') {
-      if (qp('pr') === '1') return [...st.runs.filter((r) => r.prNumber), ...demoPullRequests(s0(pid, st, email))].slice(0, Number(qp('limit') ?? 50));
+      const demo = demoRuns(s0(pid, st, email));
+      if (qp('pr') === '1') return [...st.runs.filter((r) => r.prNumber), ...demo.filter((r) => r.prNumber)].slice(0, Number(qp('limit') ?? 50));
       const fp = qp('fingerprint');
-      return st.runs.filter((r) => !fp || r.fingerprint === fp).slice(0, Number(qp('limit') ?? 50));
+      const from = qp('from') ? Date.parse(qp('from')!) : null, to = qp('to') ? Date.parse(qp('to')!) : null;
+      // the demo runs only where every run is asked for (the Agent activity page and the GitHub Agent page)
+      return [...st.runs, ...(fp ? [] : demo)]
+        .filter((r) => (!fp || r.fingerprint === fp) && (from === null || Date.parse(r.createdAt) >= from) && (to === null || Date.parse(r.createdAt) < to))
+        .slice(0, Number(qp('limit') ?? 50));
     }
     if (id === 'for' && method === 'GET') {
       const t = targetOf(qp);
@@ -118,7 +124,11 @@ export function fixApi(pid: string, owner: boolean, email: string, method: strin
     }
     if (!id && method === 'POST') {
       const s = settingsOf(pid, st, email);
-      const raw = body as { fingerprint?: string; message?: string; kind?: string; findingIds?: string[]; pageId?: string; formFactor?: string; auditIds?: string[] };
+      const raw = body as { fingerprint?: string; message?: string; kind?: string; findingIds?: string[]; pageId?: string; formFactor?: string; auditIds?: string[]; crawlId?: string; reason?: number };
+      if (raw.kind === 'cite_reason') {
+        if (!s.enabled || !s.repos.length) throw new FixMockError(409, 'The GitHub Agent is off for this project: a project owner turns it on on the GitHub Agent page');
+        try { Object.assign(raw, { kind: 'site', findingIds: [citeReasonFinding(pid, raw.crawlId, raw.reason)] }); } catch (e) { if (e instanceof AiSearchMockError) throw new FixMockError(e.status, e.message); throw e; }
+      }
       let siteMessage = '';
       if (raw.kind === 'site') {
         if (!s.enabled || !s.repos.length) throw new FixMockError(409, 'The GitHub Agent is off for this project: a project owner turns it on on the GitHub Agent page');
@@ -137,7 +147,7 @@ export function fixApi(pid: string, owner: boolean, email: string, method: strin
       const run: FixRun = {
         runId: crypto.randomUUID(), status: 'queued', prUrl: null, prNumber: null, prState: null, kind: target.kind, target, fingerprint: b.fingerprint, message: b.message ?? null,
         trigger: 'manual', requestedBy: email, repo: typeof (body as { repo?: string }).repo === 'string' ? (body as { repo: string }).repo : target.kind === 'browser' ? (s.repos.find((r) => r.browser) ?? s.repos[0]).fullName : s.repos[0].fullName, branch: null, steps: [], result: null, error: null, modelId: adminConfig().modelId,
-        inputTokens: 0, outputTokens: 0, costUsd: null, createdAt: new Date().toISOString(), startedAt: null, finishedAt: null,
+        inputTokens: 0, outputTokens: 0, costUsd: null, createdAt: new Date().toISOString(), startedAt: null, finishedAt: null, prMergedAt: null,
       };
       st.runs.unshift(run);
       save(pid, st);
@@ -258,21 +268,53 @@ export function runSummary(pid: string, runId: string): FixSummary | null {
 
 const s0 = (pid: string, st: State, email: string) => settingsOf(pid, st, email);
 
-/** A few pull requests from earlier days, so the Pull requests page has something to show. */
-function demoPullRequests(s: FixSettings): FixRun[] {
+/** Runs from earlier days, so the Pull requests and Agent activity pages have something to show. */
+function demoRuns(s: FixSettings): FixRun[] {
   if (!s.repos.length) return [];
   const repo = s.repos[0].fullName;
   const day = 86400e3, now = Date.now();
-  const pr = (n: number, ago: number, state: 'open' | 'merged' | 'closed', title: string, cause: string, msg: string, trigger: 'manual' | 'auto' = 'manual'): FixRun => ({
-    runId: `demo-${n}`, status: 'pr_opened', prUrl: `https://github.com/${repo}/pull/${n}`, prNumber: n, prState: state, kind: 'browser',
-    target: { kind: 'browser', fingerprint: `demo${n}` }, fingerprint: `demo${n}`, message: msg, trigger, requestedBy: trigger === 'auto' ? null : 'demo@wgo.dev', repo,
-    branch: `wgo-fix/demo${n}`, steps: [], error: null, modelId: 'global.anthropic.claude-opus-5-5', inputTokens: 120_000, outputTokens: 3_000, costUsd: 0.27,
-    result: { outcome: 'fixed', rootCause: cause, summary: '', confidence: 'high', testsAdded: true, files: [], prTitle: title },
-    createdAt: new Date(now - ago).toISOString(), startedAt: new Date(now - ago).toISOString(), finishedAt: new Date(now - ago + 240_000).toISOString(),
+  const at = (ago: number, plus = 0) => new Date(now - ago + plus).toISOString();
+  const steps = (ago: number, list: Array<[string, string]>): FixStep[] => list.map(([tool, summary], i) => ({ ts: at(ago, 4000 + i * 15_000), tool, summary }));
+  const ERROR_STEPS: Array<[string, string]> = [['download', `${repo}@main (4f2a9c1)`], ['read_file', 'src/lib/cart.ts:1-120'], ['grep', '/computeTotal/ in src/**'], ['edit_file', 'src/lib/cart.ts'], ['create_file', 'src/lib/cart.test.ts'], ['diff', ''], ['commit', '2 files']];
+  const run = (n: number, ago: number, p: Partial<FixRun>): FixRun => ({
+    runId: `demo-${n}`, status: 'pr_opened', prUrl: `https://github.com/${repo}/pull/${n}`, prNumber: n, prState: 'open', kind: 'browser',
+    target: { kind: 'browser', fingerprint: `demo${n}` }, fingerprint: `demo${n}`, message: null, trigger: 'manual', requestedBy: 'demo@wgo.dev', repo,
+    branch: `wgo-fix/demo${n}`, steps: steps(ago, ERROR_STEPS), error: null, modelId: 'global.anthropic.claude-opus-5-5', inputTokens: 120_000, outputTokens: 3_000, costUsd: 0.27,
+    result: null, createdAt: at(ago), startedAt: at(ago, 2500), finishedAt: at(ago, 240_000), prMergedAt: null, ...p,
   });
+  const fixed = (prTitle: string, rootCause: string, summary: string, files: string[], testsAdded = true): FixRun['result'] => ({ outcome: 'fixed', rootCause, summary, confidence: 'high', testsAdded, files, prTitle });
   return [
-    pr(41, 2 * day, 'merged', 'Fix TypeError when a cart line’s product was removed', 'computeTotal read product.price on cart lines whose product had been removed from the catalog.', 'TypeError: Cannot read properties of undefined (reading \'price\')'),
-    pr(38, 4 * day, 'open', 'Retry dynamic imports after a deploy', 'Old tabs requested chunk files that the new deploy no longer serves.', 'TypeError: Failed to fetch dynamically imported module', 'auto'),
-    pr(33, 9 * day, 'closed', 'Guard against a missing gtag', 'An ad blocker removed the analytics script, so gtag was never defined.', 'ReferenceError: gtag is not defined'),
+    run(44, 1 * day, {
+      kind: 'site', target: { kind: 'site', findingIds: [] }, fingerprint: 'site:demo44', branch: 'wgo-site/demo44', message: 'AI search: Answers cite Clayworks for this: A ranked list that answers the question in its title',
+      steps: steps(day, [['download', `${repo}@main (4f2a9c1)`], ['list_files', 'src/pages/'], ['read_file', 'src/pages/collections/mugs.tsx'], ['create_file', 'src/pages/guides/handmade-mugs.tsx'], ['edit_file', 'src/pages/collections/mugs.tsx'], ['commit', '2 files']]),
+      result: fixed('Add a buying guide for handmade mugs', '', 'Added a buying guide that compares sizes, glazes and care across the range, with FAQ markup, and linked it from the mugs collection.', ['src/pages/guides/handmade-mugs.tsx', 'src/pages/collections/mugs.tsx'], false),
+    }),
+    run(41, 2 * day, {
+      message: 'TypeError: Cannot read properties of undefined (reading \'price\')', prState: 'merged', prMergedAt: at(2 * day, 20 * 3600e3),
+      result: fixed('Fix TypeError when a cart line’s product was removed', 'computeTotal read product.price on cart lines whose product had been removed from the catalog.', 'Skip cart lines whose product no longer exists, as the cart page already hides them. Added a regression test.', ['src/lib/cart.ts', 'src/lib/cart.test.ts']),
+    }),
+    run(40, 3 * day, {
+      kind: 'lighthouse', target: { kind: 'lighthouse', pageId: 'demo', formFactor: 'mobile', auditIds: ['color-contrast', 'image-alt'] }, fingerprint: 'lighthouse:demo40', branch: 'wgo-lighthouse/demo40',
+      message: '/collections/mugs: 2 Lighthouse audits', prState: 'merged', prMergedAt: at(3 * day, 6 * 3600e3), trigger: 'manual',
+      steps: steps(3 * day, [['download', `${repo}@main (91be0d2)`], ['grep', '/text-gray-400/ in src/**'], ['edit_file', 'src/components/ProductCard.tsx'], ['edit_file', 'src/styles/theme.css'], ['commit', '2 files']]),
+      result: fixed('Fix contrast and missing alt text on the mugs page', '', 'Darkened the price text to meet 4.5:1 contrast and gave product images their names as alt text.', ['src/components/ProductCard.tsx', 'src/styles/theme.css'], false),
+    }),
+    run(38, 4 * day, {
+      message: 'TypeError: Failed to fetch dynamically imported module', trigger: 'auto', requestedBy: null,
+      result: fixed('Retry dynamic imports after a deploy', 'Old tabs requested chunk files that the new deploy no longer serves.', 'Reload the page once when a lazy chunk fails to load after a deploy.', ['src/main.tsx']),
+    }),
+    run(36, 5 * day, {
+      kind: 'span', target: { kind: 'span', traceId: '4bf92f3577b34da6a3ce929d0e0e4736', spanId: '00f067aa0ba902b7' }, fingerprint: 'span:demo36', message: 'cart-service: TimeoutError: upstream inventory request timed out',
+      status: 'no_fix', prUrl: null, prNumber: null, prState: null, branch: null, steps: steps(5 * day, ERROR_STEPS.slice(0, 3)), costUsd: 0.12,
+      result: { outcome: 'not_fixable', rootCause: 'The inventory service took longer than 5 seconds to answer; nothing in this repository makes it slow.', summary: 'The timeout comes from the inventory service, which isn’t in this repository.', confidence: 'medium', testsAdded: false, files: [] },
+    }),
+    run(35, 6 * day, {
+      kind: 'log', target: { kind: 'log', logId: '6f1c1a52-1d9b-4b0e-9a55-3c1f8f0f2e11', at: at(6 * day) }, fingerprint: 'log:demo35', message: 'checkout-api: Unhandled error in request handler', trigger: 'auto', requestedBy: null,
+      status: 'failed', prUrl: null, prNumber: null, prState: null, branch: null, steps: steps(6 * day, ERROR_STEPS.slice(0, 2)), result: null, costUsd: 0.04, error: 'The run stopped without finishing',
+    }),
+    run(33, 9 * day, {
+      message: 'ReferenceError: gtag is not defined', prState: 'closed',
+      result: fixed('Guard against a missing gtag', 'An ad blocker removed the analytics script, so gtag was never defined.', 'Call gtag only when it exists.', ['src/lib/analytics.ts'], false),
+    }),
   ];
 }

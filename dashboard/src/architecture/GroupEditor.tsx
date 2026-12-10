@@ -12,7 +12,7 @@ const OTHER = '\u0000other';
 
 /**
  * How the map splits databases, queues and RPC services into nodes: per kind of dependency (by the OpenTelemetry
- * conventions, db.system, messaging.system, or rpc.system with rpc.service), the span attribute whose values become
+ * conventions, db.system.name or db.system, messaging.system, or rpc.system with rpc.service), the span attribute whose values become
  * nodes. Saved for the whole project.
  */
 export function GroupEditor({ pid, range, open, onClose, focus }: { pid: string; range: TimeRange; open: boolean; onClose: () => void; focus: string | null }) {
@@ -23,7 +23,7 @@ export function GroupEditor({ pid, range, open, onClose, focus }: { pid: string;
         <p className="text-[13px] leading-relaxed text-muted">
           Choose a span attribute to give a database, queue or service its own node per value, such as one node per S3 bucket
           (<code className="font-mono text-[12px] text-fg">aws.s3.bucket</code>) or per database server (<code className="font-mono text-[12px] text-fg">server.address</code>).
-          Kinds follow the OpenTelemetry conventions: <code className="font-mono text-[12px]">db.system</code>, <code className="font-mono text-[12px]">messaging.system</code>, and
+          Kinds follow the OpenTelemetry conventions: <code className="font-mono text-[12px]">db.system.name</code> (or <code className="font-mono text-[12px]">db.system</code> from older instrumentations), <code className="font-mono text-[12px]">messaging.system</code>, and
           RPC calls by <code className="font-mono text-[12px]">rpc.system</code> with <code className="font-mono text-[12px]">rpc.service</code>. The choice is saved for everyone in this project.
         </p>
         {q.isError ? <ErrorState error={q.error} retry={() => q.refetch()} />
@@ -31,7 +31,7 @@ export function GroupEditor({ pid, range, open, onClose, focus }: { pid: string;
           : !q.data.types.length ? (
             <p className="rounded-xl border border-dashed border-line p-5 text-center text-[13px] text-muted">
               No calls to databases, queues or RPC services in this time range. They show up here once your services' spans carry
-              <code className="mx-1 font-mono text-[12px]">db.system</code>, <code className="mx-1 font-mono text-[12px]">messaging.system</code> or <code className="mx-1 font-mono text-[12px]">rpc.system</code>.
+              <code className="mx-1 font-mono text-[12px]">db.system.name</code>, <code className="mx-1 font-mono text-[12px]">messaging.system</code> or <code className="mx-1 font-mono text-[12px]">rpc.system</code>.
             </p>
           ) : (
             <div className="space-y-3">

@@ -16,7 +16,8 @@ import { rawQuery } from './store/duck';
  *   caused the request (the web SDK builds it so, see sdk/src/client.ts traceparent); "other callers" otherwise,
  * - service → service: a span whose parent span is in another service,
  * - service → database / queue / external API: client and producer spans without children, named by their
- *   db.*, messaging.*, peer.service or server.address attributes.
+ *   db.*, messaging.*, peer.service or server.address attributes. A database is identified by db.system.name (the
+ *   stable database conventions) or, from older instrumentations, db.system.
  * Every span edge is attributed to its trace's trigger, so a database edge says which clicks sent its queries.
  */
 
@@ -60,17 +61,50 @@ const bucketSql = (col: string, fromMs: number, bucketMs: number, buckets: numbe
   `least(greatest(floor((epoch_ms(${col}) - ${fromMs}) / ${bucketMs}), 0), ${buckets - 1})::int`;
 
 /**
- * The kind of dependency a client or producer span calls, by the OpenTelemetry conventions: 'db:{db.system}',
+ * db.system values the stable database conventions renamed in db.system.name: legacy → stable. Spans from older and
+ * newer instrumentations of one database then share a node.
+ */
+export const LEGACY_DB_SYSTEMS: Record<string, string> = {
+  mssql: 'microsoft.sql_server', oracle: 'oracle.db', dynamodb: 'aws.dynamodb', redshift: 'aws.redshift', db2: 'ibm.db2',
+  informix: 'ibm.informix', netezza: 'ibm.netezza', cosmosdb: 'azure.cosmosdb', spanner: 'gcp.spanner', hanadb: 'sap.hana',
+  maxdb: 'sap.maxdb', cache: 'intersystems.cache', adabas: 'softwareag.adabas', ingres: 'actian.ingres', firebird: 'firebirdsql',
+  h2: 'h2database',
+};
+const LEGACY_SQL = (col: string) =>
+  `CASE ${col} ${Object.entries(LEGACY_DB_SYSTEMS).map(([o, n]) => `WHEN '${o}' THEN '${n}'`).join(' ')} ELSE ${col} END`;
+/** The database system of a span: db.system.name, else db.system under its stable name. */
+const DB_SYSTEM = `coalesce(${jp('db.system.name')}, ${LEGACY_SQL(jp('db.system'))})`;
+
+/**
+ * The kind of dependency a client or producer span calls, by the OpenTelemetry conventions: 'db:{db.system.name}',
  * 'mq:{messaging.system}' or 'rpc:{rpc.system}:{rpc.service}' (an AWS SDK call to S3 is 'rpc:aws-api:S3'). NULL: a
  * plain HTTP call, named by its host instead.
  */
-const DEP_TYPE = `CASE
-  WHEN ${jp('db.system')} IS NOT NULL THEN 'db:' || ${jp('db.system')}
-  WHEN ${jp('messaging.system')} IS NOT NULL THEN 'mq:' || ${jp('messaging.system')}
-  WHEN ${jp('rpc.system')} IS NOT NULL THEN 'rpc:' || ${jp('rpc.system')} || ':' || coalesce(${jp('rpc.service')}, '')
-END`;
+const DEP_TYPE = `coalesce('db:' || ${DB_SYSTEM}, 'mq:' || ${jp('messaging.system')},
+  CASE WHEN ${jp('rpc.system')} IS NOT NULL THEN 'rpc:' || ${jp('rpc.system')} || ':' || coalesce(${jp('rpc.service')}, '') END)`;
 /** The attributes that define a kind: never offered for splitting it (they have one value). */
-const TYPE_KEYS = new Set(['db.system', 'messaging.system', 'rpc.system', 'rpc.service']);
+const TYPE_KEYS = new Set(['db.system.name', 'db.system', 'messaging.system', 'rpc.system', 'rpc.service']);
+
+/** A kind of dependency with a legacy database system under its stable name: 'db:mssql' → 'db:microsoft.sql_server'. */
+export function canonicalType(type: string): string {
+  const m = /^db:(.*)$/.exec(type);
+  return m && Object.hasOwn(LEGACY_DB_SYSTEMS, m[1]) ? `db:${LEGACY_DB_SYSTEMS[m[1]]}` : type;
+}
+/** The kinds saved under another name before (a choice saved as 'db:mssql' applies to 'db:microsoft.sql_server'). */
+const legacyTypes = (type: string) =>
+  Object.entries(LEGACY_DB_SYSTEMS).filter(([, n]) => `db:${n}` === type).map(([o]) => `db:${o}`);
+/**
+ * Saved choices under their kind's current name. A choice saved under a legacy name yields to one saved under the
+ * current name.
+ */
+function canonicalRows<R extends { dep_type: string }>(rows: R[]): R[] {
+  const out = new Map<string, R>();
+  for (const r of rows) {
+    const t = canonicalType(r.dep_type);
+    if (!out.has(t) || t === r.dep_type) out.set(t, { ...r, dep_type: t });
+  }
+  return [...out.values()];
+}
 const EXT_HOST = `coalesce(${jp('peer.service', 'd')}, ${jp('server.address', 'd')}, ${jp('net.peer.name', 'd')}, ${host(`coalesce(${jp('url.full', 'd')}, ${jp('http.url', 'd')})`)})`;
 const DEP_OP = `coalesce(${jp('db.operation.name')}, ${jp('db.operation')}, ${jp('messaging.operation')}, ${jp('rpc.method')}, s.name)`;
 /** What splits a kind without a saved choice: databases by name, queues by destination; RPC services stay one node. */
@@ -95,7 +129,7 @@ function groupSql(rules: Map<string, string>, params: unknown[]): string {
 /** The saved choices: kind of dependency → attribute. */
 async function groupRules(pid: string): Promise<Map<string, string>> {
   const rows = await query<{ dep_type: string; attribute: string }>('SELECT dep_type, attribute FROM topology_groups WHERE project_id = $1 LIMIT $2', [pid, MAX_RULES]);
-  return new Map(rows.map((r) => [r.dep_type, r.attribute]));
+  return new Map(canonicalRows(rows).map((r) => [r.dep_type, r.attribute]));
 }
 const MAX_RULES = 200;
 
@@ -200,9 +234,11 @@ async function anySpans(pid: string): Promise<boolean> {
 
 /** Display names for database systems (db.system values). */
 const DB_NAMES: Record<string, string> = {
-  postgresql: 'PostgreSQL', mysql: 'MySQL', mariadb: 'MariaDB', mssql: 'SQL Server', redis: 'Redis', mongodb: 'MongoDB', dynamodb: 'DynamoDB',
-  elasticsearch: 'Elasticsearch', opensearch: 'OpenSearch', sqlite: 'SQLite', cassandra: 'Cassandra', memcached: 'Memcached', oracle: 'Oracle',
-  clickhouse: 'ClickHouse', cockroachdb: 'CockroachDB', aws_dynamodb: 'DynamoDB',
+  postgresql: 'PostgreSQL', mysql: 'MySQL', mariadb: 'MariaDB', 'microsoft.sql_server': 'SQL Server', redis: 'Redis', mongodb: 'MongoDB',
+  'aws.dynamodb': 'DynamoDB', 'aws.redshift': 'Redshift', elasticsearch: 'Elasticsearch', opensearch: 'OpenSearch', sqlite: 'SQLite',
+  cassandra: 'Cassandra', memcached: 'Memcached', 'oracle.db': 'Oracle', clickhouse: 'ClickHouse', cockroachdb: 'CockroachDB',
+  'ibm.db2': 'Db2', 'azure.cosmosdb': 'Cosmos DB', 'gcp.spanner': 'Spanner', 'sap.hana': 'SAP HANA', couchbase: 'Couchbase',
+  couchdb: 'CouchDB', neo4j: 'Neo4j', influxdb: 'InfluxDB', trino: 'Trino', hbase: 'HBase', valkey: 'Valkey',
 };
 const MQ_NAMES: Record<string, string> = { kafka: 'Kafka', rabbitmq: 'RabbitMQ', aws_sqs: 'SQS', aws_sns: 'SNS', gcp_pubsub: 'Pub/Sub', servicebus: 'Service Bus', eventhubs: 'Event Hubs', nats: 'NATS', kinesis: 'Kinesis' };
 
@@ -370,7 +406,7 @@ export async function topologyGroups(pid: string, p: Record<string, string | und
     if (x.kind === 't') type(x.dtype).spans = x.n;
     else if (x.key && !TYPE_KEYS.has(x.key)) type(x.dtype).attributes.push({ key: x.key, spans: x.n, values: x.v ?? 0 });
   }
-  for (const s of saved) Object.assign(type(s.dep_type), { attribute: s.attribute, updatedBy: s.updated_by, updatedAt: s.updated_at.toISOString() });
+  for (const s of canonicalRows(saved)) Object.assign(type(s.dep_type), { attribute: s.attribute, updatedBy: s.updated_by, updatedAt: s.updated_at.toISOString() });
   for (const t of types.values()) t.attributes = rankAttributes(t.attributes, t.spans).slice(0, MAX_ATTRS);
   return { types: [...types.values()].sort((a, b) => b.spans - a.spans || a.type.localeCompare(b.type)) };
 }
@@ -383,12 +419,14 @@ export function rankAttributes(attrs: TopologyGroupAttr[], spans: number): Topol
 
 /** Saves (or, with attribute null, clears) the choice for one kind of dependency. */
 export async function setTopologyGroup(pid: string, email: string, body: Partial<TopologyGroupInput>, p: Record<string, string | undefined>): Promise<TopologyGroupsResponse> {
-  const type = typeof body.type === 'string' ? body.type.trim() : '';
+  const type = canonicalType(typeof body.type === 'string' ? body.type.trim() : '');
   if (!TYPE_RE.test(type)) throw new HttpError(400, 'type must be db:{system}, mq:{system} or rpc:{system}:{service}');
   const attr = body.attribute == null ? null : typeof body.attribute === 'string' ? body.attribute.trim() : '';
   if (attr === '' || (attr && attr.length > 200)) throw new HttpError(400, 'attribute must be 1-200 characters, or null');
-  if (attr === null) await query('DELETE FROM topology_groups WHERE project_id = $1 AND dep_type = $2', [pid, type]);
-  else {
+  // a choice saved under the kind's legacy name goes too: the new one replaces it
+  const old = legacyTypes(type);
+  if (attr === null || old.length) await query('DELETE FROM topology_groups WHERE project_id = $1 AND dep_type = ANY($2::text[])', [pid, attr === null ? [type, ...old] : old]);
+  if (attr !== null) {
     const [{ n }] = await query<{ n: number }>('SELECT count(*)::int AS n FROM topology_groups WHERE project_id = $1 AND dep_type <> $2', [pid, type]);
     if (n >= MAX_RULES) throw new HttpError(400, `A project can have at most ${MAX_RULES} groupings`);
     await query(

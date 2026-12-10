@@ -1362,6 +1362,10 @@ export interface AiCiteReason {
   brandPages: string[]; // refs of the brand's pages that judgement is about
   brandNote: string | null;
   suggestion: string | null; // what the brand could do
+  // set when listed: whether it can be handed to the GitHub Agent (the brand doesn't fully do it, there's a suggestion
+  // and the project has a site), and the AI visibility finding it became when it was (POST /fixes CiteReasonFixInput)
+  fixable?: boolean;
+  finding?: SiteFinding | null;
 }
 export interface AiCompetitorCrawl {
   id: string;
@@ -2733,6 +2737,17 @@ export interface LighthouseFixTarget {
   audits?: LighthouseAudit[];
 }
 export type FixKind = FixTarget['kind'];
+/**
+ * POST /fixes with a reason why answers cite a competitor (AiCompetitorCrawl.reasons[reason], one with fixable): it
+ * becomes an AI visibility site finding (or uses the one it became earlier), and the run is a 'site' run for it.
+ * 409 when it was dismissed or done, or the project has no site.
+ */
+export interface CiteReasonFixInput {
+  kind: 'cite_reason';
+  crawlId: string;
+  reason: number; // its index in the crawl's reasons
+  repo?: string;
+}
 
 // GET /api/projects/{pid}/fixes/for?kind=span&traceId&spanId&at | ?kind=log&logId&at: the backend error a span or log
 // stands for (spans and logs with the same exception and top frame share one fingerprint) and its runs
@@ -2745,7 +2760,8 @@ export interface FixTargetInfo {
   runs: FixRun[]; // newest first, of every occurrence of this error
 }
 
-// GET /api/projects/{pid}/fixes?fingerprint&pr=1&limit=50 (pr=1: only runs with a pull request), GET .../fixes/{id}, POST .../fixes {fingerprint} | FixTarget,
+// GET /api/projects/{pid}/fixes?fingerprint&pr=1&from&to&limit=50 (pr=1: only runs with a pull request; from/to: runs
+// started in that window, ISO-8601; limit up to 500), GET .../fixes/{id}, POST .../fixes {fingerprint} | FixTarget | CiteReasonFixInput,
 // POST .../fixes/{id}/cancel
 export interface FixRun extends FixSummary {
   kind: FixKind;
@@ -2766,6 +2782,7 @@ export interface FixRun extends FixSummary {
   createdAt: string;
   startedAt: string | null;
   finishedAt: string | null;
+  prMergedAt: string | null; // when its pull request was merged, as WGO saw it on GitHub
 }
 
 // ---------- GitHub Agent: install-wide model settings (admins) ----------

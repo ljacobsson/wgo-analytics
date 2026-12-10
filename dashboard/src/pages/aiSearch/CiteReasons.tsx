@@ -1,13 +1,16 @@
-import { AlertTriangle, ExternalLink, RefreshCw } from 'lucide-react';
+import { AlertTriangle, Bot, ExternalLink, Loader2, RefreshCw } from 'lucide-react';
 import type { AiCiteReason, AiCompetitorCrawl, AiCrawledPage, AiPageSignals, AiSiteSignals } from '../../api/contract';
 import { cn, fmtDateTime, fmtNum } from '../../lib/format';
 import { Button, Skeleton } from '../../ui/kit';
+import { PrLine } from '../siteReview/Report';
 import { usd } from './shared';
 
 /**
  * Why answers cite a competitor, under its row on the Visibility tab: what the latest crawl of its cited pages found
  * (the model's reasons, each with where the brand stands), the pages it read (theirs and the brand's) with what WGO
- * measured on each, and what their sites' robots.txt and llms.txt say.
+ * measured on each, and what their sites' robots.txt and llms.txt say. A reason the brand doesn't fully do yet can be
+ * handed to the GitHub Agent: it becomes an AI visibility finding (also on the Opportunities tab) and the reason shows
+ * the run and its pull request.
  */
 
 export const crawling = (c: AiCompetitorCrawl | undefined) => !!c && (c.status === 'queued' || c.status === 'running');
@@ -77,7 +80,28 @@ function SiteLine({ s }: { s: AiSiteSignals }) {
   return <li><span className={cn(s.brand && 'font-medium')}>{s.brand ? `${host} (you)` : host}</span>: <span className="text-muted">{parts.join(' · ')}</span></li>;
 }
 
-function Reason({ r, pages }: { r: AiCiteReason; pages: Map<string, AiCrawledPage> }) {
+/** What the GitHub Agent did with a reason, and the button that hands it over (when the project uses the agent). */
+function ReasonFix({ r, ready, pending, onFix }: { r: AiCiteReason; ready: boolean; pending: boolean; onFix: () => void }) {
+  const f = r.finding ?? null;
+  const busy = !!f?.fix && (f.fix.status === 'queued' || f.fix.status === 'running' || f.fix.prState === 'open');
+  const can = ready && !!r.fixable && (!f || (f.status === 'open' && !busy));
+  const closed = f?.status === 'dismissed' ? 'Dismissed on the Opportunities tab.' : f?.status === 'done' && !f.fix ? 'Marked done on the Opportunities tab.' : null;
+  if (!f && !can) return null;
+  return (
+    <div className="mt-1.5 space-y-1">
+      {f && <PrLine f={f} />}
+      {closed && <p className="text-[12px] text-faint">{closed}</p>}
+      {can && (
+        <Button size="sm" variant="ghost" disabled={pending} onClick={onFix}
+          title="The agent changes your repository for this and opens a draft pull request. It also shows on the Opportunities tab">
+          {pending ? <Loader2 size={12} className="animate-spin" /> : <Bot size={12} />}{f?.fix ? 'Try again with GitHub Agent' : 'Fix with GitHub Agent'}
+        </Button>
+      )}
+    </div>
+  );
+}
+
+function Reason({ r, pages, fix }: { r: AiCiteReason; pages: Map<string, AiCrawledPage>; fix: { ready: boolean; pending: boolean; onFix: () => void } }) {
   const b = BRAND[r.brand];
   const quoted = r.quote ? pages.get(r.quote.page) : undefined;
   return (
@@ -95,12 +119,15 @@ function Reason({ r, pages }: { r: AiCiteReason; pages: Map<string, AiCrawledPag
         {r.brandPages.length > 0 && <span className="font-mono text-[11px] text-faint"> {r.brandPages.join(', ')}</span>}
       </p>
       {r.suggestion && <p className="mt-0.5 text-[12.5px]"><span className="text-faint">What you could do: </span>{r.suggestion}</p>}
+      <ReasonFix r={r} {...fix} />
     </li>
   );
 }
 
-export function CiteReasonsPanel({ crawl, name, owner, starting, onCrawl, model }: {
+/** fixReady: the project uses the GitHub Agent; onFix(i) hands reason i over, fixing while one is being handed over. */
+export function CiteReasonsPanel({ crawl, name, owner, starting, onCrawl, model, fixReady, fixing, onFix }: {
   crawl: AiCompetitorCrawl | undefined; name: string; owner: boolean; starting: boolean; onCrawl: () => void; model: string | undefined;
+  fixReady: boolean; fixing: boolean; onFix: (index: number) => void;
 }) {
   if (!crawl || crawling(crawl)) {
     return (
@@ -132,7 +159,7 @@ export function CiteReasonsPanel({ crawl, name, owner, starting, onCrawl, model 
       )}
 
       {crawl.reasons && crawl.reasons.length > 0 && (
-        <ol className="mt-1 divide-y divide-line/60">{crawl.reasons.map((r, i) => <Reason key={i} r={r} pages={pages} />)}</ol>
+        <ol className="mt-1 divide-y divide-line/60">{crawl.reasons.map((r, i) => <Reason key={i} r={r} pages={pages} fix={{ ready: fixReady, pending: fixing, onFix: () => onFix(i) }} />)}</ol>
       )}
       {crawl.reasons && !crawl.reasons.length && <p className="mt-2 text-muted">The model found no obvious reason on these pages.</p>}
 

@@ -265,6 +265,7 @@ const METRICS: Record<string, string> = {
   crawlers: 'AI search crawlers robots.txt keeps out',
   wholeSite: 'of them kept out of the whole site',
   words: 'words on the page without JavaScript',
+  competitorCitations: 'answers citing the competitor’s pages this is about',
 };
 
 function aiSection(f: SiteFinding, s: AiSide): string {
@@ -308,11 +309,14 @@ function measurement(f: SiteFinding, s: AiSide): string {
       : 'words' in m ? `the page's text to be in its HTML without JavaScript (now ${m.words} words)`
         : 'citingOwn' in m ? `answers to cite ${defang(f.path)} (now none of ${m.answers} do)`
           : 'pages' in m ? 'answers to cite a page of the site of this kind'
-            : 'the check to stop finding this';
+            : 'competitorCitations' in m ? `more of the answers to these questions to cite ${f.path === '/' ? `${brand}'s site` : defang(f.path)}`
+              : 'the check to stop finding this';
   return [
     `Measurement plan: once the change is deployed, expect ${expected}.`,
     questions.length ? `AI search keeps asking:\n${questions.map((q) => `  - "${defang(q.replace(/\s+/g, ' ').trim())}"`).join('\n')}` : '',
-    'Its checks run after each AI search run and resolve this finding when they no longer find the problem. Assistants can take weeks to pick a change up, and answers vary from run to run, so judge over several runs.',
+    'competitorCitations' in m
+      ? 'It comes from reading the pages answers cite for a competitor, and no check judges it again: WGO compares the answers to these questions before and after the deployment. Assistants can take weeks to pick a change up, and answers vary from run to run, so judge over several runs.'
+      : 'Its checks run after each AI search run and resolve this finding when they no longer find the problem. Assistants can take weeks to pick a change up, and answers vary from run to run, so judge over several runs.',
   ].filter(Boolean).join('\n');
 }
 

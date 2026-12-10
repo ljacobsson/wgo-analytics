@@ -2,8 +2,8 @@ import { Fragment, useState } from 'react';
 import { AlertTriangle, Info, Plus, X } from 'lucide-react';
 import type { AiCompetitorReport, AiCompetitorSuggestion } from '../../api/contract';
 import {
-  useAcceptAiCompetitorSuggestion, useAiCompetitorCrawls, useAiCompetitors, useAiCompetitorSuggestions, useDismissAiCompetitorSuggestion, useStartAiCompetitorCrawl,
-  type AiReportFilters,
+  useAcceptAiCompetitorSuggestion, useAiCompetitorCrawls, useAiCompetitors, useAiCompetitorSuggestions, useDismissAiCompetitorSuggestion, useSiteReviewSettings,
+  useStartAiCompetitorCrawl, useStartFix, type AiReportFilters,
 } from '../../api/hooks';
 import { TimeChart, type ChartMarker } from '../../charts/TimeChart';
 import { cn, fmtNum } from '../../lib/format';
@@ -35,6 +35,8 @@ export function CompetitorsCard({ f, markers }: { f: AiReportFilters; markers?: 
   const owner = project.role === 'owner';
   const crawlsQ = useAiCompetitorCrawls(project.id, !!q.data && q.data.entities.length > 1);
   const start = useStartAiCompetitorCrawl(project.id);
+  const fixReady = !!useSiteReviewSettings(project.id).data?.fixAgent;
+  const startFix = useStartFix(project.id);
   const toast = useToast();
   const [open, setOpen] = useState<string | null>(null);
   if (q.isError) return <ErrorState error={q.error} retry={() => q.refetch()} />;
@@ -54,6 +56,10 @@ export function CompetitorsCard({ f, markers }: { f: AiReportFilters; markers?: 
   const crawl = (id: string, name: string) => start.mutate({ competitorId: id, from: range.from, to: range.to }, {
     onSuccess: () => setOpen(id),
     onError: (er) => toast({ title: `Couldn’t crawl ${name}`, body: (er as Error).message, tone: 'bad' }),
+  });
+  const fixReason = (crawlId: string, reason: number) => startFix.mutate({ kind: 'cite_reason', crawlId, reason }, {
+    onSuccess: () => toast({ title: 'The GitHub Agent is on it', body: 'It opens a draft pull request for you to review. The reason shows how it goes, and so does the Opportunities tab.', tone: 'good' }),
+    onError: (er) => toast({ title: 'Couldn’t start the GitHub Agent', body: (er as Error).message, tone: 'bad' }),
   });
   /** The row's action: start a crawl (owners), or show and hide the latest one. */
   const action = (e: (typeof c.entities)[number]) => {
@@ -111,7 +117,8 @@ export function CompetitorsCard({ f, markers }: { f: AiReportFilters; markers?: 
             </div>
             {open === e.id && (
               <CiteReasonsPanel crawl={crawls.get(e.id)} name={e.name} owner={owner} starting={start.isPending} model={crawlsQ.data?.model}
-                onCrawl={() => crawl(e.id, e.name)} />
+                onCrawl={() => crawl(e.id, e.name)} fixReady={fixReady} fixing={startFix.isPending}
+                onFix={(i) => { const x = crawls.get(e.id); if (x) fixReason(x.id, i); }} />
             )}
           </Fragment>
         ))}

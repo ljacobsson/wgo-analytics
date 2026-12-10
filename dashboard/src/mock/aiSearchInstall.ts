@@ -36,25 +36,27 @@ export const LIST: Record<string, AiModelPrices> = {
 };
 const listOf = (p: AiProviderId) => Object.fromEntries(PROVIDERS[p].models.map((m) => [m, LIST[m]]));
 
-/** ?mock_aisearch in a fresh browser: an OpenAI key with two models and a $25 budget is saved already. */
+/** A fresh browser: AI search is on, with OpenAI, Anthropic and Gemini keys saved, two models each. */
 const demo = (): State['providers'] => {
   const at = new Date(Date.now() - 20 * 86400e3).toISOString();
+  const saved = (models: string[], limit: number, hint: string): Saved => ({
+    enabled: true, models: models.map((id) => ({ id, prices: null })), budget: { unit: 'usd', limit }, alertAt: [0.5, 0.8, 1],
+    hint, setBy: 'admin@example.com', setAt: at, updatedBy: 'admin@example.com', updatedAt: at,
+  });
   return {
-    openai: {
-      enabled: true, models: [{ id: 'gpt-5-mini', prices: null }, { id: 'gpt-4.1-mini', prices: null }], budget: { unit: 'usd', limit: 25 }, alertAt: [0.5, 0.8, 1],
-      hint: 'x7Qa', setBy: 'admin@example.com', setAt: at, updatedBy: 'admin@example.com', updatedAt: at,
-    },
+    openai: saved(['gpt-5-mini', 'gpt-4.1-mini'], 25, 'x7Qa'),
+    anthropic: saved(['claude-haiku-5-5', 'claude-sonnet-5-5'], 25, 'm2Rk'),
+    gemini: saved(['gemini-3.8-flash', 'gemini-4-hydrogen'], 25, 'Lq9w'),
   };
 };
 const load = (): State => {
   const stored = localStorage.getItem(KEY);
-  if (!stored && new URLSearchParams(location.search).has('mock_aisearch')) return { enabled: true, providers: demo() };
-  try { return { enabled: false, providers: {}, ...(JSON.parse(stored ?? '{}') as Partial<State>) }; } catch { return { enabled: false, providers: {} }; }
+  if (!stored) return { enabled: true, providers: demo() };
+  try { return { enabled: false, providers: {}, ...(JSON.parse(stored) as Partial<State>) }; } catch { return { enabled: true, providers: demo() }; }
 };
 const save = (s: State) => localStorage.setItem(KEY, JSON.stringify(s));
 
-/** ?mock_aisearch turns AI search on for a fresh browser. */
-export const aiSearchOn = () => load().enabled || new URLSearchParams(location.search).has('mock_aisearch');
+export const aiSearchOn = () => load().enabled;
 
 const month = () => new Date().toISOString().slice(0, 7);
 

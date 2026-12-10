@@ -14,6 +14,7 @@ import { forgetFileLists } from '../store/cache';
 import { inList, rawQuery, type Window } from '../store/duck';
 import { rangeOf } from './analysis';
 import { reserveProjectUsd, settleProject } from './budget';
+import { attachCiteFindings } from './citeFindings';
 import { CRAWL_ESTIMATE, explainCitations, keyTerms, pageSignals, pageTypeOf, siteSignals, type ExplainInput, type ReadPage } from './citeReasons';
 import { monthOf } from './install';
 import { latestCitations } from './metrics';
@@ -78,8 +79,10 @@ export async function listCompetitorCrawls(pid: string, now = Date.now()): Promi
   const latestOf = new Map<string, Row>();
   for (const r of rows) if (ids.has(r.competitor_id) && !latestOf.has(r.competitor_id)) latestOf.set(r.competitor_id, r);
   const per = estimateCost(cfg.modelId, CRAWL_ESTIMATE);
+  const crawls = [...latestOf.values()].map((r) => toCrawl(r, now));
+  await attachCiteFindings(pid, crawls);
   return {
-    crawls: [...latestOf.values()].map((r) => toCrawl(r, now)),
+    crawls,
     estimateUsd: per == null ? null : Math.round(per * 1e4) / 1e4,
     model: modelLabel(cfg.provider, cfg.modelId),
   };

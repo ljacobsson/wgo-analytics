@@ -863,6 +863,17 @@ export const useFixRuns = (pid: string, fingerprint: string | undefined, enabled
     enabled, staleTime: 5_000,
     refetchInterval: (q) => runsPoll(q.state.data),
   });
+/**
+ * Every run started in the time range, newest first (the Agent activity page), polled like useFixRuns. A preset range
+ * runs up to now (its snapped `to` lags by minutes, which would hide runs just started); a custom one ends at `to`.
+ */
+export const useAgentActivity = (pid: string, r: TimeRange, enabled = true) =>
+  useQuery({
+    queryKey: ['fix-runs', pid, 'activity', r.from, r.preset === 'custom' ? r.to : null] as const,
+    queryFn: () => api<FixRun[]>(`${base(pid)}/fixes`, { params: { from: r.from, ...(r.preset === 'custom' ? { to: r.to } : {}), limit: 500 } }),
+    enabled, staleTime: 5_000, placeholderData: keepPreviousData,
+    refetchInterval: (q) => runsPoll(q.state.data),
+  });
 /** The pull requests the GitHub Agent opened in a project, newest first (Pull requests page and its menu count). */
 export const usePullRequests = (pid: string, enabled = true) =>
   useQuery({
@@ -874,7 +885,7 @@ export function useStartFix(pid: string) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (b: Record<string, unknown>) => api<FixRun>(`${base(pid)}/fixes`, { method: 'POST', body: b }),
-    onSettled: () => { void qc.invalidateQueries({ queryKey: ['fix-runs', pid] }); void qc.invalidateQueries({ queryKey: ['errors', pid] }); void qc.invalidateQueries({ queryKey: ['fix-settings', pid] }); void qc.invalidateQueries({ queryKey: ['site-findings', pid] }); },
+    onSettled: () => { void qc.invalidateQueries({ queryKey: ['fix-runs', pid] }); void qc.invalidateQueries({ queryKey: ['errors', pid] }); void qc.invalidateQueries({ queryKey: ['fix-settings', pid] }); void qc.invalidateQueries({ queryKey: ['site-findings', pid] }); void qc.invalidateQueries({ queryKey: ['ai-search', pid, 'competitor-crawls'] }); },
   });
 }
 export function useCancelFix(pid: string) {
@@ -1172,7 +1183,9 @@ export const useAiCompetitorCrawls = (pid: string, enabled = true) =>
     queryKey: ['ai-search', pid, 'competitor-crawls'] as const,
     queryFn: () => api<AiCompetitorCrawls>(`${aiBase(pid)}/competitor-crawls`),
     enabled, staleTime: 30_000,
-    refetchInterval: (q) => (q.state.data?.crawls.some((c) => c.status === 'queued' || c.status === 'running') ? 5_000 : false),
+    // while a crawl runs, and while the GitHub Agent works on one of their reasons
+    refetchInterval: (q) => (q.state.data?.crawls.some((c) => c.status === 'queued' || c.status === 'running') ? 5_000
+      : q.state.data?.crawls.some((c) => c.reasons?.some((r) => r.finding?.fix?.status === 'queued' || r.finding?.fix?.status === 'running')) ? 10_000 : false),
   });
 /** Crawl one competitor's cited pages over a window (owners). */
 export function useStartAiCompetitorCrawl(pid: string) {

@@ -33,7 +33,7 @@ const DEPS: Record<string, Dep> = {
   es: { type: 'db:elasticsearch', attrs: { 'db.namespace': [['products', 1]], 'server.address': [['search.internal', 1]] } },
   kafka: { type: 'mq:kafka', attrs: { 'messaging.destination.name': [['orders', 1]], 'messaging.kafka.destination.partition': [['0', 0.34], ['1', 0.33], ['2', 0.33]] } },
   s3: { type: 'rpc:aws-api:S3', attrs: { 'aws.s3.bucket': [['acme-product-images', 1]], 'rpc.method': [['GetObject', 1]], 'aws.region': [['eu-west-1', 1]], 'server.address': [['s3.eu-west-1.amazonaws.com', 1]] } },
-  ddb: { type: 'db:dynamodb', attrs: { 'aws.dynamodb.table_names': [['sessions', 1]], 'rpc.method': [['GetItem', 1]], 'aws.region': [['eu-west-1', 1]] } },
+  ddb: { type: 'db:aws.dynamodb', attrs: { 'aws.dynamodb.table_names': [['sessions', 1]], 'rpc.method': [['GetItem', 1]], 'aws.region': [['eu-west-1', 1]] } },
 };
 const dep = (key: keyof typeof DEPS, attrs: Record<string, Values> = {}) => `dep:${key}:${JSON.stringify(attrs)}`;
 const PG = dep('pg'), REDIS = dep('redis'), ES = dep('es'), KAFKA = dep('kafka');
@@ -85,7 +85,7 @@ const QUIET: Array<{ type: TopologyTriggerType; key: string; label: string; page
   { type: 'pageview', key: '/docs/opentelemetry', label: '/docs/opentelemetry', page: null, host: DOCS, w: 2.5 },
 ];
 
-const SYSTEMS: Record<string, string> = { postgresql: 'PostgreSQL', redis: 'Redis', elasticsearch: 'Elasticsearch', dynamodb: 'DynamoDB', kafka: 'Kafka' };
+const SYSTEMS: Record<string, string> = { postgresql: 'PostgreSQL', redis: 'Redis', elasticsearch: 'Elasticsearch', 'aws.dynamodb': 'DynamoDB', kafka: 'Kafka' };
 function describeType(type: string): Pick<TopologyGroupType, 'kind' | 'label' | 'sub'> {
   const [k, sys = '', ...svc] = type.split(':');
   if (k === 'db') return { kind: 'database', label: SYSTEMS[sys] ?? sys, sub: null };

@@ -42,6 +42,7 @@ import { LighthousePage } from './pages/Lighthouse';
 import { CostsPage } from './pages/Costs';
 import { GithubAgentPage } from './pages/FixAgentAdmin';
 import { PullRequestsPage } from './pages/PullRequests';
+import { AgentActivityPage } from './pages/AgentActivity';
 import { McpPage } from './pages/Mcp';
 import { OtelDocs } from './docs/OtelDocs';
 import { Docs } from './docs/Docs';
@@ -108,6 +109,7 @@ function Authed({ email }: { email: string }) {
       case 'fix-agent': return <GithubAgentPage />;
       case 'site-review': return <SiteReviewPage />;
       case 'pull-requests': return <PullRequestsPage />;
+      case 'agent-activity': return <AgentActivityPage />;
       case 'mcp': return <McpPage />;
       default: return <Overview />;
     }

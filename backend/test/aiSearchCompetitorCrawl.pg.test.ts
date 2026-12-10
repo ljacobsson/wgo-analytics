@@ -252,6 +252,34 @@ d('AI search competitor crawls (PostgreSQL)', async () => {
     expect((await crawls()).crawls[0].status).toBe('done');
   });
 
+  it('turns a reason into an AI visibility finding once, for the GitHub Agent', async () => {
+    const CF = await import('../src/lib/aiSearch/citeFindings');
+    const reasons = async () => (await crawls()).crawls[0].reasons;
+    expect((await reasons()).map((r: { fixable: boolean; finding: unknown }) => [r.fixable, r.finding])).toEqual([[true, null], [true, null]]);
+    // with the GitHub Agent off, refused before anything is made
+    const off = await call('POST', `/api/projects/${pid}/fixes`, { kind: 'cite_reason', crawlId: first, reason: 0 }, MEMBER);
+    expect(off.status).toBe(409);
+    expect((await reasons())[0].finding).toBeNull();
+
+    await expect(CF.citeReasonFinding(pid, first, 5)).rejects.toThrow(/doesn’t exist/);
+    await expect(CF.citeReasonFinding(pid, 'nope', 0)).rejects.toThrow(/crawlId/);
+    const id = await CF.citeReasonFinding(pid, first, 0);
+    expect(await CF.citeReasonFinding(pid, first, 0)).toBe(id);
+    const [r0, r1] = await reasons();
+    expect(r1.finding).toBeNull();
+    expect(r0.finding).toMatchObject({
+      id, category: 'ai_visibility', source: 'ai_search', status: 'open', severity: 'medium', path: '/beginners-table-tennis', impact: 2, fix: null,
+      title: 'Answers cite Rival for this: A comparison page for the exact question', suggestion: 'Publish a fair comparison.',
+      refs: { responses: [], prompts: [PROMPT], metrics: { competitorCitations: 2 } },
+    });
+    expect(r0.finding.evidence).toContain('“coaching every evening for 450 kr a month”');
+    expect(r0.finding.evidence).toContain('https://rival.io/compare/rival-vs-pingis (cited in 2 answers)');
+
+    await execute(`UPDATE site_findings SET status = 'dismissed' WHERE project_id = $1 AND id = $2`, [pid, id]);
+    await expect(CF.citeReasonFinding(pid, first, 0)).rejects.toThrow(/dismissed/);
+    expect((await reasons())[0].finding).toMatchObject({ id, status: 'dismissed' });
+  });
+
   it('keeps WGO’s own readings when the cap is reached', async () => {
     const r = await call('POST', `${base()}/competitor-crawls`, { competitorId: rivalId });
     expect(r.status).toBe(200);

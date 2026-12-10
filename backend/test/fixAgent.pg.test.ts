@@ -254,7 +254,15 @@ d('GitHub Agent (PostgreSQL)', async () => {
     // the Pull requests page: only runs with a pull request, with its title
     const prs = (await call('GET', `/api/projects/${pid}/fixes`, undefined, { pr: '1' })).body;
     expect(prs.map((x: { runId: string }) => x.runId)).toEqual([runId]);
-    expect(prs[0]).toMatchObject({ prNumber: 7, result: { prTitle: 'Fix TypeError when the cart is null' } });
+    expect(prs[0]).toMatchObject({ prNumber: 7, result: { prTitle: 'Fix TypeError when the cart is null' }, prMergedAt: null });
+    // the Agent activity page: runs started in a window
+    const hour = (h: number) => new Date(Date.now() + h * 3600e3).toISOString();
+    const ids = async (q: Record<string, string>) => (await call('GET', `/api/projects/${pid}/fixes`, undefined, q)).body.map((x: { runId: string }) => x.runId);
+    expect(await ids({ from: hour(-1) })).toContain(runId);
+    expect(await ids({ from: hour(-1), to: hour(1) })).toContain(runId);
+    expect(await ids({ from: hour(1) })).toEqual([]);
+    expect(await ids({ to: hour(-1) })).not.toContain(runId);
+    expect((await call('GET', `/api/projects/${pid}/fixes`, undefined, { from: 'yesterday' })).status).toBe(400);
 
     const run = (await call('GET', `/api/projects/${pid}/fixes/${runId}`)).body;
     expect(run).toMatchObject({ status: 'pr_opened', prNumber: 7, prUrl: 'https://github.com/acme/shop/pull/7', prState: 'open', branch: rec.commits[0].branch,

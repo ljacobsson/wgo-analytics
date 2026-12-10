@@ -1,15 +1,18 @@
 import type {
   AiAnalysis, AiAnalysisEstimate, AiCitationReport, AiCompetitor, AiCompetitorCrawl, AiCompetitorCrawls, AiCompetitorEntity, AiCompetitorReport, AiCompetitorSuggestion, AiCompetitorSuggestions, AiExecutionStatus, AiIssue, AiIssueReport, AiModelChange, AiPrompt, AiPromptInput,
   AiPromptSuggestion, AiProviderId, AiRate, AiResponse, AiResponseCitation, AiSearchEstimate, AiSearchExecution, AiSearchRun, AiSearchRunDetail, AiSearchSettings, AiSearchSettingsInput,
-  AiOpportunityStatus, AiSentiment, AiSuggestionBatch, AiSuggestionState, AiVisibility, AiVisibilityMetrics,
+  AiOpportunityStatus, AiSentiment, AiSuggestionBatch, AiSuggestionState, AiVisibility, AiVisibilityMetrics, AiCiteReason, SiteFinding,
 } from '../api/contract';
+import * as FIX from './fixes';
+import * as SR from './siteReview';
 import { aiSearchOn, availableModels, LIST } from './aiSearchInstall';
 import { hash, rnd, uuidOf } from './rng';
 
 /**
  * A project's AI search in mock mode (/api/projects/{pid}/ai-search/…): settings, questions and runs in localStorage;
  * the answers are made up from each run's seed, so they're the same on every load. The demo project has a month of
- * daily runs over six questions and two models. A run started here asks one question every ~0.9 seconds.
+ * daily runs over six questions and four models (OpenAI's two all month; Claude and Gemini added 12 days ago). A run
+ * started here asks one question every ~0.9 seconds.
  */
 
 export class AiSearchMockError extends Error { constructor(public status: number, m: string) { super(m); } }
@@ -58,6 +61,10 @@ const mentionOdds = (text: string) => SEED_PROMPTS.find((p) => p[0] === text)?.[
 /** gpt-5-mini answers with a new version for the last 10 days, and mentions the brand a little more often since. */
 const newVersion = (model: string, at: number, now: number) => model === 'gpt-5-mini' && Math.floor(now / DAY) - Math.floor(at / DAY) < 10;
 const versionOf = (model: string, at: number, now: number) => `${model}-${newVersion(model, at, now) ? '2026-11-20' : '2025-08-07'}`;
+/** How much more or less often each model mentions the brand than the question's odds. */
+const MODEL_ODDS: Record<string, number> = { 'gpt-4.1-mini': 0.8, 'claude-sonnet-5-5': 1.1, 'gemini-3.8-flash': 0.9 };
+/** The demo's Claude and Gemini models were added this many days ago. */
+const ADDED_DAYS = 12;
 
 function seed(pid: string, now: number): ProjectState {
   const demo = pid === 'prj_demo';
@@ -69,7 +76,10 @@ function seed(pid: string, now: number): ProjectState {
       { id: uuidOf(7, 1), name: 'Clayworks Studio', aliases: ['Clayworks'], domains: ['clayworks.example'] },
       { id: uuidOf(7, 2), name: 'Kiln & Co', aliases: [], domains: ['kilnandco.example'] },
     ] : [],
-    providers: demo ? [{ provider: 'openai', model: 'gpt-5-mini', enabled: true }, { provider: 'openai', model: 'gpt-4.1-mini', enabled: true }] : [],
+    providers: demo ? [
+      { provider: 'openai', model: 'gpt-5-mini', enabled: true }, { provider: 'openai', model: 'gpt-4.1-mini', enabled: true },
+      { provider: 'anthropic', model: 'claude-sonnet-5-5', enabled: true }, { provider: 'gemini', model: 'gemini-3.8-flash', enabled: true },
+    ] : [],
     schedule: demo ? 'daily' : 'off', weekday: 1, hour: 7, tz: demo ? 'Europe/Stockholm' : tz(), projectCapUsd: demo ? 20 : null, classify: demo, suggestCompetitors: true,
     updatedBy: demo ? 'owner@example.com' : null, updatedAt: demo ? created : null,
   };
@@ -84,7 +94,7 @@ function seed(pid: string, now: number): ProjectState {
     if (at > now - 60e3) continue;
     runs.push({
       id: uuidOf(9, d), trigger: 'scheduled', requestedBy: null, at, seed: d, cancelledAt: null,
-      prompts: prompts.map((p) => ({ id: p.id, text: p.text, topic: p.topic, language: p.language, market: p.market })), models: settings.providers.map(({ provider, model }) => ({ provider, model })),
+      prompts: prompts.map((p) => ({ id: p.id, text: p.text, topic: p.topic, language: p.language, market: p.market })), models: settings.providers.filter((m) => m.provider === 'openai' || d < ADDED_DAYS).map(({ provider, model }) => ({ provider, model })),
     });
   }
   return { settings, prompts, runs };
@@ -153,7 +163,7 @@ function answerOf(e: Exec, now: number): AiResponse {
   }
   const r = (k: number) => rnd(e.run.seed, e.i, 100 + k);
   const age = Math.max(0, (now - e.run.at) / DAY);
-  const odds = Math.min(0.95, mentionOdds(e.prompt.text) * (e.model === 'gpt-4.1-mini' ? 0.8 : 1) * (newVersion(e.model, e.run.at, now) ? 1.15 : 1) * (0.75 + 0.5 * (1 - Math.min(age, 28) / 28)));
+  const odds = Math.min(0.95, mentionOdds(e.prompt.text) * (MODEL_ODDS[e.model] ?? 1) * (newVersion(e.model, e.run.at, now) ? 1.15 : 1) * (0.75 + 0.5 * (1 - Math.min(age, 28) / 28)));
   const mentioned = r(1) < odds;
   const list = r(2) < 0.72;
   const others = [...OTHERS].sort((a, b) => hash(e.run.seed, e.i, a[0].length) - hash(e.run.seed, e.i, b[0].length)).slice(0, mentioned ? 3 : 4);
@@ -169,7 +179,7 @@ function answerOf(e: Exec, now: number): AiResponse {
     if (citations.some((c) => c.url === url)) return '';
     const own = host === HOST;
     citations.push({ url, title: own ? `${BRAND} – ${path.slice(1).replace(/[/-]/g, ' ') || 'Home'}` : `${host.replace(/\.example$/, '')}`, position: 0, inline, own, competitorId: null });
-    return inline ? ` ([${host}](${url}?utm_source=openai))` : '';
+    return inline ? ` ([${host}](${url}${e.provider === 'openai' ? '?utm_source=openai' : ''}))` : '';
   };
   const shown = list ? items : items.slice(0, 3);
   const lines = shown.map(([name, host, what], k) => {
@@ -758,9 +768,56 @@ function crawlView(s: ProjectState, competitorId: string, now: number): AiCompet
   };
 }
 
-function competitorCrawlsApi(s: ProjectState, email: string, method: string, body: unknown, now: number, commit: () => void): AiCompetitorCrawls | AiCompetitorCrawl {
+/** The finding reason `index` of a crawl becomes once it's handed to the GitHub Agent (backend aiSearch/citeFindings.ts). */
+const citeFindingId = (crawlId: string, index: number) => uuidOf(14, ...[...crawlId].map((ch) => ch.charCodeAt(0)), index);
+const citeFixable = (r: AiCiteReason) => r.brand !== 'yes' && !!r.suggestion;
+
+function withCiteFindings(pid: string, c: AiCompetitorCrawl): AiCompetitorCrawl {
+  if (c.status !== 'done' || !c.reasons) return c;
+  const found = new Map(SR.findingsById(pid, c.reasons.map((_, i) => citeFindingId(c.id, i)), (id) => FIX.runSummary(pid, id)).map((f) => [f.id, f]));
+  return { ...c, reasons: c.reasons.map((r, i) => ({ ...r, fixable: citeFixable(r), finding: found.get(citeFindingId(c.id, i)) ?? null })) };
+}
+
+/** POST /fixes {kind: 'cite_reason', crawlId, reason}: the open finding for that reason, made now if there is none. */
+export function citeReasonFinding(pid: string, crawlId: unknown, index: unknown, now = Date.now()): string {
+  const { s } = stateOf(pid, now);
+  const c = s.settings.competitors.map((x) => crawlView(s, x.id, now)).find((x) => x?.id === crawlId);
+  if (!c) throw new AiSearchMockError(404, 'Crawl not found');
+  const r = typeof index === 'number' ? c.reasons?.[index] : undefined;
+  if (!r) throw new AiSearchMockError(404, 'That reason doesn’t exist');
+  if (!citeFixable(r)) throw new AiSearchMockError(409, 'There is nothing for your site to change for this reason');
+  const id = citeFindingId(c.id, index as number);
+  const [prev] = SR.findingsById(pid, [id], () => null);
+  if (prev?.status === 'dismissed') throw new AiSearchMockError(409, 'It was dismissed on the Opportunities tab: reopen it there first');
+  if (prev && prev.status !== 'open') throw new AiSearchMockError(409, 'It’s done already');
+  if (prev) return id;
+  const name = s.settings.competitors.find((x) => x.id === c.competitorId)?.name ?? 'a competitor';
+  const byRef = new Map(c.pages.map((p) => [p.ref, p]));
+  const theirs = r.pages.map((ref) => byRef.get(ref)!).filter(Boolean);
+  const ours = r.brandPages.map((ref) => byRef.get(ref)!).filter(Boolean);
+  const path = ours[0] ? new URL(ours[0].url).pathname : '/';
+  const impact = theirs.reduce((n, p) => n + p.answers, 0);
+  const at = new Date(now).toISOString();
+  const f: SiteFinding = {
+    id, category: 'ai_visibility', severity: r.brand === 'no' ? 'medium' : 'low', path, url: `https://${HOST}${path}`,
+    title: `Answers cite ${name} for this: ${r.title}`,
+    evidence: [
+      `AI answers from ${c.from.slice(0, 10)} to ${c.to.slice(0, 10)} cite ${name}'s pages, and reading them gave this reason: ${r.detail}`,
+      `Their pages: ${theirs.map((p) => `${p.url} (cited in ${p.answers} answers)`).join(', ')}.`,
+      r.quote ? `On ${byRef.get(r.quote.page)?.url}: “${r.quote.text}”` : '',
+      `${r.brand === 'no' ? 'Your site doesn’t do this yet' : r.brand === 'partly' ? 'Your site partly does this' : 'It couldn’t be told whether your site does this'}${r.brandNote ? `: ${r.brandNote}` : '.'}`,
+    ].filter(Boolean).join('\n'),
+    suggestion: r.suggestion!, before: null, after: null, impact, source: 'ai_search',
+    refs: { responses: [], prompts: [...new Set(theirs.flatMap((p) => p.promptIds))], metrics: { competitorCitations: impact } },
+    outcome: null, status: 'open', statusBy: null, statusNote: null, statusAt: null, reviewId: c.id, lastReviewId: c.id, fix: null, createdAt: at, lastSeenAt: at,
+  };
+  SR.addFinding(pid, f);
+  return id;
+}
+
+function competitorCrawlsApi(pid: string, s: ProjectState, email: string, method: string, body: unknown, now: number, commit: () => void): AiCompetitorCrawls | AiCompetitorCrawl {
   if (method === 'GET') {
-    const crawls = s.settings.competitors.map((c) => crawlView(s, c.id, now)).filter((c): c is AiCompetitorCrawl => !!c);
+    const crawls = s.settings.competitors.map((c) => crawlView(s, c.id, now)).filter((c): c is AiCompetitorCrawl => !!c).map((c) => withCiteFindings(pid, c));
     return { crawls, estimateUsd: CRAWL_USD, model: CLASSIFY_MODEL };
   }
   if (method !== 'POST') throw new AiSearchMockError(405, 'Method not allowed');
@@ -892,7 +949,7 @@ export function aiSearchApi(pid: string, owner: boolean, email: string, method: 
   }
 
   if (what === 'competitor-suggestions') return competitorSuggestionsApi(s, email, method, id, action, now, commit);
-  if (what === 'competitor-crawls' && !id) return competitorCrawlsApi(s, email, method, body, now, commit);
+  if (what === 'competitor-crawls' && !id) return competitorCrawlsApi(pid, s, email, method, body, now, commit);
   if (what === 'suggestions') return suggestionsApi(s, email, method, id, action, body, qp, now, commit);
   if (what === 'analyses') return analysesApi(s, email, method, id, body, qp, now, commit);
 

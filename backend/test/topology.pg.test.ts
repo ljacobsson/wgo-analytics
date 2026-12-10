@@ -94,6 +94,9 @@ d('system topology (PostgreSQL)', async () => {
         span(tr, g, 'gateway', 'S3.PutObject', 3, at, { 'rpc.system': 'aws-api', 'rpc.service': 'S3', 'rpc.method': 'PutObject', ...(bucket ? { 'aws.s3.bucket': bucket } : {}) });
       s3('invoices', t0 + 7001); s3('invoices', t0 + 7002); s3('avatars', t0 + 7003); s3(null, t0 + 7004);
       span(tr, g, 'gateway', 'DynamoDB.GetItem', 3, t0 + 7005, { 'rpc.system': 'aws-api', 'rpc.service': 'DynamoDB', 'db.system': 'dynamodb', 'aws.dynamodb.table_names': ['users'] });
+      // SQL Server from a newer instrumentation (the stable conventions: db.system.name) and an older one (db.system)
+      span(tr, g, 'gateway', 'SELECT invoices', 3, t0 + 7006, { 'db.system.name': 'microsoft.sql_server', 'db.namespace': 'billing', 'server.address': 'sql.internal', 'db.operation.name': 'SELECT' });
+      span(tr, g, 'gateway', 'SELECT invoices', 3, t0 + 7007, { 'db.system': 'mssql', 'db.name': 'billing', 'net.peer.name': 'sql.internal', 'db.operation': 'SELECT' });
     }
     await writeRows('spans', spans);
     res = await topology(pid, range);
@@ -117,8 +120,10 @@ d('system topology (PostgreSQL)', async () => {
       'mq:kafka#orders': 'queue:orders/Kafka',
       'ext:api.stripe.com': 'external:api.stripe.com',
       'rpc:aws-api:S3': 'external:S3/aws-api',
-      'db:dynamodb': 'database:DynamoDB',
+      'db:aws.dynamodb': 'database:DynamoDB',
+      'db:microsoft.sql_server#billing': 'database:billing/SQL Server',
     });
+    expect(res.nodes.find((n) => n.id === 'db:microsoft.sql_server#billing')?.calls).toBe(2);
     expect(res.nodes.find((n) => n.id === 'rpc:aws-api:S3')).toMatchObject({ depType: 'rpc:aws-api:S3', calls: 4 });
     expect(res.nodes.find((n) => n.id === 'visitors')?.calls).toBe(3);
     expect(res.backend).toBe(true);
@@ -156,19 +161,24 @@ d('system topology (PostgreSQL)', async () => {
 
   it('lists the kinds of dependency with the attributes that could split them', async () => {
     const g = await topologyGroups(pid, range);
-    expect(g.types.map((t) => `${t.type}=${t.spans}`)).toEqual(['db:postgresql=4', 'rpc:aws-api:S3=4', 'db:dynamodb=1', 'mq:kafka=1']);
+    expect(g.types.map((t) => `${t.type}=${t.spans}`)).toEqual(['db:postgresql=4', 'rpc:aws-api:S3=4', 'db:microsoft.sql_server=2', 'db:aws.dynamodb=1', 'mq:kafka=1']);
     const s3 = g.types.find((t) => t.type === 'rpc:aws-api:S3')!;
     expect(s3).toMatchObject({ kind: 'external', label: 'S3', sub: 'aws-api', attribute: null, defaultAttribute: null });
     // the bucket splits well (2 values, on most calls); the method has one value; the kind's own keys aren't offered
     expect(s3.attributes.map((a) => `${a.key}:${a.spans}/${a.values}`)).toEqual(['aws.s3.bucket:3/2', 'rpc.method:4/1']);
     expect(g.types.find((t) => t.type === 'db:postgresql')).toMatchObject({ label: 'PostgreSQL', defaultAttribute: 'db.namespace' });
+    // neither name of the system attribute is offered
+    const mssql = g.types.find((t) => t.type === 'db:microsoft.sql_server')!;
+    expect(mssql.label).toBe('SQL Server');
+    expect(mssql.attributes.map((a) => a.key)).not.toContain('db.system.name');
+    expect(mssql.attributes.map((a) => a.key)).not.toContain('db.system');
   });
 
   it('splits a kind into a node per value of the chosen attribute, and back', async () => {
     let g = await setTopologyGroup(pid, 'me@x.test', { type: 'rpc:aws-api:S3', attribute: 'aws.s3.bucket' }, range);
     expect(g.types.find((t) => t.type === 'rpc:aws-api:S3')).toMatchObject({ attribute: 'aws.s3.bucket', updatedBy: 'me@x.test' });
-    // an array attribute counts by its first element
-    await setTopologyGroup(pid, 'me@x.test', { type: 'db:dynamodb', attribute: 'aws.dynamodb.table_names' }, range);
+    // an array attribute counts by its first element; a choice saved under the legacy name ('db:dynamodb') still applies
+    await query(`INSERT INTO topology_groups (project_id, dep_type, attribute, updated_by, updated_at) VALUES ($1, 'db:dynamodb', 'aws.dynamodb.table_names', 'x', now())`, [pid]);
     // a database split by host instead of name
     await setTopologyGroup(pid, 'me@x.test', { type: 'db:postgresql', attribute: 'db.operation' }, range);
     const split = await topology(pid, range);
@@ -177,11 +187,18 @@ d('system topology (PostgreSQL)', async () => {
       'rpc:aws-api:S3#invoices': 'invoices/S3=2',
       'rpc:aws-api:S3#avatars': 'avatars/S3=1',
       'rpc:aws-api:S3#(none)': 'S3/No aws.s3.bucket=1',
-      'db:dynamodb#users': 'users/DynamoDB=1',
+      'db:aws.dynamodb#users': 'users/DynamoDB=1',
       'db:postgresql#SELECT': 'SELECT/PostgreSQL=3',
+      'db:microsoft.sql_server#billing': 'billing/SQL Server=2',
       'mq:kafka#orders': 'orders/Kafka=1',
     });
     expect(split.edges.find((e) => e.id === 'svc:gateway>rpc:aws-api:S3#invoices')?.operations).toEqual([{ name: 'PutObject', count: 2 }]);
+
+    expect((await topologyGroups(pid, range)).types.find((t) => t.type === 'db:aws.dynamodb')?.attribute).toBe('aws.dynamodb.table_names');
+    // saving under the current name replaces the legacy row
+    g = await setTopologyGroup(pid, 'me@x.test', { type: 'db:aws.dynamodb', attribute: 'rpc.method' }, range);
+    expect(g.types.find((t) => t.type === 'db:aws.dynamodb')).toMatchObject({ attribute: 'rpc.method', updatedBy: 'me@x.test' });
+    expect(await query(`SELECT dep_type FROM topology_groups WHERE project_id = $1 AND dep_type LIKE '%dynamodb'`, [pid])).toEqual([{ dep_type: 'db:aws.dynamodb' }]);
 
     g = await setTopologyGroup(pid, 'me@x.test', { type: 'rpc:aws-api:S3', attribute: null }, range);
     expect(g.types.find((t) => t.type === 'rpc:aws-api:S3')?.attribute).toBeNull();

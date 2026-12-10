@@ -7,6 +7,7 @@ import { effectiveConfig, modelLabel, type EffectiveConfig } from './fixConfig';
 import { buildInsert, execute, query } from './db';
 import { fixAgentEnabled, listRepos, Repo, REPO_RE, validBranch } from './github';
 import { HttpError } from './http';
+import { citeReasonFinding } from './aiSearch/citeFindings';
 import { auditsForFix } from './lighthouse';
 import { getJobState, setJobState } from './jobState';
 import { findingsForFix, fixFingerprint, fixMerged, linkFixRun } from './siteReviews';
@@ -60,6 +61,7 @@ export interface RunRow {
   pr_url: string | null;
   pr_state: PrState | null;
   pr_checked_at: Date | null;
+  pr_merged_at?: Date | null;
   model_id: string;
   input_tokens: string | number;
   output_tokens: string | number;
@@ -264,7 +266,7 @@ export function toRun(r: RunRow): FixRun {
     fingerprint: r.fingerprint, message: r.message, trigger: r.trigger, requestedBy: r.requested_by, repo: r.repo, branch: r.branch,
     steps: r.steps ?? [], result: r.result, error: r.error, modelId: r.model_id,
     inputTokens: Number(r.input_tokens), outputTokens: Number(r.output_tokens), costUsd: r.cost_usd,
-    createdAt: r.created_at.toISOString(), startedAt: iso(r.started_at), finishedAt: iso(r.finished_at),
+    createdAt: r.created_at.toISOString(), startedAt: iso(r.started_at), finishedAt: iso(r.finished_at), prMergedAt: iso(r.pr_merged_at ?? null),
   };
 }
 
@@ -295,6 +297,7 @@ async function refreshPrStates(pid: string, rows: RunRow[], now = Date.now(), ma
       const pr = await repo.prState(r.pr_number!);
       r.pr_state = pr.state;
       const mergedAt = pr.state === 'merged' ? new Date(pr.mergedAt ?? now) : null;
+      r.pr_merged_at = mergedAt;
       await execute('UPDATE fix_runs SET pr_state = $3, pr_merged_at = $4, pr_checked_at = now() WHERE project_id = $1 AND id = $2', [pid, r.id, r.pr_state, mergedAt]);
       if (mergedAt && r.kind === 'site') await fixMerged(pid, r.id, mergedAt, now);
     } catch (err) {
@@ -319,14 +322,30 @@ export async function sweepPrStates(now = Date.now()): Promise<{ checked: number
   return { checked: rows.length };
 }
 
-/** `pr=1`: only runs that opened a pull request, newest pull request first (the Pull requests page). */
-export async function listRuns(pid: string, q: { fingerprint?: string; limit?: string; pr?: string }): Promise<FixRun[]> {
-  const limit = Math.min(Math.max(Number(q.limit) || 50, 1), 200);
-  const rows = q.pr === '1' || q.pr === 'true'
-    ? await query<RunRow>('SELECT * FROM fix_runs WHERE project_id = $1 AND pr_number IS NOT NULL ORDER BY COALESCE(finished_at, created_at) DESC LIMIT $2', [pid, limit])
-    : q.fingerprint
-      ? await query<RunRow>('SELECT * FROM fix_runs WHERE project_id = $1 AND fingerprint = $2 ORDER BY created_at DESC LIMIT $3', [pid, q.fingerprint, limit])
-      : await query<RunRow>('SELECT * FROM fix_runs WHERE project_id = $1 ORDER BY created_at DESC LIMIT $2', [pid, limit]);
+/** When a from/to query parameter is given, it must be a date. */
+function when(v: string | undefined, name: string): Date | null {
+  if (!v) return null;
+  const t = Date.parse(v);
+  if (Number.isNaN(t)) throw new HttpError(400, `${name} must be an ISO-8601 date`);
+  return new Date(t);
+}
+
+/**
+ * `pr=1`: only runs that opened a pull request, newest pull request first (the Pull requests page). `from`/`to`: runs
+ * started in that window (the Agent activity page).
+ */
+export async function listRuns(pid: string, q: { fingerprint?: string; limit?: string; pr?: string; from?: string; to?: string }): Promise<FixRun[]> {
+  const limit = Math.min(Math.max(Number(q.limit) || 50, 1), 500);
+  const from = when(q.from, 'from'), to = when(q.to, 'to');
+  const params: unknown[] = [pid];
+  const where = ['project_id = $1'];
+  if (from) where.push(`created_at >= $${params.push(from)}`);
+  if (to) where.push(`created_at < $${params.push(to)}`);
+  const pr = q.pr === '1' || q.pr === 'true';
+  if (pr) where.push('pr_number IS NOT NULL');
+  else if (q.fingerprint) where.push(`fingerprint = $${params.push(q.fingerprint)}`);
+  const order = pr ? 'COALESCE(finished_at, created_at) DESC' : 'created_at DESC';
+  const rows = await query<RunRow>(`SELECT * FROM fix_runs WHERE ${where.join(' AND ')} ORDER BY ${order} LIMIT $${params.push(limit)}`, params);
   await failStale(rows);
   await refreshPrStates(pid, rows);
   return rows.map(toRun);
@@ -402,19 +421,22 @@ export async function targetInfo(pid: string, q: Record<string, string | undefin
 }
 
 /**
- * Start a run. `body` is {fingerprint} for a JavaScript error group or a span/log FixTarget, optionally with `repo`
+ * Start a run. `body` is {fingerprint} for a JavaScript error group, a FixTarget, or a CiteReasonFixInput (made a site
+ * finding first), optionally with `repo`
  * (one of the project's repositories; otherwise routeRepo picks it); `by` is the member who asked (null for automatic
  * runs). `message` (error groups) is the message as shown, kept for the run list only.
  */
 export async function startRun(pid: string, by: string | null, body: Record<string, unknown>, trigger: 'manual' | 'auto' = 'manual'): Promise<FixRun> {
   if (!(await fixAgentEnabled())) throw new HttpError(409, 'The GitHub Agent is off for this WGO: an admin turns it on on the GitHub Agent page');
-  let target = parseTarget(body);
   const [s, repos] = await Promise.all([settingsRow(pid), projectRepos(pid)]);
   if (!s?.enabled || !s.installation_id || !repos.length) throw new HttpError(409, 'The GitHub Agent is off for this project: a project owner turns it on on the GitHub Agent page');
   const asked = typeof body.repo === 'string' && body.repo ? repos.find((r) => r.fullName === body.repo) : undefined;
   if (typeof body.repo === 'string' && body.repo && !asked) throw new HttpError(400, `${body.repo} isn’t one of this project’s repositories`);
   let service: string | null = null;
   if (await collectionPaused(pid)) throw new HttpError(409, 'A cost budget stopped this project, so the GitHub Agent doesn’t run either');
+  // a reason why answers cite a competitor becomes an AI visibility finding first (aiSearch/citeFindings.ts)
+  if (body.kind === 'cite_reason') body = { ...body, kind: 'site', findingIds: [await citeReasonFinding(pid, body.crawlId, body.reason)] };
+  let target = parseTarget(body);
   let fingerprint: string;
   let message = typeof body.message === 'string' ? body.message.slice(0, 500) : null;
   if (target.kind === 'browser') {
@@ -477,6 +499,10 @@ export async function runSettings(pid: string, repo: string): Promise<RunSetting
 
 /** How a run for site review findings shows in run lists: "Site review: 3 language fixes, 1 seo/geo fix". */
 export function siteRunMessage(found: Array<{ category: string; title: string }>): string {
+  // AI search's opportunities (and reasons why answers cite a competitor) don't come from a site review
+  if (found.every((f) => f.category === 'ai_visibility')) {
+    return (found.length === 1 ? `AI search: ${found[0].title}` : `AI search: ${found.length} AI visibility fixes`).slice(0, 500);
+  }
   if (found.length === 1) return `Site review: ${found[0].title}`.slice(0, 500);
   const by = new Map<string, number>();
   for (const f of found) by.set(f.category, (by.get(f.category) ?? 0) + 1);

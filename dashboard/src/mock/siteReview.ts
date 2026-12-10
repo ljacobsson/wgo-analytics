@@ -277,6 +277,7 @@ const LABEL: Record<SiteFindingCategory, string> = { language: 'language', seo_g
 /** "Site review: 3 language fixes" */
 export function siteRunMessage(fs: SiteFinding[]): string {
   const cats = new Set(fs.map((f) => f.category));
+  if (fs.every((f) => f.category === 'ai_visibility')) return fs.length === 1 ? `AI search: ${fs[0].title}` : `AI search: ${fs.length} AI visibility fixes`;
   return cats.size === 1 ? `Site review: ${fs.length} ${LABEL[fs[0].category]} fix${fs.length === 1 ? '' : 'es'}` : `Site review: ${fs.length} fixes`;
 }
 /** The open findings a GitHub Agent run would fix (throws like the API when they're not all open). */
@@ -294,6 +295,17 @@ export function openFindings(pid: string, ids: unknown): SiteFinding[] {
 export function linkFix(pid: string, ids: string[], fix: FixSummary): void {
   const st = load(pid);
   for (const f of st.findings) if (ids.includes(f.id)) f.fix = fix;
+  save(pid, st);
+}
+/** The findings with these ids (any status), with their runs' current state. */
+export function findingsById(pid: string, ids: string[], runSummary: Ctx['runSummary']): SiteFinding[] {
+  return load(pid).findings.filter((f) => ids.includes(f.id)).map((f) => withFix(f, { enabled: true, fixAgent: true, runSummary }));
+}
+/** A finding made elsewhere (a reason why answers cite a competitor); one with its id already there is kept. */
+export function addFinding(pid: string, f: SiteFinding): void {
+  const st = load(pid);
+  if (st.findings.some((x) => x.id === f.id)) return;
+  st.findings.unshift(f);
   save(pid, st);
 }
 /** This month's reviews and what they cost, across projects. */
