@@ -1,0 +1,86 @@
+/** WGO's MCP tools by group, for the AI assistants page and the docs. Keep in sync with backend/src/lib/mcp/tools.ts. */
+export const MCP_TOOLS: Array<{ group: string; tools: Array<[string, string]> }> = [
+  {
+    group: 'Setup',
+    tools: [['list_projects', 'Your projects (start here)'], ['create_project', 'New project with its script tag'], ['get_install_snippet', 'Script tag and OTLP settings'], ['upload_sourcemaps', 'Source maps for readable stacks']],
+  },
+  {
+    group: 'Product analytics',
+    tools: [
+      ['get_overview', 'Traffic totals and trend'], ['top_pages', 'Most viewed pages'], ['top_clicks', 'Most clicked elements'],
+      ['breakdown', 'Sessions by browser, country…'], ['search_events', 'Individual events'], ['visitor_locations', 'Where visitors are'],
+      ['web_vitals', 'Core Web Vitals'], ['user_flows', 'Paths visitors take'], ['get_retention', 'Who comes back'],
+      ['list_frustration', 'Rage and dead clicks'], ['find_recordings', 'Recordings by what visitors did'], ['explain_change', 'Why a number moved'],
+      ['list_releases', 'Each release against the last'], ['list_errors', 'JavaScript errors'], ['list_failed_requests', 'Failed API calls'],
+      ['list_click_aliases', 'Names of click targets'], ['set_click_alias', 'Name a click target'],
+    ],
+  },
+  {
+    group: 'Goals',
+    tools: [
+      ['list_goals', 'Goals and their definitions'], ['create_goal', 'Define a conversion goal'], ['update_goal', 'Change a goal'], ['delete_goal', 'Remove a goal'],
+      ['goal_conversions', 'Conversion rates and trend'], ['goal_funnel', 'Steps to a goal and what converts'],
+    ],
+  },
+  {
+    group: 'Surveys',
+    tools: [
+      ['list_surveys', 'Surveys on the site'], ['create_survey', 'Define a survey'], ['update_survey', 'Change or start a survey'],
+      ['delete_survey', 'Remove a survey'], ['survey_results', 'Answers and response rate'],
+    ],
+  },
+  {
+    group: 'Triggers',
+    tools: [
+      ['list_triggers', 'Alerts and where they go'], ['preview_trigger', 'Check a threshold before saving'], ['create_trigger', 'Alert to a webhook or Slack'],
+      ['update_trigger', 'Change an alert'], ['delete_trigger', 'Remove an alert'], ['test_trigger', 'Send a test notification'],
+      ['create_destination', 'Save a webhook'], ['delete_destination', 'Remove a webhook'],
+    ],
+  },
+  {
+    group: 'Dashboards and queries',
+    tools: [
+      ['query_measures', 'Any number, over time or split'], ['list_measure_names', 'Tracked clicks, events, metrics'], ['list_dashboards', 'Custom dashboards'],
+      ['get_dashboard', 'One dashboard’s tiles'], ['create_dashboard', 'Build a dashboard'], ['update_dashboard', 'Change a dashboard'],
+      ['add_dashboard_tile', 'Add a tile'], ['delete_dashboard', 'Remove a dashboard'],
+    ],
+  },
+  {
+    group: 'OpenTelemetry',
+    tools: [
+      ['get_topology', 'Architecture map, down to databases'], ['list_services', 'Services, errors and latency'], ['list_traces', 'Search traces'],
+      ['get_trace', 'One trace’s spans'], ['search_logs', 'Search logs'], ['list_metrics', 'Available metrics'], ['get_metric_series', 'A metric over time'],
+    ],
+  },
+  {
+    group: 'Site health',
+    tools: [
+      ['list_uptime_checks', 'Uptime checks and their state'], ['get_lighthouse', 'Lighthouse scores, audits, history'], ['run_lighthouse', 'Audit pages again now'],
+      ['pin_lighthouse_url', 'Add a page to audit'], ['list_site_reviews', 'Reviews of the website'], ['get_site_review', 'Review findings'],
+      ['start_site_review', 'Review the site now'], ['update_site_findings', 'Mark findings done or dismissed'],
+    ],
+  },
+  {
+    group: 'GitHub Agent',
+    tools: [['list_fix_runs', 'Runs and their pull requests'], ['start_fix_run', 'Have the agent open a fix']],
+  },
+  {
+    group: 'AI search',
+    tools: [
+      ['get_ai_traffic', 'Visits from AI assistants'], ['get_ai_visibility', 'Brand visibility in AI answers'], ['list_ai_prompts', 'Questions and latest answers'],
+      ['list_ai_responses', 'The answers themselves'], ['get_ai_citations', 'Sites the answers cite'], ['start_ai_visibility_check', 'Ask the questions now'],
+      ['list_competitor_crawls', 'Why competitors are cited'], ['start_competitor_crawl', 'Crawl a competitor’s cited pages'], ['decide_competitor_suggestion', 'Add or dismiss a suggested competitor'],
+    ],
+  },
+  {
+    group: 'Google',
+    tools: [
+      ['search_console', 'Search clicks next to visits'], ['google_ads_campaigns', 'Campaign spend and verdicts'],
+      ['start_google_ads_plan', 'Propose budget changes'], ['get_google_ads_plan', 'The proposed changes'],
+    ],
+  },
+  {
+    group: 'Personal data',
+    tools: [['erase_user', 'Delete or de-identify a person'], ['list_erasure_requests', 'Erasure requests and status']],
+  },
+];

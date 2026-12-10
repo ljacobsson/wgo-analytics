@@ -268,13 +268,18 @@ plain language. The assistant looks up the numbers itself, so you don't have to 
 chat.
 
 - 🔑 You sign in with your WGO account in the browser. There is no API key to copy.
-- 🔒 Access is limited to the projects you are a member of. It's read-only, except that the assistant can give
-  click targets readable names and create a project.
+- 🔒 Access is limited to the projects you are a member of. The assistant can do what you could do in the
+  dashboard and nothing more: create projects, name click targets, define goals, surveys, alerts and dashboards,
+  and start the agents and audits. Owner-only actions, like erasing a person's data, stay owner-only. Anything that
+  costs model tokens or API credits only starts when you ask for it.
 - 🚀 Ask it to "add WGO to this site": it creates the project and pastes the script tag, with the new write key
   filled in, into your code.
-- 🧰 Seventy-four tools cover project setup, the overview, top pages and clicks, click names, frustration,
-  conversion goals and funnels, user flows, retention, traffic from AI assistants, AI search answers and citations, errors, failed requests, releases, explanations of a change, Web Vitals,
-  visitor locations, recordings, uptime, Lighthouse, traces, logs and metrics. Ask for "sessions that hovered the buy button but never clicked it".
+- 🧰 Eighty tools cover project setup, the overview, top pages and clicks, click names, frustration, conversion
+  goals and funnels, surveys, user flows, retention, custom dashboards, errors, failed requests, releases,
+  explanations of a change, Web Vitals, visitor locations, recordings, uptime, Lighthouse scores and their history,
+  traces, logs, metrics and the architecture map, site reviews, the GitHub Agent, Search Console, Google Ads, AI
+  search answers, citations and competitors, and GDPR requests. Ask for "sessions that hovered the buy button but
+  never clicked it" or "which clicks send queries to the orders database?".
 
 ```sh
 claude mcp add --transport http wgo https://wgo.example.com/mcp

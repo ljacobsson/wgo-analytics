@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowRight, Github } from 'lucide-react';
 import { cn } from '../lib/format';
+import { MCP_TOOLS } from '../lib/mcpTools';
 import {
   B, C, Callout, Code, Ext, List, P, REPO_URL, SiteFooter, SiteHeader, Table, ThemedImg, onSectionClick, repoFile, sectionHref, useSectionScroll, useTitle,
 } from '../site/Site';
@@ -301,11 +302,8 @@ sam delete --stack-name wgo-certificate --region us-east-1   # only if a certifi
           <Section id="mcp" title="AI assistants (MCP)">
             <P>WGO is a remote <Ext href="https://modelcontextprotocol.io">MCP</Ext> server. Connect Claude, VS Code, Cursor or any other MCP client and ask about traffic, errors, traces and metrics in plain language.</P>
             <Code lang="sh" title="Claude Code" code={`claude mcp add --transport http wgo ${HOST}/mcp`} />
-            <P>There is no key to copy. The client registers itself, opens a browser, and you sign in with your WGO account. It then sees exactly the projects you're a member of, read-only. Use the dashboard's host (the <C>McpUrl</C> stack output): the raw API Gateway URL has no OAuth resource of its own.</P>
-            <Table rows={[
-              ['Product analytics', <span className="font-mono text-[12.5px]">list_projects, get_overview, top_clicks, top_pages, goal_conversions, goal_funnel, get_retention, list_frustration, list_errors, list_failed_requests, explain_change, list_releases, breakdown, get_ai_traffic, web_vitals, visitor_locations, search_events, find_recordings, list_uptime_checks, get_lighthouse, list_surveys, survey_results</span>],
-              ['OpenTelemetry', <span className="font-mono text-[12.5px]">list_services, list_traces, get_trace, search_logs, list_metrics, get_metric_series</span>],
-            ]} />
+            <P>There is no key to copy. The client registers itself, opens a browser, and you sign in with your WGO account. It then sees exactly the projects you're a member of, and can do what you could do there in the dashboard: read everything, create projects, name click targets, define goals, surveys, alerts and dashboards, and start the agents and audits. Owner-only actions stay owner-only, and tools that cost model tokens or API credits are only started when you ask. Use the dashboard's host (the <C>McpUrl</C> stack output): the raw API Gateway URL has no OAuth resource of its own.</P>
+            <Table rows={MCP_TOOLS.map((g) => [g.group, <span className="font-mono text-[12.5px]">{g.tools.map(([name]) => name).join(', ')}</span>])} />
             <H3>How sign-in works</H3>
             <List items={[
               <><B>Discovery.</B> <C>/mcp</C> answers unauthenticated calls with a <C>401</C> pointing at its protected-resource metadata (RFC 9728), which names Cognito as the authorization server.</>,

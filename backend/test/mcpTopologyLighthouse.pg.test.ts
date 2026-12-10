@@ -154,7 +154,7 @@ d('MCP architecture and Lighthouse tools (PostgreSQL)', async () => {
     const pricing = (await tool('get_lighthouse', { projectId: pid })).data.pages.find((p: { path: string }) => p.path === '/pricing');
     // it just ran: not queued again
     expect((await tool('run_lighthouse', { projectId: pid, pageId: pricing.pageId })).data).toEqual({ queued: 0 });
-    await query('UPDATE lighthouse_pages SET last_run_at = $2 WHERE project_id = $1', [pid, new Date(now - 3600e3)]);
+    await query('UPDATE lighthouse_pages SET started_at = $2, last_run_at = $3 WHERE project_id = $1', [pid, new Date(now - 3601e3), new Date(now - 3600e3)]);
     expect((await tool('run_lighthouse', { projectId: pid, pageId: pricing.pageId })).data).toEqual({ queued: 1 });
     expect((await tool('get_lighthouse', { projectId: pid })).data.pages.find((p: { path: string }) => p.path === '/pricing').pending).toBe(true);
     expect((await tool('run_lighthouse', { projectId: pid }, STRANGER)).isError).toBe(true);

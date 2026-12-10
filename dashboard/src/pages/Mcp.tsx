@@ -3,6 +3,7 @@ import { useFeatures } from '../api/hooks';
 import { McpSwitchCard } from './InstallAdmin';
 import { KeyRound, Lock, PlugZap, Sparkles } from 'lucide-react';
 import { getConfig } from '../api/config';
+import { MCP_TOOLS } from '../lib/mcpTools';
 import { useProject } from '../lib/project';
 import { CodeBlock } from '../ui/CodeBlock';
 import { Card, CardHeader, CopyButton, EmptyState, Mono, Segmented } from '../ui/kit';
@@ -13,36 +14,6 @@ const CLIENTS: Array<{ value: Client; label: string }> = [
   { value: 'cursor', label: 'Cursor' }, { value: 'other', label: 'Other' },
 ];
 
-/** Keep in sync with backend/src/lib/mcp/tools.ts. */
-const TOOLS: Array<{ group: string; tools: Array<[string, string]> }> = [
-  {
-    group: 'Setup',
-    tools: [['create_project', 'New project with its script tag'], ['get_install_snippet', 'Script tag and OTLP settings'], ['upload_sourcemaps', 'Source maps for readable stacks']],
-  },
-  {
-    group: 'Product analytics',
-    tools: [
-      ['list_projects', 'Your projects (start here)'], ['get_overview', 'Traffic totals and trend'], ['top_pages', 'Most viewed pages'],
-      ['top_clicks', 'Most clicked elements'], ['goal_conversions', 'Conversion goals and rates'], ['list_errors', 'JavaScript errors'],
-      ['list_failed_requests', 'Failed API calls'], ['breakdown', 'Sessions by browser, country…'], ['get_ai_traffic', 'Visits from AI assistants'], ['web_vitals', 'Core Web Vitals'],
-      ['visitor_locations', 'Where visitors are'], ['search_events', 'Individual events'],
-    ],
-  },
-  {
-    group: 'Goals and triggers',
-    tools: [
-      ['create_goal', 'Define a conversion goal'], ['update_goal', 'Change a goal'], ['create_trigger', 'Alert to a webhook or Slack'],
-      ['preview_trigger', 'Check a threshold before saving'], ['test_trigger', 'Send a test notification'],
-    ],
-  },
-  {
-    group: 'OpenTelemetry',
-    tools: [
-      ['list_services', 'Services, errors and latency'], ['list_traces', 'Search traces'], ['get_trace', 'One trace’s spans'],
-      ['search_logs', 'Search logs'], ['list_metrics', 'Available metrics'], ['get_metric_series', 'A metric over time'],
-    ],
-  },
-];
 
 export function Steps({ items }: { items: React.ReactNode[] }) {
   return (
@@ -175,9 +146,9 @@ export function McpPage() {
         </div>
       </div>
       <Card>
-        <CardHeader title="Tools" sub={`${TOOLS.reduce((n, g) => n + g.tools.length, 0)} tools; the assistant picks which to call`} />
+        <CardHeader title="Tools" sub={`${MCP_TOOLS.reduce((n, g) => n + g.tools.length, 0)} tools; the assistant picks which to call`} />
         <div className="grid grid-cols-1 gap-x-8 gap-y-4 px-4 pb-4 md:grid-cols-2">
-          {TOOLS.map((g) => (
+          {MCP_TOOLS.map((g) => (
             <div key={g.group}>
               <div className="mb-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-faint">{g.group}</div>
               <div className="grid grid-cols-1 gap-x-4 gap-y-1 sm:grid-cols-[auto_1fr]">
