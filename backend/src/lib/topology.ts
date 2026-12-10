@@ -13,7 +13,10 @@ import { rawQuery } from './store/duck';
  * The monitored system as a graph, from what's already stored:
  * - visitors → website (one node per host): pageviews and clicks,
  * - website → service: a trace's entry span, when the trace id starts with the id of the pageview or click that
- *   caused the request (the web SDK builds it so, see sdk/src/client.ts traceparent); "other callers" otherwise,
+ *   caused the request (the web SDK builds it so, see sdk/src/client.ts traceparent). The SDK sends no trace context
+ *   to other origins (an API on its own domain that isn't in traceOrigins), so a trace without it goes to what the
+ *   same signed-in visitor last did on a site, by the user.id or enduser.id of its entry span (see USER_MATCH);
+ *   "other callers" otherwise,
  * - service → service: a span whose parent span is in another service,
  * - service → database / queue / external API: client and producer spans without children, named by their
  *   db.*, messaging.*, peer.service or server.address attributes. A database is identified by db.system.name (the
@@ -24,6 +27,13 @@ import { rawQuery } from './store/duck';
 const DAY_MS = 86_400_000;
 /** How far back a span's trigger may lie: a request from a page that was opened this long ago still links to it. */
 export const TRIGGER_LOOKBACK_MS = 30 * 60_000;
+/**
+ * A trace matched by its user (no trace context from the browser) goes to that user's last click when the click came
+ * at most CAUSE_MS before it (the SDK's own rule, sdk/src/client.ts), else to their last pageview within
+ * TRIGGER_LOOKBACK_MS. SLACK_MS covers what lies between the two clocks: the request's way to the server, and a
+ * browser clock slightly off (the ingest corrects only gross skew, lib/events.ts clockSkew).
+ */
+export const USER_MATCH = { CAUSE_MS: 1500, SLACK_MS: 1000 };
 /** Website nodes; further hosts are merged into one. */
 const HOSTS = 4;
 const OPERATIONS = 5;
@@ -180,10 +190,29 @@ export async function topology(pid: string, p: Record<string, string | undefined
      lk AS (SELECT s.*, p.service AS psvc, p.span_id IS NOT NULL AS hp, c.id IS NOT NULL AS hc FROM sp s
               LEFT JOIN sp p ON p.trace_id = s.trace_id AND p.span_id = s.parent_span_id
               LEFT JOIN ch c ON c.trace_id = s.trace_id AND c.id = s.span_id),
+     -- each trace's entry: its first entry span, when it came, and the signed-in user it served
+     n AS (SELECT trace_id, arg_min(name, start_time) AS name, epoch_ms(min(start_time)) AS st,
+                  min(coalesce(${jp('user.id')}, ${jp('enduser.id')})) AS uid
+             FROM lk s WHERE NOT s.hp GROUP BY trace_id),
+     t0 AS (SELECT n.*, e.type AS etype, e.tk, e.host FROM n LEFT JOIN ev e ON e.k = substr(n.trace_id, 1, 16)),
+     -- no trace context from the browser: what the same user last did on a site (USER_MATCH)
+     ue AS (SELECT user_id AS uid, epoch_ms(ts) AS ms, type, CASE WHEN type = 'click' THEN selector ELSE path END AS tk,
+                   coalesce(${host('url')}, '(unknown)') AS host
+              FROM events WHERE project_id = $1 AND ts >= $4 AND ts < $3 AND type IN ('pageview', 'click') AND user_id IS NOT NULL
+               AND ((type = 'click' AND selector IS NOT NULL) OR (type = 'pageview' AND path IS NOT NULL))),
+     um AS (SELECT q.trace_id,
+                   CASE WHEN c.ms >= q.st - ${USER_MATCH.CAUSE_MS + USER_MATCH.SLACK_MS} THEN 'click'
+                        WHEN p.ms >= q.st - ${TRIGGER_LOOKBACK_MS} THEN 'pageview' END AS etype,
+                   CASE WHEN c.ms >= q.st - ${USER_MATCH.CAUSE_MS + USER_MATCH.SLACK_MS} THEN c.tk
+                        WHEN p.ms >= q.st - ${TRIGGER_LOOKBACK_MS} THEN p.tk END AS tk,
+                   CASE WHEN c.ms >= q.st - ${USER_MATCH.CAUSE_MS + USER_MATCH.SLACK_MS} THEN c.host
+                        WHEN p.ms >= q.st - ${TRIGGER_LOOKBACK_MS} THEN p.host END AS host
+              FROM (SELECT trace_id, uid, st, st + ${USER_MATCH.SLACK_MS} AS at FROM t0 WHERE etype IS NULL AND uid IS NOT NULL) q
+              ASOF LEFT JOIN (SELECT * FROM ue WHERE type = 'pageview') p ON p.uid = q.uid AND q.at >= p.ms
+              ASOF LEFT JOIN (SELECT * FROM ue WHERE type = 'click') c ON c.uid = q.uid AND q.at >= c.ms),
      -- what started each trace: a pageview or click, else its first entry span
-     tr AS (SELECT n.trace_id, e.type AS etype, coalesce(e.tk, n.name) AS tk, e.host
-              FROM (SELECT trace_id, arg_min(name, start_time) AS name FROM lk WHERE NOT hp GROUP BY trace_id) n
-              LEFT JOIN ev e ON e.k = substr(n.trace_id, 1, 16)),
+     tr AS (SELECT t.trace_id, coalesce(t.etype, m.etype) AS etype, coalesce(t.tk, m.tk, t.name) AS tk, coalesce(t.host, m.host) AS host
+              FROM t0 t LEFT JOIN um m ON m.trace_id = t.trace_id),
      -- client and producer spans that end in this service: where they go
      d0 AS (SELECT s.service, s.trace_id, s.b, s.err, s.duration_ms, s.kind, s.attributes, ${DEP_TYPE} AS dtype, ${DEP_OP} AS dop
               FROM lk s WHERE s.kind IN (3, 4) AND NOT s.hc),

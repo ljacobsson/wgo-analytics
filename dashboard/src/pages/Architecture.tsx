@@ -177,7 +177,9 @@ export function ArchitecturePage() {
                 Lines are calls seen in the range; their width is the traffic at the moment under the playhead. Spans join the
                 pageview or click that started them: the web script begins each request's trace id with that event's id (a click in
                 the 1.5 seconds before the request, otherwise the page's pageview), so every line, down to the database, knows which
-                visitor actions caused its traffic. Traces nothing on your sites started come from <b className="text-fg">Other callers</b>.
+                visitor actions caused its traffic. Requests to an API on another domain carry no trace id from the page (unless it's in
+                traceOrigins): those join what the same signed-in visitor last did on your sites, by the user.id or enduser.id on the
+                API's spans. Traces nothing on your sites started come from <b className="text-fg">Other callers</b>.
                 Filters apply to the website traffic. To hide a node that's gone from your code until it's discovered again, click it and choose Hide (or right-click it).
               </InfoTip>
             </div>

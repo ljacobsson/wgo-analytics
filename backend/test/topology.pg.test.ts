@@ -55,6 +55,9 @@ d('system topology (PostgreSQL)', async () => {
       { id: randomUUID(), t: 'pageview', ts: t0 + 9000, s: 's2', url: 'https://shop.test/', path: '/' },
       { id: randomUUID(), t: 'error', ts: t0 + 9500, s: 's2', url: 'https://shop.test/', path: '/', d: { msg: 'TypeError: x is undefined' } },
       { id: randomUUID(), t: 'pageview', ts: t0 + 9000, s: 's3', url: 'https://docs.shop.test/start', path: '/start' },
+      // a signed-in visitor of an app whose API is on another origin: its requests carry no trace context
+      { id: randomUUID(), t: 'pageview', ts: t0 + 20_000, s: 's4', u: 'u1', url: 'https://app.shop.test/orders', path: '/orders' },
+      { id: randomUUID(), t: 'click', ts: t0 + 30_000, s: 's4', u: 'u1', url: 'https://app.shop.test/orders', path: '/orders', d: { sel: 'button.save', text: 'Save', tag: 'button' } },
     ];
     await writeRows('events', normalizeBatch(pid, { k: 'k', a: 'anon', sentAt: now, ctx: { ua: chrome }, e } as never, now));
     await query(`INSERT INTO click_aliases (project_id, selector, alias, updated_by, updated_at) VALUES ($1, 'button.add', 'Add to cart button', 'x', now())`, [pid]);
@@ -98,6 +101,13 @@ d('system topology (PostgreSQL)', async () => {
       span(tr, g, 'gateway', 'SELECT invoices', 3, t0 + 7006, { 'db.system.name': 'microsoft.sql_server', 'db.namespace': 'billing', 'server.address': 'sql.internal', 'db.operation.name': 'SELECT' });
       span(tr, g, 'gateway', 'SELECT invoices', 3, t0 + 7007, { 'db.system': 'mssql', 'db.name': 'billing', 'net.peer.name': 'sql.internal', 'db.operation': 'SELECT' });
     }
+    // the app's API, matched by the user its entry span served: the page it loaded, then the click just before
+    span(hex(), null, 'api', 'GET /orders', 2, t0 + 20_300, { 'enduser.id': 'u1' });
+    span(hex(), null, 'api', 'GET /orders', 2, t0 + 25_000, { 'user.id': 'u1' });
+    span(hex(), null, 'api', 'POST /orders', 2, t0 + 30_400, { 'enduser.id': 'u1' });
+    // before the user's first pageview, and a user never seen on a site: other callers
+    span(hex(), null, 'api', 'GET /orders', 2, t0 + 15_000, { 'enduser.id': 'u1' });
+    span(hex(), null, 'api', 'GET /orders', 2, t0 + 20_300, { 'enduser.id': 'u2' });
     await writeRows('spans', spans);
     res = await topology(pid, range);
   });
@@ -111,11 +121,13 @@ d('system topology (PostgreSQL)', async () => {
       visitors: 'visitors:Visitors',
       'web:shop.test': 'web:shop.test',
       'web:docs.shop.test': 'web:docs.shop.test',
+      'web:app.shop.test': 'web:app.shop.test',
       callers: 'callers:Other callers/API clients, jobs, apps',
       'svc:gateway': 'service:gateway',
       'svc:catalog': 'service:catalog',
       'svc:cart': 'service:cart',
       'svc:postgres': 'service:postgres',
+      'svc:api': 'service:api',
       'db:postgresql#shop': 'database:shop/PostgreSQL',
       'mq:kafka#orders': 'queue:orders/Kafka',
       'ext:api.stripe.com': 'external:api.stripe.com',
@@ -125,10 +137,10 @@ d('system topology (PostgreSQL)', async () => {
     });
     expect(res.nodes.find((n) => n.id === 'db:microsoft.sql_server#billing')?.calls).toBe(2);
     expect(res.nodes.find((n) => n.id === 'rpc:aws-api:S3')).toMatchObject({ depType: 'rpc:aws-api:S3', calls: 4 });
-    expect(res.nodes.find((n) => n.id === 'visitors')?.calls).toBe(3);
+    expect(res.nodes.find((n) => n.id === 'visitors')?.calls).toBe(4);
     expect(res.backend).toBe(true);
-    expect(res.linked).toBe(4);
-    expect(res.unlinked).toBe(1);
+    expect(res.linked).toBe(7);
+    expect(res.unlinked).toBe(3);
   });
 
   it('counts visitor actions per site, errors on their page', () => {
@@ -149,6 +161,11 @@ d('system topology (PostgreSQL)', async () => {
     expect(edge('svc:cart>mq:kafka#orders')?.count).toBe(1);
     expect(res.edges.find((e) => e.source === 'svc:postgres')).toBeUndefined();
     expect(edge('svc:cart>svc:postgres')?.count).toBe(1);
+  });
+
+  it('links a trace without trace context to what the same signed-in visitor last did', () => {
+    expect(triggers('web:app.shop.test>svc:api')).toEqual(['pageview:/orders=2', 'click:Save=1']);
+    expect(triggers('callers>svc:api')).toEqual(['request:GET /orders=2']);
   });
 
   it('puts traffic in time buckets', () => {

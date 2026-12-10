@@ -165,7 +165,9 @@ trigger** in the filter bar), from any event (**Create trigger from this event**
 
 - **Browser requests linked to backend traces:** the SDK sends a W3C `traceparent` with the page's own requests. A
   failed request opens the backend trace it started, with the browser request as the root span, and the trace links
-  back to the visitor's session and recording.
+  back to the visitor's session and recording. An API on another domain gets the header only when it's in
+  `traceOrigins` (it has to allow it in CORS); without it, the architecture map still links its traces to the website
+  when its spans carry the signed-in user (`user.id` or `enduser.id`): each goes to what that visitor last did.
 - **Releases:** set `data-release` on the script tag and `service.version` on your services. Every version is compared
   with the one before it (errors, failed requests, Web Vitals, conversion, new error groups), and deploys show as
   markers on the charts.
