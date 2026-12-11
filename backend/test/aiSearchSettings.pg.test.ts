@@ -102,7 +102,7 @@ d('AI search settings (PostgreSQL)', async () => {
       expect.objectContaining({ provider: 'openai', label: 'OpenAI', configured: false, key: null, budget: null }),
       expect.objectContaining({ provider: 'anthropic', label: 'Anthropic', configured: false, key: null, budget: null }),
       expect.objectContaining({ provider: 'gemini', label: 'Gemini', configured: false, key: null, budget: null }),
-    ] });
+    ], githubAgentKey: null });
     expect((await call('PATCH', '/api/install/ai-search', { enabled: 'yes' })).status).toBe(400);
     expect((await call('PATCH', '/api/install/ai-search', { enabled: true })).body.enabled).toBe(true);
     expect((await call('GET', '/api/me', undefined, MEMBER)).body.features.aiSearch).toBe(true);
@@ -187,6 +187,39 @@ d('AI search settings (PostgreSQL)', async () => {
     expect(bad.error).toMatch(/OpenAI rejected the key/);
     expect(JSON.stringify(bad)).not.toContain('BadKey');
     expect((await call('POST', '/api/install/ai-search/providers/perplexity/test', {})).status).toBe(404);
+  });
+
+  it('saves a copy of the GitHub Agent’s Claude API key for Anthropic', async () => {
+    const AGENT = 'sk-ant-api03-AgentKey1234567890abcdefWXYZ', json = { 'content-type': 'application/json' };
+    const anthropic = vi.fn(async (url: string, init: RequestInit) => {
+      const h = new Headers(init.headers), key = h.get('x-api-key') ?? h.get('authorization')?.replace(/^Bearer /, '');
+      if (!String(url).includes('/v1/models') || key !== AGENT) return new Response(JSON.stringify({ type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } }), { status: 401, headers: json });
+      return new Response(JSON.stringify({ data: [{ type: 'model', id: 'claude-sonnet-5-5', display_name: 'Claude Sonnet 5.5', created_at: '2026-01-01T00:00:00Z' }], has_more: false, first_id: null, last_id: null }), { status: 200, headers: json });
+    });
+    vi.stubGlobal('fetch', anthropic);
+    const path = '/api/install/ai-search/providers/anthropic';
+    const body = { useGithubAgentKey: true, models: [{ id: 'claude-sonnet-5-5' }], budget: { unit: 'tokens', limit: 1_000_000 } };
+    // none saved yet
+    expect((await call('PUT', path, body)).body.error).toMatch(/GitHub Agent has no Claude API key/);
+    process.env.FIX_SECRET_NAME = 'wgo-test/fix-agent/anthropic-api-key';
+    try {
+      secrets.set(process.env.FIX_SECRET_NAME, AGENT);
+      await query(`INSERT INTO fix_agent_config (id, provider, model_id, effort, key_hint, key_set_by, key_set_at, updated_by)
+        VALUES ('config', 'anthropic', 'claude-opus-5-5', 'high', 'WXYZ', $1, now(), $1)`, [ADMIN]);
+      expect((await call('GET', '/api/install/ai-search')).body.githubAgentKey).toEqual({ hint: 'WXYZ' });
+      expect((await call('PUT', providers, { ...tokens, apiKey: undefined, useGithubAgentKey: true })).body.error).toMatch(/Only Anthropic/);
+      expect((await call('PUT', path, { ...body, apiKey: 'sk-ant-api03-Other1234567890abcdefghij' })).body.error).toMatch(/either apiKey or useGithubAgentKey/);
+      expect((await call('POST', `${path}/test`, { useGithubAgentKey: true })).body).toEqual({ ok: true, models: ['claude-sonnet-5-5'] });
+      const ok = await call('PUT', path, body);
+      expect(ok.status).toBe(200);
+      expect(ok.body.providers[1]).toMatchObject({ configured: true, key: { hint: 'WXYZ', setBy: ADMIN } });
+      expect(secrets.get('wgo-test/ai-search/anthropic')).toBe(AGENT);
+    } finally {
+      secrets.delete(process.env.FIX_SECRET_NAME);
+      delete process.env.FIX_SECRET_NAME;
+      await query(`DELETE FROM fix_agent_config`);
+      await call('DELETE', path);
+    }
   });
 
   it('lets owners set a project up with the install’s models, and members read it', async () => {

@@ -19,7 +19,7 @@ import type { LighthouseFormFactor, LighthouseOverview, LighthousePage, Lighthou
 import type { ErasureInput, ErasureRequest, ServerKey } from './contract';
 import type { GoogleAppSettings, SearchQueryRow, SearchReport, SearchSetup, SearchSite } from './contract';
 import type {
-  AiCitationReport, AiCompetitorCrawl, AiCompetitorCrawls, AiCompetitorReport, AiCompetitorSuggestions, AiPrompt, AiPromptInput, AiResponse, AiSearchEstimate, AiSearchRun, AiSearchRunDetail, AiSearchSettings, AiSearchSettingsInput, AiVisibility,
+  AiAutofill, AiAutofillInput, AiCitationReport, AiCompetitorCrawl, AiCompetitorCrawls, AiCompetitorReport, AiCompetitorSuggestions, AiPrompt, AiPromptInput, AiResponse, AiSearchEstimate, AiSearchRun, AiSearchRunDetail, AiSearchSettings, AiSearchSettingsInput, AiVisibility,
   AiSuggestionBatch, AiSuggestionState, AiAnalysis, AiAnalysisEstimate, AiOpportunityStatus,
 } from './contract';
 import type { AdsAccount, AdsAppSettings, AdsChange, AdsPlan, AdsPlanStatus, AdsReport, AdsSettingsInput, AdsSetup } from './contract';
@@ -963,7 +963,10 @@ export const useSaveAiProvider = () =>
   useAiInstallMutation(({ provider, input }: { provider: AiProviderId; input: AiProviderInput }) => api<AiSearchInstall>(`${AI_INSTALL}/providers/${provider}`, { method: 'PUT', body: input }));
 export const useDeleteAiProvider = () => useAiInstallMutation((provider: AiProviderId) => api<AiSearchInstall>(`${AI_INSTALL}/providers/${provider}`, { method: 'DELETE' }));
 export const useTestAiProvider = () =>
-  useMutation({ mutationFn: ({ provider, apiKey }: { provider: AiProviderId; apiKey?: string }) => api<AiProviderTest>(`${AI_INSTALL}/providers/${provider}/test`, { method: 'POST', body: { apiKey } }) });
+  useMutation({
+    mutationFn: ({ provider, ...body }: { provider: AiProviderId; apiKey?: string; useGithubAgentKey?: boolean }) =>
+      api<AiProviderTest>(`${AI_INSTALL}/providers/${provider}/test`, { method: 'POST', body }),
+  });
 
 // ---------- AI search (a project's settings, questions, runs and what the answers say) ----------
 const aiBase = (pid: string) => `${base(pid)}/ai-search`;
@@ -1192,6 +1195,24 @@ function useAiCompetitorSuggestionMutation<R>(pid: string, action: 'accept' | 'd
 }
 export const useAcceptAiCompetitorSuggestion = (pid: string) => useAiCompetitorSuggestionMutation<AiSearchSettings>(pid, 'accept');
 export const useDismissAiCompetitorSuggestion = (pid: string) => useAiCompetitorSuggestionMutation<AiCompetitorSuggestions>(pid, 'dismiss');
+/** The latest Setup fill (brand and competitors from a provider's web search); polled while it runs. */
+export const useAiAutofill = (pid: string, enabled = true) =>
+  useQuery({
+    queryKey: ['ai-search', pid, 'autofill'] as const,
+    queryFn: () => api<AiAutofill | null>(`${aiBase(pid)}/autofill`),
+    enabled, staleTime: 30_000,
+    refetchInterval: (q) => (q.state.data && (q.state.data.status === 'queued' || q.state.data.status === 'running') ? 2500 : false),
+  });
+export const useStartAiAutofill = (pid: string) => {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: AiAutofillInput) => api<AiAutofill>(`${aiBase(pid)}/autofill`, { method: 'POST', body: input }),
+    onSuccess: (r) => {
+      qc.setQueryData(['ai-search', pid, 'autofill'], r);
+      void qc.invalidateQueries({ queryKey: ['ai-search', pid, 'settings'] }); // this month's spend
+    },
+  });
+};
 /** The latest crawl of each competitor (why answers cite it); polled while one is going. */
 export const useAiCompetitorCrawls = (pid: string, enabled = true) =>
   useQuery({

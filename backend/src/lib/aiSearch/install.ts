@@ -2,6 +2,7 @@ import type { AiBudgetUnit, AiModelPrices, AiProviderConfig, AiProviderId, AiPro
 import { AI_PROVIDERS } from '../../contract';
 import { requireAdmin } from '../admins';
 import { query } from '../db';
+import { apiKey as githubAgentKey, apiKeyHint as githubAgentKeyHint } from '../fixConfig';
 import { HttpError } from '../http';
 import { aiSearchOn, getSecret, putSecret, setSetting } from '../installSettings';
 import { builtinPrices, isProviderId, providerInfo, providerModule, ProviderError } from './providers';
@@ -90,9 +91,12 @@ export const providerUsable = (r: ProviderRow, now = Date.now()) => r.enabled &&
 
 export async function getInstall(email: string, now = Date.now()): Promise<AiSearchInstall> {
   await requireAdmin(email);
-  const [enabled, rows, reserved] = await Promise.all([aiSearchOn(), providerRows(), reservedNow()]);
+  const [enabled, rows, reserved, agentHint] = await Promise.all([aiSearchOn(), providerRows(), reservedNow(), githubAgentKeyHint()]);
   const by = new Map(rows.map((r) => [r.provider, r]));
-  return { enabled, providers: AI_PROVIDERS.map((p) => toConfig(p.id, by.get(p.id), now, reserved.get(p.id) ?? 0)) };
+  return {
+    enabled, providers: AI_PROVIDERS.map((p) => toConfig(p.id, by.get(p.id), now, reserved.get(p.id) ?? 0)),
+    githubAgentKey: agentHint ? { hint: agentHint } : null,
+  };
 }
 
 /** What calls in flight hold of each provider's budget: the reservations of active runs' executions. */
@@ -172,6 +176,15 @@ function validKey(p: AiProviderId, v: unknown): string {
   return key;
 }
 
+/** useGithubAgentKey: the GitHub Agent's saved Claude API key, for Anthropic. */
+async function sharedKey(p: AiProviderId, body: { apiKey?: unknown; useGithubAgentKey?: unknown }): Promise<string> {
+  if (p !== 'anthropic') throw new HttpError(400, 'Only Anthropic can use the GitHub Agent’s key');
+  if (body.apiKey !== undefined && body.apiKey !== null && body.apiKey !== '') throw new HttpError(400, 'Send either apiKey or useGithubAgentKey, not both');
+  const key = await githubAgentKey(true);
+  if (!key) throw new HttpError(400, 'The GitHub Agent has no Claude API key saved');
+  return validKey(p, key);
+}
+
 /** Ask the provider whether the key works (a free call); the model ids it can use. */
 async function checkKey(p: AiProviderId, key: string): Promise<string[]> {
   try {
@@ -189,7 +202,8 @@ export async function saveProvider(email: string, provider: string, body: Partia
   const p = providerOf(provider);
   const [cur] = await query<ProviderRow>('SELECT * FROM ai_search_providers WHERE provider = $1', [p]);
 
-  const key = body.apiKey !== undefined ? validKey(p, body.apiKey) : null;
+  if (body.useGithubAgentKey !== undefined && typeof body.useGithubAgentKey !== 'boolean') throw new HttpError(400, 'useGithubAgentKey must be true or false');
+  const key = body.useGithubAgentKey ? await sharedKey(p, body) : body.apiKey !== undefined ? validKey(p, body.apiKey) : null;
   if (!cur && !key) throw new HttpError(400, `${providerInfo(p).label} needs an API key`);
   if (body.enabled !== undefined && typeof body.enabled !== 'boolean') throw new HttpError(400, 'enabled must be true or false');
   const models = validModels(body.models);
@@ -243,11 +257,11 @@ export async function deleteProvider(email: string, provider: string): Promise<A
   return getInstall(email);
 }
 
-/** POST /api/install/ai-search/providers/{provider}/test {apiKey?}: the given key, else the saved one. Never throws for a bad key. */
-export async function testProvider(email: string, provider: string, body: { apiKey?: unknown }): Promise<AiProviderTest> {
+/** POST /api/install/ai-search/providers/{provider}/test {apiKey?, useGithubAgentKey?}: the given key, else the GitHub Agent's, else the saved one. Never throws for a bad key. */
+export async function testProvider(email: string, provider: string, body: { apiKey?: unknown; useGithubAgentKey?: unknown }): Promise<AiProviderTest> {
   await requireAdmin(email);
   const p = providerOf(provider);
-  const key = body.apiKey !== undefined && body.apiKey !== null && body.apiKey !== '' ? validKey(p, body.apiKey) : await getSecret(secretName(p));
+  const key = body.useGithubAgentKey === true ? await sharedKey(p, body) : body.apiKey !== undefined && body.apiKey !== null && body.apiKey !== '' ? validKey(p, body.apiKey) : await getSecret(secretName(p));
   if (!key) throw new HttpError(400, `No ${providerInfo(p).label} API key is saved`);
   try {
     return { ok: true, models: await providerModule(p).listModels(key) };

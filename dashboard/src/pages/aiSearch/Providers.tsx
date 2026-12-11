@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { AlertTriangle, ExternalLink, KeyRound, Plus, X } from 'lucide-react';
-import type { AiBudgetUnit, AiProviderConfig, AiProviderInput } from '../../api/contract';
+import type { AiBudgetUnit, AiProviderConfig, AiProviderInput, AiSearchInstall } from '../../api/contract';
 import { AI_PROVIDERS } from '../../api/contract';
 import { useAiSearchInstall, useDeleteAiProvider, useSaveAiProvider, useSetAiSearch, useTestAiProvider } from '../../api/hooks';
 import { cn, fmtNum, relTime } from '../../lib/format';
@@ -17,7 +17,7 @@ export function AiSearchAdmin() {
   return (
     <div className="max-w-[920px] space-y-4">
       <SwitchCard on={inst.data.enabled} />
-      {inst.data.providers.map((p) => <ProviderCard key={p.provider} c={p} />)}
+      {inst.data.providers.map((p) => <ProviderCard key={p.provider} c={p} agentKey={p.provider === 'anthropic' ? inst.data!.githubAgentKey : null} />)}
     </div>
   );
 }
@@ -48,11 +48,13 @@ function SwitchCard({ on }: { on: boolean }) {
 // ---------------------------------------------------------------- one provider
 
 interface ModelDraft { id: string; input: string; output: string; perSearch: string }
-interface Draft { apiKey: string; replacing: boolean; models: ModelDraft[]; unit: AiBudgetUnit; limit: string; alertAt: string }
+// shared: save a copy of the GitHub Agent's Claude API key instead of typing one (Anthropic only)
+interface Draft { apiKey: string; shared: boolean; replacing: boolean; models: ModelDraft[]; unit: AiBudgetUnit; limit: string; alertAt: string }
 
+type AgentKey = AiSearchInstall['githubAgentKey'];
 const priceText = (n: number | undefined) => (n === undefined ? '' : String(n));
-const draftOf = (c: AiProviderConfig): Draft => ({
-  apiKey: '', replacing: false,
+const draftOf = (c: AiProviderConfig, agentKey: AgentKey): Draft => ({
+  apiKey: '', shared: !!agentKey && !c.key, replacing: false,
   models: c.models.length
     ? c.models.map((m) => (m.priceSource === 'admin' && m.prices
       ? { id: m.id, input: priceText(m.prices.inputPerMTok), output: priceText(m.prices.outputPerMTok), perSearch: priceText(m.prices.perSearch) }
@@ -89,25 +91,26 @@ function inputOf(d: Draft, c: AiProviderConfig): AiProviderInput | string {
   if (!d.limit.trim() || !Number.isFinite(limit) || limit <= 0) return 'Enter a monthly budget';
   const alertAt = d.alertAt.split(/[,\s]+/).filter(Boolean).map((v) => Number(v.replace('%', '')) / 100);
   if (alertAt.some((v) => !Number.isFinite(v) || v <= 0 || v > 1)) return 'Alert thresholds are percentages from 1 to 100';
+  if (d.shared) return { useGithubAgentKey: true, models: out, budget: { unit: d.unit, limit }, alertAt };
   if (!c.configured && !d.apiKey.trim()) return 'Enter an API key';
   return { ...(d.apiKey.trim() ? { apiKey: d.apiKey.trim() } : {}), models: out, budget: { unit: d.unit, limit }, alertAt };
 }
 
-function ProviderCard({ c }: { c: AiProviderConfig }) {
+function ProviderCard({ c, agentKey }: { c: AiProviderConfig; agentKey: AgentKey }) {
   const info = AI_PROVIDERS.find((p) => p.id === c.provider)!;
   const save = useSaveAiProvider();
   const del = useDeleteAiProvider();
   const test = useTestAiProvider();
   const toast = useToast();
-  const [d, setD] = useState<Draft>(() => draftOf(c));
+  const [d, setD] = useState<Draft>(() => draftOf(c, agentKey));
   const [confirmRemove, setConfirmRemove] = useState(false);
-  useEffect(() => { setD(draftOf(c)); }, [c]);
+  useEffect(() => { setD(draftOf(c, agentKey)); }, [c, agentKey]);
   const set = (p: Partial<Draft>) => setD((x) => ({ ...x, ...p }));
   const setModel = (i: number, p: Partial<ModelDraft>) => set({ models: d.models.map((m, j) => (j === i ? { ...m, ...p } : m)) });
 
   const input = inputOf(d, c);
   const problem = typeof input === 'string' ? input : null;
-  const dirty = JSON.stringify(d) !== JSON.stringify(draftOf(c));
+  const dirty = JSON.stringify(d) !== JSON.stringify(draftOf(c, agentKey));
   const showKeyInput = !c.key || d.replacing;
   // the models the key can use once it's tested, else the ones WGO has prices for
   const keyModels = test.data?.ok ? test.data.models ?? [] : [];
@@ -116,7 +119,7 @@ function ProviderCard({ c }: { c: AiProviderConfig }) {
   const submit = () => {
     if (typeof input === 'string') return;
     save.mutate({ provider: c.provider, input }, {
-      onSuccess: () => toast({ title: `${info.label} saved`, body: input.apiKey ? `${info.label} accepted the key.` : undefined, tone: 'good' }),
+      onSuccess: () => toast({ title: `${info.label} saved`, body: input.apiKey || input.useGithubAgentKey ? `${info.label} accepted the key.` : undefined, tone: 'good' }),
       onError: (er) => toast({ title: `Couldn’t save ${info.label}`, body: (er as Error).message, tone: 'bad' }),
     });
   };
@@ -166,11 +169,21 @@ function ProviderCard({ c }: { c: AiProviderConfig }) {
           </div>
         )}
 
-        <Field label="API key" hint={`${info.keyNote ? `${info.keyNote} ` : ''}WGO checks it with ${info.label} when you save. It’s kept in AWS Secrets Manager and never shown again.`}>
+        <Field label="API key" hint={showKeyInput && d.shared
+          ? `WGO saves a copy of the GitHub Agent’s key and checks it with ${info.label}. Replacing the GitHub Agent’s key later doesn’t change this one.`
+          : `${info.keyNote ? `${info.keyNote} ` : ''}WGO checks it with ${info.label} when you save. It’s kept in AWS Secrets Manager and never shown again.`}>
           {showKeyInput ? (
-            <div className="flex gap-2">
-              <input className="field font-mono text-[12px]" type="password" autoComplete="off" placeholder={info.keyPlaceholder} value={d.apiKey} onChange={(e) => set({ apiKey: e.target.value })} />
-              {c.key && <Button variant="ghost" onClick={() => set({ apiKey: '', replacing: false })}>Keep saved key</Button>}
+            <div className="space-y-2">
+              {agentKey && (
+                <label className="flex items-center gap-2 text-[12.5px]">
+                  <input type="checkbox" checked={d.shared} onChange={(e) => { set({ shared: e.target.checked, apiKey: '' }); test.reset(); }} />
+                  Use the GitHub Agent’s Claude API key<span className="font-mono text-faint">sk-ant-…{agentKey.hint}</span>
+                </label>
+              )}
+              {(!d.shared || c.key) && <div className="flex gap-2">
+                {!d.shared && <input className="field font-mono text-[12px]" type="password" autoComplete="off" placeholder={info.keyPlaceholder} value={d.apiKey} onChange={(e) => set({ apiKey: e.target.value })} />}
+                {c.key && <Button variant="ghost" className={cn(d.shared && 'ml-auto')} onClick={() => set({ apiKey: '', shared: false, replacing: false })}>Keep saved key</Button>}
+              </div>}
             </div>
           ) : (
             <div className="flex flex-wrap items-center gap-3 rounded-lg border border-line bg-[var(--hl)] px-3 py-2 text-[12.5px]">
@@ -182,7 +195,8 @@ function ProviderCard({ c }: { c: AiProviderConfig }) {
           )}
         </Field>
         <div className="-mt-3 flex flex-wrap items-center gap-3 text-[12px]">
-          <Button size="sm" disabled={test.isPending || (!c.key && !d.apiKey.trim())} onClick={() => test.mutate({ provider: c.provider, apiKey: d.apiKey.trim() || undefined })}>{test.isPending ? 'Testing…' : 'Test the key'}</Button>
+          <Button size="sm" disabled={test.isPending || (!c.key && !d.apiKey.trim() && !d.shared)}
+            onClick={() => test.mutate({ provider: c.provider, ...(showKeyInput && d.shared ? { useGithubAgentKey: true } : { apiKey: d.apiKey.trim() || undefined }) })}>{test.isPending ? 'Testing…' : 'Test the key'}</Button>
           {test.data && (test.data.ok
             ? <span className="text-good">Works. The key can use {fmtNum(test.data.models?.length ?? 0)} models.</span>
             : <span className="text-bad">{test.data.error}</span>)}
@@ -245,8 +259,8 @@ function ProviderCard({ c }: { c: AiProviderConfig }) {
             {c.configured && (confirmRemove
               ? <><Button variant="ghost" onClick={() => setConfirmRemove(false)}>Keep</Button><Button variant="danger" disabled={del.isPending} onClick={remove}>Remove key and settings</Button></>
               : <Button variant="ghost" onClick={() => setConfirmRemove(true)}>Remove</Button>)}
-            {dirty && <Button variant="ghost" disabled={save.isPending} onClick={() => setD(draftOf(c))}>Undo</Button>}
-            <Button variant="primary" disabled={!dirty || !!problem || save.isPending} onClick={submit}>{save.isPending && d.apiKey.trim() ? 'Checking…' : 'Save'}</Button>
+            {dirty && <Button variant="ghost" disabled={save.isPending} onClick={() => setD(draftOf(c, agentKey))}>Undo</Button>}
+            <Button variant="primary" disabled={!dirty || !!problem || save.isPending} onClick={submit}>{save.isPending && (d.apiKey.trim() || d.shared) ? 'Checking…' : 'Save'}</Button>
           </span>
         </div>
       </div>

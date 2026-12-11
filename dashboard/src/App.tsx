@@ -25,6 +25,7 @@ import { GoalsPage } from './pages/Goals';
 import { SearchPage } from './pages/Search';
 import { AiSearchPage } from './pages/AiSearch';
 import { GoogleAdsPage } from './pages/GoogleAds';
+import { OutreachPage } from './pages/Outreach';
 import { RetentionPage } from './pages/Retention';
 import { FlowsPage } from './pages/Flows';
 import { SurveysPage } from './pages/Surveys';
@@ -94,6 +95,7 @@ function Authed({ email }: { email: string }) {
       case 'search': return <SearchPage />;
       case 'google-ads': return <GoogleAdsPage />;
       case 'ai-search': return <AiSearchPage />;
+      case 'outreach': return <OutreachPage />;
       case 'retention': return <RetentionPage />;
       case 'surveys': return <SurveysPage sub={sub} />;
       case 'triggers': return <TriggersPage />;

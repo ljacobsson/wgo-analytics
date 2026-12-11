@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Plus, X } from 'lucide-react';
-import type { AiAnalysis, AiProviderId, AiSearchSchedule, AiSearchSettings, AiSearchSettingsInput } from '../../api/contract';
+import { AlertTriangle, Check, Loader2, Plus, Sparkles, X } from 'lucide-react';
+import type { AiAnalysis, AiAutofill, AiAutofillCompetitor, AiProviderId, AiSearchSchedule, AiSearchSettings, AiSearchSettingsInput } from '../../api/contract';
 import { AI_PROVIDERS } from '../../api/contract';
-import { useAiAnalyses, useAiAnalysisEstimate, useAiSearchSettings, useSaveAiSearchSettings, useStartAiAnalysis } from '../../api/hooks';
+import { useAiAnalyses, useAiAnalysisEstimate, useAiAutofill, useAiSearchSettings, useSaveAiSearchSettings, useStartAiAnalysis, useStartAiAutofill } from '../../api/hooks';
 import { fmtDateTime, fmtNum, relTime } from '../../lib/format';
 import { useProject } from '../../lib/project';
 import { Button, Card, CardHeader, ErrorState, Field, Segmented, Skeleton, Switch, useToast } from '../../ui/kit';
@@ -107,6 +107,30 @@ function SetupForm({ s }: { s: AiSearchSettings }) {
   const placeless = s.available.filter((a) => AI_PROVIDERS.find((p) => p.id === a.provider)?.location === false).map((a) => a.label);
   const gone = d.models.filter((k) => !offered.some((o) => o.key === k)).map((k) => ({ key: k, label: k.replace(':', ' '), ok: false }));
 
+  // filling in with AI: the brand and competitors as typed go along; what comes back fills the form, never saves it
+  const autofill = useAiAutofill(project.id);
+  const startAutofill = useStartAiAutofill(project.id);
+  const fill = autofill.data ?? null;
+  const filling = !!fill && (fill.status === 'queued' || fill.status === 'running');
+  const [shownFill, setShownFill] = useState<string | null>(null);
+  useEffect(() => { if (filling) setShownFill(fill.id); }, [filling, fill?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const cannotFill = !s.installEnabled ? 'AI search is off for this WGO' : !s.available.length ? 'No AI provider can be asked' : null;
+  const askFill = () => startAutofill.mutate(
+    { brand: d.brand.trim(), domains: listOf(d.domains), competitors: d.competitors.map((c) => c.name.trim()).filter(Boolean) },
+    { onSuccess: (r) => setShownFill(r.id), onError: (er) => toast({ title: 'Couldn’t fill in with AI', body: (er as Error).message, tone: 'bad' }) },
+  );
+  const useBrand = (b: NonNullable<AiAutofill['brand']>) => set({
+    ...(b.name ? { brand: b.name } : {}), ...(b.aliases.length ? { aliases: b.aliases.join(', ') } : {}),
+    ...(b.domains.length ? { domains: b.domains.join(', ') } : {}), ...(b.description ? { description: b.description } : {}),
+  });
+  const addCompetitors = (cs: AiAutofillCompetitor[]) => {
+    const have = new Set(d.competitors.map((c) => c.name.trim().toLowerCase()));
+    const fresh = cs.filter((c) => !have.has(c.name.toLowerCase())).map((c) => ({ name: c.name, aliases: c.aliases.join(', '), domains: c.domains.join(', ') }));
+    // an empty row left from "Add a competitor" is filled first
+    const kept = d.competitors.filter((c) => c.id || c.name.trim() || c.aliases.trim() || c.domains.trim());
+    set({ competitors: [...kept, ...fresh].slice(0, 20) });
+  };
+
   return (
     <div className="max-w-[920px] space-y-4">
       <Card>
@@ -125,7 +149,13 @@ function SetupForm({ s }: { s: AiSearchSettings }) {
       </Card>
 
       <Card>
-        <CardHeader title="What to look for" sub="An answer mentions the brand when it has the name, an alias or a domain as a whole word, in any case." />
+        <CardHeader title="What to look for" sub="An answer mentions the brand when it has the name, an alias or a domain as a whole word, in any case."
+          right={<Button size="sm" disabled={!!cannotFill || filling || startAutofill.isPending} title={cannotFill ?? 'Looks the brand up on the web and suggests its details and competitors'} onClick={askFill}>
+            {filling || startAutofill.isPending ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}Fill in with AI
+          </Button>} />
+        {fill && fill.id === shownFill && (
+          <AutofillPanel fill={fill} d={d} onUseBrand={useBrand} onAdd={addCompetitors} onClose={() => setShownFill(null)} />
+        )}
         <div className="grid gap-4 px-4 pb-4 sm:grid-cols-2">
           <Field label="Brand"><input className="field" value={d.brand} maxLength={100} placeholder="Acme Ceramics" onChange={(e) => set({ brand: e.target.value })} /></Field>
           <Field label="Other names" hint="Separated by commas, e.g. a short name or an old one."><input className="field" value={d.aliases} placeholder="Acme" onChange={(e) => set({ aliases: e.target.value })} /></Field>
@@ -324,5 +354,77 @@ function AnalysesCard({ s, dirty }: { s: AiSearchSettings; dirty: boolean }) {
         )}
       </div>
     </Card>
+  );
+}
+
+/** What filling in with AI found: the brand's details to use, and competitors to add to the form. */
+function AutofillPanel({ fill, d, onUseBrand, onAdd, onClose }: {
+  fill: AiAutofill; d: Draft; onUseBrand: (b: NonNullable<AiAutofill['brand']>) => void; onAdd: (cs: AiAutofillCompetitor[]) => void; onClose: () => void;
+}) {
+  const listed = new Set(d.competitors.map((c) => c.name.trim().toLowerCase()));
+  const b = fill.brand;
+  const brandUsed = !!b && (!b.name || d.brand === b.name) && (!b.description || d.description === b.description)
+    && (!b.aliases.length || d.aliases === b.aliases.join(', ')) && (!b.domains.length || d.domains === b.domains.join(', '));
+  const open = fill.competitors.filter((c) => !listed.has(c.name.toLowerCase()));
+  const full = d.competitors.filter((c) => c.name.trim()).length >= 20;
+  const host = (u: string) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return u; } };
+
+  return (
+    <div className="mx-4 mb-4 rounded-lg border border-line bg-[var(--hl)] text-[12.5px]">
+      <div className="flex items-start gap-3 px-3.5 py-2.5">
+        <p className="min-w-0 flex-1 text-muted">
+          {fill.status === 'queued' || fill.status === 'running'
+            ? <span className="inline-flex items-center gap-1.5"><Loader2 size={13} className="animate-spin" />Asking {fill.label} with web search. This takes up to a minute.</span>
+            : fill.status === 'failed' ? <span className="text-bad">{fill.error ?? 'It didn’t work.'} </span>
+              : <>Found with {fill.label} and web search{fill.costUsd != null ? `, for about ${fineUsd(fill.costUsd)}` : ''}. Check it, then save the settings: nothing is saved until you do.</>}
+        </p>
+        <button className="shrink-0 cursor-pointer rounded p-0.5 text-faint hover:text-fg" aria-label="Close" onClick={onClose}><X size={14} /></button>
+      </div>
+      {fill.status === 'done' && (
+        <div className="divide-y divide-line border-t border-line">
+          {b && (
+            <div className="flex flex-wrap items-start gap-x-4 gap-y-2 px-3.5 py-3">
+              <div className="min-w-0 flex-1 space-y-1">
+                <div><span className="font-medium">{b.name || d.brand}</span>
+                  {b.aliases.length > 0 && <span className="text-muted">, also {b.aliases.join(', ')}</span>}
+                  {b.domains.length > 0 && <span className="ml-2 font-mono text-[11.5px] text-faint">{b.domains.join(', ')}</span>}
+                </div>
+                {b.description && <p className="text-muted">{b.description}</p>}
+              </div>
+              {brandUsed
+                ? <span className="inline-flex items-center gap-1 text-[12px] text-good"><Check size={13} />In the form</span>
+                : <Button size="sm" onClick={() => onUseBrand(b)}>Use for the brand</Button>}
+            </div>
+          )}
+          {fill.competitors.length > 0 ? (
+            <div className="px-3.5 py-3">
+              <div className="mb-2 flex items-center justify-between gap-3">
+                <span className="font-medium">Competitors</span>
+                {open.length > 1 && <Button size="sm" variant="ghost" disabled={full} onClick={() => onAdd(open)}><Plus size={13} />Add all {open.length}</Button>}
+              </div>
+              <ul className="space-y-2">
+                {fill.competitors.map((c) => (
+                  <li key={c.name} className="flex items-start gap-3">
+                    <div className="min-w-0 flex-1">
+                      <span>{c.name}</span>
+                      {c.domains.length > 0 && <span className="ml-2 font-mono text-[11.5px] text-faint">{c.domains.join(', ')}</span>}
+                      {c.why && <p className="text-[12px] text-muted">{c.why}</p>}
+                    </div>
+                    {listed.has(c.name.toLowerCase())
+                      ? <span className="inline-flex shrink-0 items-center gap-1 text-[12px] text-good"><Check size={13} />Added</span>
+                      : <Button size="sm" variant="ghost" className="shrink-0" disabled={full} onClick={() => onAdd([c])}><Plus size={13} />Add</Button>}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : <p className="px-3.5 py-3 text-muted">No competitors found besides the ones listed.</p>}
+          {fill.sources.length > 0 && (
+            <p className="px-3.5 py-2 text-[11.5px] text-faint">
+              Sources: {fill.sources.map((u, i) => <span key={u}>{i > 0 && ', '}<a className="hover:text-accent hover:underline" href={u} target="_blank" rel="noreferrer noopener">{host(u)}</a></span>)}
+            </p>
+          )}
+        </div>
+      )}
+    </div>
   );
 }

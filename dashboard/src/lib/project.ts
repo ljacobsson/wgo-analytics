@@ -7,7 +7,7 @@ export const useProject = () => useContext(ProjectCtx);
 /** Sidebar sections, in order. The first one has no heading. */
 export const NAV_GROUPS = ['Home', 'Behavior', 'Conversion', 'Reliability', 'Observability', 'Connect'] as const;
 export type NavGroup = (typeof NAV_GROUPS)[number];
-export interface PageDef { id: string; label: string; group: NavGroup; key: string; icon: string }
+export interface PageDef { id: string; label: string; group: NavGroup; key: string; icon: string } // key: '' for no g-shortcut
 export const PAGES: PageDef[] = [
   { id: 'overview', label: 'Overview', group: 'Home', key: 'o', icon: 'overview' },
   { id: 'live', label: 'Live', group: 'Home', key: 'l', icon: 'live' },
@@ -20,6 +20,7 @@ export const PAGES: PageDef[] = [
   { id: 'search', label: 'Google Search', group: 'Conversion', key: 'k', icon: 'search' },
   { id: 'google-ads', label: 'Google Ads', group: 'Conversion', key: 'i', icon: 'google-ads' },
   { id: 'ai-search', label: 'AI search', group: 'Conversion', key: 'j', icon: 'ai-search' },
+  { id: 'outreach', label: 'Outreach', group: 'Conversion', key: '', icon: 'outreach' }, // every letter is taken: no g-shortcut
   { id: 'retention', label: 'Retention', group: 'Conversion', key: 'b', icon: 'retention' },
   { id: 'surveys', label: 'Surveys', group: 'Conversion', key: 'y', icon: 'surveys' },
   { id: 'site-review', label: 'Site review', group: 'Conversion', key: 'w', icon: 'site-review' },

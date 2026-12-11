@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Activity, BellRing, Pencil, Play, Plus, Trash2 } from 'lucide-react';
 import type { Filter, UptimeCheck, UptimeCheckInput } from '../api/contract';
 import { getConfig } from '../api/config';
-import { useDeleteUptime, useRunUptime, useSaveUptime, useUptime, useUptimeResults } from '../api/hooks';
+import { useDeleteUptime, useRunUptime, useSaveUptime, useSite, useUptime, useUptimeResults } from '../api/hooks';
 import { TimeChart } from '../charts/TimeChart';
 import { cn, fmtDateTime, fmtMs, fmtTime, relTime } from '../lib/format';
 import { useProject } from '../lib/project';
@@ -59,7 +59,8 @@ function Strip({ values, range, height = 28 }: { values: Array<number | null>; r
 
 const pct = (v: number | null) => (v === null ? '–' : `${(v * 100).toFixed(v >= 0.99995 ? 0 : v >= 0.999 ? 2 : 1)}%`);
 
-function CheckDialog({ open, initial, onClose }: { open: boolean; initial: UptimeCheck | null; onClose: () => void }) {
+/** A new check starts on the project's public site (ProjectSite.origin), named after its host. */
+function CheckDialog({ open, initial, suggest, onClose }: { open: boolean; initial: UptimeCheck | null; suggest: string | null; onClose: () => void }) {
   const { project } = useProject();
   const save = useSaveUptime(project.id);
   const toast = useToast();
@@ -76,7 +77,8 @@ function CheckDialog({ open, initial, onClose }: { open: boolean; initial: Uptim
   useEffect(() => {
     if (!open) return;
     setError('');
-    setName(initial?.name ?? ''); setUrl(initial?.url ?? ''); setMethod(initial?.method ?? 'GET');
+    const host = (() => { try { return suggest ? new URL(suggest).hostname.replace(/^www\./, '') : ''; } catch { return ''; } })();
+    setName(initial?.name ?? host); setUrl(initial?.url ?? suggest ?? ''); setMethod(initial?.method ?? 'GET');
     const e = initial?.expect ?? '2xx';
     setExpect(e === '2xx' || e === '3xx' ? e : 'exact'); setExact(e === '2xx' || e === '3xx' ? '200' : e);
     setKeyword(initial?.keyword ?? ''); setIntervalS(initial?.intervalSeconds ?? 300); setTimeoutS((initial?.timeoutMs ?? 10000) / 1000);
@@ -217,9 +219,13 @@ export function UptimePage() {
   const { project } = useProject();
   const { range } = useTime();
   const checks = useUptime(project.id, range);
+  const site = useSite(project.id);
   const [openId, setOpenId] = useState<string | null>(null);
   const [dialog, setDialog] = useState<{ open: boolean; c: UptimeCheck | null }>({ open: false, c: null });
   const open = checks.data?.find((c) => c.id === openId) ?? null;
+  // suggest the site until a check already covers it
+  const origin = site.data?.origin ?? null;
+  const suggest = origin && !checks.data?.some((c) => c.url.toLowerCase().startsWith(origin.toLowerCase())) ? origin : null;
 
   if (checks.isError) return <ErrorState error={checks.error} retry={() => checks.refetch()} />;
   const add = <Button variant="primary" className="shrink-0" onClick={() => setDialog({ open: true, c: null })}><Plus size={15} />Add check</Button>;
@@ -249,7 +255,7 @@ export function UptimePage() {
           ))}
       </Card>
       <CheckDrawer check={open} range={range} onClose={() => setOpenId(null)} onEdit={(c) => setDialog({ open: true, c })} />
-      <CheckDialog open={dialog.open} initial={dialog.c} onClose={() => setDialog({ open: false, c: null })} />
+      <CheckDialog open={dialog.open} initial={dialog.c} suggest={suggest} onClose={() => setDialog({ open: false, c: null })} />
     </div>
   );
 }

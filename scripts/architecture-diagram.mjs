@@ -39,6 +39,8 @@ const ICONS = {
   users: 'resource/Users.svg',
   chat: 'resource/Chat.svg',
   git: 'resource/GitRepository.svg',
+  globe: 'resource/Globe.svg',
+  phone: 'resource/Mobileclient.svg',
   cloudLogo: 'architecture-group/AWSCloudlogo.svg',
   cloudfront: 'architecture-service/AmazonCloudFront.svg',
   apigw: 'architecture-service/AmazonAPIGateway.svg',
@@ -51,7 +53,7 @@ const ICONS = {
   eventbridge: 'architecture-service/AmazonEventBridge.svg',
   bedrock: 'architecture-service/AmazonBedrock.svg',
 };
-const GLYPHS = new Set(['client', 'servers', 'users', 'chat', 'git']); // single-colour resource icons, recoloured per theme
+const GLYPHS = new Set(['client', 'servers', 'users', 'chat', 'git', 'globe', 'phone']); // single-colour resource icons, recoloured per theme
 
 function icon(name, x, y, size, t) {
   let svg = readFileSync(join(iconDir, ICONS[name]), 'utf8').replace(/<title>.*?<\/title>/s, '');
@@ -61,13 +63,14 @@ function icon(name, x, y, size, t) {
 
 // ------------------------------------------------------------------ layout grid
 const X = [96, 256, 396, 526, 656, 786, 916, 1070, 1250, 1410, 1600];
-const Y = { top: 76, live: 160, web: 290, mid: 370, otlp: 450, maint: 548, low: 680, band: 880, bottom: 1004 };
+const Y = { top: 76, live: 160, web: 290, mid: 370, otlp: 450, maint: 548, low: 680, band: 880, bottom: 1024, ai: 1084 };
 const S = 52; // icon size
-const W = 1710, H = 1056;
+const W = 1710, H = 1222;
 const LINE = 17; // label line height
 // vertical edge lanes between columns
 const LANE = { toApi: 326, toQueues: 465, toData: 988, toDsql: 1150, toAgents: 1164 };
 const AGENTS_ROW = 796; // horizontal lane from the API Lambdas down to the agents
+const OUT_LANE = 1530; // vertical lane from the agents to GitHub and Buffer
 
 // label lines: [bold title, ...grey sub-lines]
 const nodes = [
@@ -75,7 +78,9 @@ const nodes = [
   { id: 'otel', icon: 'servers', x: X[0], y: Y.otlp, label: ['Your services', 'any OpenTelemetry SDK'] },
   { id: 'notify', icon: 'chat', x: X[0], y: Y.band, label: ['Slack · webhooks', 'alerts'] },
   { id: 'readers', icon: 'users', x: X[10], y: Y.mid, label: ['You and your team', 'dashboard · widget', 'kiosks · AI via MCP'] },
-  { id: 'github', icon: 'git', x: X[10], y: Y.band, label: ['GitHub', 'draft pull requests'] },
+  { id: 'github', icon: 'git', x: X[10], y: 820, label: ['GitHub', 'draft pull requests'] },
+  { id: 'buffer', icon: 'phone', x: X[10], y: 950, label: ['Buffer', 'social posts'] },
+  { id: 'assistants', icon: 'globe', x: X[10], y: Y.ai, label: ['AI assistants', 'ChatGPT · Gemini · Claude'] },
 
   { id: 'static', icon: 's3', x: X[1], y: Y.live, label: ['S3', 'dashboard + SDK'] },
   { id: 'cf', icon: 'cloudfront', x: X[1], y: Y.mid, label: ['CloudFront', 'your domain', 'geo at the edge'] },
@@ -105,7 +110,12 @@ const nodes = [
   { id: 'monitor', icon: 'lambda', x: X[3], y: Y.band, label: ['Monitor', 'every minute'], badge: 'eventbridge' },
   { id: 'uptime', icon: 'lambda', x: X[4], y: Y.band, label: ['Uptime checks', 'every minute'], badge: 'eventbridge' },
   { id: 'bedrock', icon: 'bedrock', x: X[5], y: Y.band, label: ['Bedrock', 'Claude'] },
-  { id: 'agents', icon: 'lambda', x: X[6], y: Y.band, label: ['AI agents', 'GitHub Agent', 'site reviews', 'Google Ads plans'] },
+  { id: 'agents', icon: 'lambda', x: X[6], y: Y.band, label: ['AI agents', 'GitHub Agent', 'site reviews', 'Google Ads plans', 'outreach posts'] },
+  // headless Chromium: Lighthouse audits and homepage screenshots (two functions on the same schedule)
+  { id: 'lighthouse', icon: 'lambda', x: X[3], y: Y.ai, label: ['Lighthouse', 'screenshots', 'every 15 min'], badge: 'eventbridge' },
+  // AI search: one queued message per question, asked of one provider model
+  { id: 'aiq', icon: 'sqs', x: X[4], y: Y.ai, label: ['SQS', 'AI search questions'] },
+  { id: 'aisearch', icon: 'lambda', x: X[5], y: Y.ai, label: ['AI search', 'two at a time'] },
 ];
 const N = Object.fromEntries(nodes.map((n) => [n.id, n]));
 const half = S / 2;
@@ -155,10 +165,15 @@ const edges = [
 
   { pts: [L(N.monitor), R(N.notify)], dashed: true, label: ['threshold · anomaly alerts', 318, Y.band] },
   { pts: [T(N.uptime), B(N.trigger)], dashed: true },
+  // one trunk out of the monitor: scheduled AI search questions branch off to the queue
   { pts: [B(N.monitor), [N.monitor.x, Y.bottom], [N.agents.x, Y.bottom], B(N.agents)], inGroup: true,
-    label: ['automatic runs, scheduled reviews', (N.monitor.x + N.agents.x) / 2, Y.bottom] },
+    label: ['automatic and scheduled runs', (N.aiq.x + N.agents.x) / 2, Y.bottom] },
+  { pts: [B(N.monitor), [N.monitor.x, Y.bottom], [N.aiq.x, Y.bottom], T(N.aiq)] },
+  { pts: [R(N.aiq), L(N.aisearch)] },
+  { pts: [R(N.aisearch), L(N.assistants)], label: ['asks each question', 1240, Y.ai] },
   { pts: [L(N.agents), R(N.bedrock)] },
-  { pts: [R(N.agents), L(N.github)] },
+  { pts: [R(N.agents), [OUT_LANE, N.agents.y], [OUT_LANE, N.github.y], L(N.github)] },
+  { pts: [R(N.agents), [OUT_LANE, N.agents.y], [OUT_LANE, N.buffer.y], L(N.buffer)] },
 ];
 
 // ------------------------------------------------------------------ rendering

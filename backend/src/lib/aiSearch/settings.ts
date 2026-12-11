@@ -65,7 +65,7 @@ function inputOf(r: Row): Input {
 }
 
 /** The project's site host, the default domain. */
-async function siteHost(pid: string): Promise<string | null> {
+export async function siteHost(pid: string): Promise<string | null> {
   const origin = await siteOrigin(pid);
   try {
     return origin ? new URL(origin).hostname.replace(/^www\./, '') : null;
@@ -122,7 +122,7 @@ function list<T>(v: unknown, what: string, max: number, each: (x: unknown) => T)
 }
 
 /** A host name from a domain or URL: "https://www.Example.com/x" → "www.example.com". */
-function domain(v: unknown): string {
+export function domain(v: unknown): string {
   const raw = typeof v === 'string' ? v.trim() : '';
   let host = '';
   try {

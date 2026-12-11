@@ -261,6 +261,16 @@ d('Google Ads (PostgreSQL)', async () => {
     expect(ads.searches.filter((x) => x.t.customerId === CLIENT).every((x) => x.t.loginCustomerId === MANAGER)).toBe(true);
   });
 
+  it('outreach reads each campaign’s landing page from the raw events (lib/outreachTopics.ts)', async () => {
+    const { seam } = await import('../src/lib/outreachTopics');
+    const d = (await seam.ads(pid, now))!;
+    expect(d.campaigns.map((c) => c.id).sort()).toEqual(['101', '102', '103']);
+    // by id and by name; the gclid-only visit can't be matched to a campaign
+    expect(d.landings.sort((a, b) => a.campaignId.localeCompare(b.campaignId))).toEqual([
+      { campaignId: '101', path: '/lamps', visits: 2 }, { campaignId: '102', path: '/lamps', visits: 1 },
+    ]);
+  });
+
   it('adds campaign tags to the account\'s final URL suffix', async () => {
     ads.suffix = 'src=ads';
     await call('POST', ga('tagging'));

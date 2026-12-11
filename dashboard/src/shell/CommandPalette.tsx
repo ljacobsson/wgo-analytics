@@ -27,7 +27,7 @@ export function CommandPalette({ open, onClose, toggleTheme }: { open: boolean; 
   useEffect(() => { if (open) { setQ(''); setIdx(0); setTimeout(() => inputRef.current?.focus(), 10); } }, [open]);
 
   const cmds = useMemo<Cmd[]>(() => [
-    ...PAGES.map((p) => ({ id: 'p-' + p.id, label: `Go to ${p.label}`, group: 'Pages', icon: <PageIcon id={p.id} size={15} />, hint: `g ${p.key}`, run: () => navigate(pageHref(project.id, p.id, route.params)) })),
+    ...PAGES.map((p) => ({ id: 'p-' + p.id, label: `Go to ${p.label}`, group: 'Pages', icon: <PageIcon id={p.id} size={15} />, hint: p.key ? `g ${p.key}` : undefined, run: () => navigate(pageHref(project.id, p.id, route.params)) })),
     { id: 'p-settings', label: 'Go to Settings', group: 'Pages', icon: <PageIcon id="settings" size={15} />, hint: 'g s', run: () => navigate(pageHref(project.id, 'settings', route.params)) },
     { id: 'p-get-started', label: 'Get started: what to set up next', group: 'Pages', icon: <PageIcon id="get-started" size={15} />, run: () => navigate(pageHref(project.id, 'get-started', route.params)) },
     { id: 'p-kiosks', label: 'Kiosks: show the dashboard on a TV', group: 'Pages', icon: <PageIcon id="kiosks" size={15} />, run: () => navigate(pageHref(project.id, 'kiosks', route.params)) },

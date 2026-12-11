@@ -28,12 +28,8 @@ export function chargeOf(r: ProviderRow, model: string, usage: SearchUsage): Cha
 
 export type Refusal = 'budget' | 'cap' | 'provider_off' | 'project_off';
 
-/**
- * Hold `c` of the provider budget and the project cap for one call. Lifts a budget or cap suspension left from an
- * earlier month. Refused: `budget` (the provider budget can't fit it: the provider is suspended for every project),
- * `cap` (the project's cap: the project is suspended), or the provider or project was turned off meanwhile.
- */
-export async function reserve(pid: string, provider: string, c: Charge, now: number): Promise<Refusal | null> {
+/** Hold `c` of the provider's budget only (reserve() adds the project cap). */
+export async function reserveProvider(provider: string, c: Charge, now: number): Promise<'budget' | 'provider_off' | null> {
   const month = monthOf(now), start = monthStart(now);
   const held = await execute(
     `UPDATE ai_search_providers
@@ -53,6 +49,18 @@ export async function reserve(pid: string, provider: string, c: Charge, now: num
     await suspendProvider(provider, 'budget');
     return 'budget';
   }
+  return null;
+}
+
+/**
+ * Hold `c` of the provider budget and the project cap for one call. Lifts a budget or cap suspension left from an
+ * earlier month. Refused: `budget` (the provider budget can't fit it: the provider is suspended for every project),
+ * `cap` (the project's cap: the project is suspended), or the provider or project was turned off meanwhile.
+ */
+export async function reserve(pid: string, provider: string, c: Charge, now: number): Promise<Refusal | null> {
+  const month = monthOf(now), start = monthStart(now);
+  const refused = await reserveProvider(provider, c, now);
+  if (refused) return refused;
   const capped = await execute(
     `UPDATE ai_search_settings
         SET month = $2,

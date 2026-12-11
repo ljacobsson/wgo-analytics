@@ -4,6 +4,7 @@ import { allowlistMessage, emailAllowed } from './allowlist';
 import { devTrafficOf, forgetDevHosts, parseDevTraffic } from './devTraffic';
 import { HttpError } from './http';
 import { query } from './db';
+import { putSecret } from './installSettings';
 import { DEFAULT_RETENTION_DAYS, effectiveRetention, forgetRetention, maxRetentionDays } from './retention';
 
 const KEY_ALPHABET = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
@@ -209,6 +210,7 @@ export const PROJECT_CONFIG_TABLES = [
   'project_members', 'kiosks', 'triggers', 'integrations', 'saved_views', 'goals', 'click_aliases', 'topology_groups', 'topology_hidden', 'recording_settings',
   'error_suppressions', 'budgets', 'destinations', 'slack_workspaces', 'dashboards', 'fix_settings', 'fix_repos', 'surveys',
   'search_console', 'lighthouse_settings', 'lighthouse_pages', 'lighthouse_reports', 'ai_search_settings', 'ai_search_prompts',
+  'buffer_connections', 'outreach_settings', 'outreach_batches', 'outreach_posts',
 ] as const;
 
 /**
@@ -220,7 +222,10 @@ export async function deleteProject(email: string, projectId: string): Promise<v
   const p = await requireOwner(email, projectId);
   await query('INSERT INTO deleted_projects (id) VALUES ($1) ON CONFLICT (id) DO NOTHING', [projectId]);
   await query('DELETE FROM projects WHERE id = $1', [projectId]);
+  const [buffer] = await query('SELECT 1 FROM buffer_connections WHERE project_id = $1', [projectId]);
   for (const table of PROJECT_CONFIG_TABLES) await query(`DELETE FROM ${table} WHERE project_id = $1`, [projectId]);
+  // the project's Buffer API key (lib/outreach.ts); the project is already gone, so a failure here only leaves the secret
+  if (buffer) await putSecret(`buffer/${projectId}`, null, email).catch((err) => console.warn('deleteProject: could not delete the Buffer key', err));
   keyCache.delete(p.writeKey);
   forgetRetention(projectId);
 }

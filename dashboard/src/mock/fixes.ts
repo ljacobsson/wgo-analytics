@@ -179,6 +179,9 @@ const adminConfig = (): FixAgentConfig => {
   try { return JSON.parse(localStorage.getItem(ADMIN_KEY) ?? '') as FixAgentConfig; } catch { return { provider: 'bedrock', modelId: MODELS[0].modelId, effort: 'high', apiKey: null, updatedBy: null, updatedAt: null }; }
 };
 
+/** The GitHub Agent's saved Claude API key's last 4 characters (AI search's Anthropic can copy it). */
+export const fixAgentKeyHint = () => adminConfig().apiKey?.hint ?? null;
+
 export function fixAdminApi(method: string, body: unknown, email: string, projects: Array<{ id: string; name: string }>, admin: boolean): FixAgentAdmin {
   if (!admin) throw new FixMockError(403, 'Only admins can see what the install costs and manage budgets');
   let c = adminConfig();

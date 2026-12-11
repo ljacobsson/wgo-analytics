@@ -23,6 +23,7 @@ import * as AISG from '../lib/aiSearch/suggest';
 import * as AIA from '../lib/aiSearch/analysis';
 import * as AIO from '../lib/aiSearch/opportunities';
 import * as AICS from '../lib/aiSearch/competitorScan';
+import * as AIAF from '../lib/aiSearch/autofill';
 import * as AICC from '../lib/aiSearch/competitorCrawl';
 import * as GH from '../lib/github';
 import * as DB from '../lib/dashboards';
@@ -44,6 +45,9 @@ import * as SV from '../lib/surveys';
 import * as GG from '../lib/google';
 import * as GSC from '../lib/searchConsole';
 import * as ADS from '../lib/googleAds/connection';
+import * as OUT from '../lib/outreach';
+import * as OUTB from '../lib/outreachBuilder';
+import * as OUTP from '../lib/outreachPosts';
 import * as ADP from '../lib/googleAds/plans';
 import * as ADR from '../lib/googleAds/report';
 
@@ -401,6 +405,28 @@ async function route(method: string, parts: string[], q: Q, email: string, event
     throw new HttpError(405, 'Method not allowed');
   }
 
+  // Outreach (lib/outreach.ts): owners connect Buffer and pick the channels; any member sees the setup and channels
+  if (sub === 'outreach') {
+    const project = await P.getProject(email, pid); // authorization: caller must be a member
+    const [what, id, action] = rest;
+    if (!what && method === 'GET') return OUT.setup(project);
+    if (what === 'channels' && method === 'GET') return OUT.channels(pid, q.refresh === '1');
+    if (what === 'posts' && !id && method === 'GET') return OUTP.getState(pid);
+    if (what === 'posts' && id === 'suggest' && method === 'POST') return OUTP.startBatch(pid, email);
+    if (what === 'pages' && method === 'GET') return OUTB.pagesOverview(pid);
+    if (what === 'angles' && method === 'POST') return OUTB.startAngles(pid, email, jsonBody(event));
+    if (what === 'compose' && method === 'POST') return OUTB.startCompose(pid, email, jsonBody(event));
+    if (what === 'batches' && id && method === 'GET') return OUTP.getBatch(pid, id);
+    if (project.role !== 'owner') throw new HttpError(403, 'Only project owners can do that');
+    if (what === 'posts' && id && !action && method === 'PATCH') return OUTP.editPost(pid, id, email, jsonBody(event));
+    if (what === 'posts' && id && action === 'send' && method === 'POST') return OUTP.sendPost(pid, id, email);
+    if (what === 'posts' && id && action === 'dismiss' && method === 'POST') return OUTP.dismissPost(pid, id, email);
+    if (!what && method === 'PATCH') return OUT.saveSettings(project, email, jsonBody(event));
+    if (what === 'buffer' && method === 'PUT') return OUT.connect(project, email, jsonBody(event));
+    if (what === 'buffer' && method === 'DELETE') return OUT.disconnect(project, email);
+    throw new HttpError(405, 'Method not allowed');
+  }
+
   if (sub === 'search') {
     const project = await P.getProject(email, pid); // authorization: caller must be a member
     const [what] = rest;
@@ -474,6 +500,7 @@ async function route(method: string, parts: string[], q: Q, email: string, event
       if (what === 'opportunities' && id === 'check' && !action && method === 'POST') return AIO.checkNow(pid);
       if (what === 'competitor-suggestions' && id && action === 'accept' && method === 'POST') return AICS.acceptCompetitorSuggestion(pid, id, email);
       if (what === 'competitor-suggestions' && id && action === 'dismiss' && method === 'POST') return AICS.dismissCompetitorSuggestion(pid, id, email);
+      if (what === 'autofill' && !id && method === 'POST') return AIAF.startAutofill(pid, email, jsonBody(event));
       if (what === 'competitor-crawls' && !id && method === 'POST') return AICC.startCompetitorCrawl(pid, email, jsonBody(event) as Record<string, unknown> | null);
       throw new HttpError(405, 'Method not allowed');
     }
@@ -493,6 +520,7 @@ async function route(method: string, parts: string[], q: Q, email: string, event
     if (what === 'opportunities' && id === 'status' && !action) return AIO.status(pid);
     if (what === 'competitor-suggestions' && !id) return AICS.getCompetitorSuggestions(pid);
     if (what === 'competitor-crawls' && !id) return AICC.listCompetitorCrawls(pid);
+    if (what === 'autofill' && !id) return AIAF.getAutofill(pid);
     throw new HttpError(405, 'Method not allowed');
   }
 
@@ -535,7 +563,7 @@ export async function handler(event: APIGatewayProxyEventV2WithJWTAuthorizer): P
     const result = await route(event.requestContext.http.method, parts, event.queryStringParameters ?? {}, email, event);
     // reads may be reused by the browser for 5 s; these pages refetch right after a change (or show runs as they
     // go), and a cached copy would show the state from before it
-    const live = parts[1] === 'projects' && ['site-review', 'google-ads', 'lighthouse', 'ai-search'].includes(parts[3]);
+    const live = parts[1] === 'projects' && ['site-review', 'google-ads', 'lighthouse', 'ai-search', 'outreach'].includes(parts[3]);
     return json(200, result, { 'cache-control': live ? 'no-store' : 'private, max-age=5' });
   } catch (err) {
     return handleError(err);

@@ -188,18 +188,20 @@ describe('MCP bearer auth', () => {
     const search = msg.result.tools.find((t: { name: string }) => t.name === 'query_measures');
     expect(JSON.stringify(search.inputSchema)).toMatch(/aiSource \(visit-level: the AI assistant.*chatgpt, claude/);
     expect(JSON.stringify(search.inputSchema)).toContain('pageviewAiSource');
-    // the only tools that write create a project, name a click target, define goals, surveys, triggers and destinations, upload source maps, start agents and audits, pin Lighthouse URLs, decide on suggested competitors, mark site findings or file GDPR requests, and they're marked as such
+    // the only tools that write create a project, name a click target, define goals, surveys, triggers and destinations, upload source maps, start agents and audits, pin Lighthouse URLs, decide on suggested competitors, mark site findings, write, edit and send outreach posts or file GDPR requests, and they're marked as such
     const writes = msg.result.tools.filter((t: { annotations?: { readOnlyHint?: boolean } }) => !t.annotations?.readOnlyHint);
     expect(writes.map((t: { name: string }) => t.name).sort()).toEqual([
       'add_dashboard_tile', 'create_dashboard', 'create_destination', 'create_goal', 'create_project', 'create_survey', 'create_trigger', 'decide_competitor_suggestion', 'delete_dashboard', 'delete_destination',
-      'delete_goal', 'delete_survey', 'delete_trigger', 'erase_user', 'pin_lighthouse_url', 'run_lighthouse', 'set_click_alias', 'start_ai_visibility_check', 'start_competitor_crawl', 'start_fix_run', 'start_google_ads_plan', 'start_site_review', 'test_trigger', 'update_dashboard', 'update_goal',
-      'update_site_findings', 'update_survey', 'update_trigger', 'upload_sourcemaps',
+      'delete_goal', 'delete_survey', 'delete_trigger', 'dismiss_outreach_post', 'edit_outreach_post', 'erase_user', 'pin_lighthouse_url', 'run_lighthouse', 'send_outreach_post', 'set_click_alias', 'start_ai_visibility_check',
+      'start_competitor_crawl', 'start_fix_run', 'start_google_ads_plan', 'start_site_review', 'suggest_outreach_angles', 'suggest_outreach_posts', 'test_trigger', 'update_dashboard', 'update_goal',
+      'update_site_findings', 'update_survey', 'update_trigger', 'upload_sourcemaps', 'write_outreach_posts',
     ]);
     expect(names).toEqual(expect.arrayContaining(['get_topology', 'list_competitor_crawls']));
-    expect(msg.result.tools).toHaveLength(80);
+    expect(msg.result.tools).toHaveLength(88);
     const hints = (name: string) => writes.find((t: { name: string }) => t.name === name).annotations;
     expect(hints('set_click_alias')).toMatchObject({ destructiveHint: false, idempotentHint: true });
     expect(hints('erase_user')).toMatchObject({ destructiveHint: true, idempotentHint: true });
+    expect(hints('send_outreach_post')).toMatchObject({ destructiveHint: false, openWorldHint: true });
     expect(hints('create_project')).toMatchObject({ destructiveHint: false, idempotentHint: false });
     expect(hints('create_goal')).toMatchObject({ destructiveHint: false, idempotentHint: false });
     expect(hints('update_goal')).toMatchObject({ destructiveHint: false, idempotentHint: true });

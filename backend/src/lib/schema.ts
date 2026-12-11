@@ -922,6 +922,26 @@ export const SCHEMA_STATEMENTS: string[] = [
      updated_by text,
      updated_at timestamptz NOT NULL DEFAULT now()
    )`,
+  // filling in a project's AI search Setup with one provider's web search answer (lib/aiSearch/autofill.ts): input
+  // {brand, domains, competitors}; result {brand, competitors, sources}; reserved/reserved_usd: what the call holds of
+  // the provider budget and the project cap until it's settled
+  `CREATE TABLE IF NOT EXISTS ai_search_autofills (
+     project_id uuid NOT NULL,
+     id uuid NOT NULL,
+     status text NOT NULL,
+     provider text NOT NULL,
+     model text NOT NULL,
+     input jsonb NOT NULL,
+     result jsonb,
+     error text,
+     reserved double precision,
+     reserved_usd double precision,
+     cost_usd double precision,
+     created_by text NOT NULL,
+     created_at timestamptz NOT NULL DEFAULT now(),
+     finished_at timestamptz,
+     PRIMARY KEY (project_id, id)
+   )`,
   // one row per provider the install has a key for (admins). The key is in Secrets Manager (ai-search/<provider>), only
   // its last 4 characters here. A monthly budget is required: budget_limit in budget_unit ('usd' or 'tokens'), with
   // month_used its ledger for `month` (YYYY-MM UTC); alerts_sent: the alert_at shares already notified that month.
@@ -1118,4 +1138,96 @@ export const SCHEMA_STATEMENTS: string[] = [
      hidden_at timestamptz NOT NULL DEFAULT now(),
      PRIMARY KEY (project_id, node_id)
    )`,
+
+  // outreach (lib/outreach.ts): a project's Buffer connection. The API key is a secret (buffer/<project id>), only its
+  // last 4 characters here; organizations: [{id, name}] of the Buffer account at the last check
+  `CREATE TABLE IF NOT EXISTS buffer_connections (
+     project_id uuid PRIMARY KEY,
+     key_hint text NOT NULL,
+     account_id text NOT NULL,
+     account_email text,
+     account_name text,
+     organizations jsonb NOT NULL DEFAULT '[]',
+     organization_id text,
+     connected_by text NOT NULL,
+     connected_at timestamptz NOT NULL DEFAULT now(),
+     checked_at timestamptz NOT NULL DEFAULT now(),
+     error text
+   )`,
+  // outreach settings, apart from the connection so they survive reconnecting: post_mode 'draft' | 'queue';
+  // channel_ids: the Buffer channels outreach may post to
+  `CREATE TABLE IF NOT EXISTS outreach_settings (
+     project_id uuid PRIMARY KEY,
+     post_mode text NOT NULL DEFAULT 'draft',
+     channel_ids jsonb NOT NULL DEFAULT '[]',
+     updated_by text,
+     updated_at timestamptz
+   )`,
+  // suggested posts (lib/outreachPosts.ts): one row per batch the model wrote. finding_ids: the findings it was given;
+  // channels: [{id, name, service}] as chosen when it started (the run doesn't call Buffer)
+  `CREATE TABLE IF NOT EXISTS outreach_batches (
+     project_id uuid NOT NULL,
+     id uuid NOT NULL,
+     status text NOT NULL,
+     requested_by text,
+     model_id text,
+     finding_ids jsonb NOT NULL DEFAULT '[]',
+     channels jsonb NOT NULL DEFAULT '[]',
+     posts int,
+     dropped int,
+     input_tokens bigint,
+     output_tokens bigint,
+     cost_usd double precision,
+     error text,
+     created_at timestamptz NOT NULL DEFAULT now(),
+     finished_at timestamptz,
+     PRIMARY KEY (project_id, id)
+   )`,
+  // one post for one channel; posts with the same suggestion_id are one idea. status open | sending | sent | dismissed;
+  // link: the site URL added after the text when it's sent
+  `CREATE TABLE IF NOT EXISTS outreach_posts (
+     project_id uuid NOT NULL,
+     id uuid NOT NULL,
+     batch_id uuid NOT NULL,
+     suggestion_id uuid NOT NULL,
+     finding_id uuid,
+     finding_title text,
+     finding_path text,
+     angle text NOT NULL,
+     rationale text NOT NULL,
+     channel_id text NOT NULL,
+     channel_name text NOT NULL,
+     service text NOT NULL,
+     text text NOT NULL,
+     link text,
+     status text NOT NULL,
+     error text,
+     buffer_post_id text,
+     sent_as text,
+     sent_by text,
+     sent_at timestamptz,
+     edited_by text,
+     created_at timestamptz NOT NULL DEFAULT now(),
+     updated_at timestamptz NOT NULL DEFAULT now(),
+     PRIMARY KEY (project_id, id)
+   )`,
+  // automatic outreach (lib/outreachPosts.ts): auto 'off' | 'review' | 'buffer' (write posts after each AI search
+  // check; 'buffer' also sends them), per_week: at most this many automatic posts per channel in 7 days.
+  // A batch's trigger: 'manual' | 'auto'
+  `ALTER TABLE outreach_settings ADD COLUMN IF NOT EXISTS auto text`,
+  `ALTER TABLE outreach_settings ADD COLUMN IF NOT EXISTS per_week int`,
+  `ALTER TABLE outreach_batches ADD COLUMN IF NOT EXISTS trigger text`,
+  // the post builder (lib/outreachBuilder.ts): kind 'findings' | 'angles' | 'compose'; brief: OutreachBrief;
+  // angles: OutreachAngle[] once an 'angles' batch is done
+  `ALTER TABLE outreach_batches ADD COLUMN IF NOT EXISTS kind text`,
+  `ALTER TABLE outreach_batches ADD COLUMN IF NOT EXISTS brief jsonb`,
+  `ALTER TABLE outreach_batches ADD COLUMN IF NOT EXISTS angles jsonb`,
+  // Google Search and Google Ads topics (lib/outreachTopics.ts): topics: the snapshots a batch was given;
+  // topic_key: what a post was written from (the finding's id, or e.g. search:rising_query:/path), for the 30-day
+  // repeat rule; topic_source: ai_search | google_search | google_ads
+  `ALTER TABLE outreach_batches ADD COLUMN IF NOT EXISTS topics jsonb`,
+  `ALTER TABLE outreach_posts ADD COLUMN IF NOT EXISTS topic_key text`,
+  `ALTER TABLE outreach_posts ADD COLUMN IF NOT EXISTS topic_source text`,
+  // the language posts are written in (a language tag; null: automatic)
+  `ALTER TABLE outreach_settings ADD COLUMN IF NOT EXISTS language text`,
 ];

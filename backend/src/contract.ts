@@ -1101,6 +1101,8 @@ export type AiBudgetUnit = 'usd' | 'tokens';
 export interface AiSearchInstall {
   enabled: boolean;
   providers: AiProviderConfig[]; // one per AI_PROVIDERS entry, in that order
+  // the GitHub Agent's saved Claude API key (FixAgentConfig.apiKey), which Anthropic can use too (useGithubAgentKey)
+  githubAgentKey: { hint: string } | null;
 }
 export interface AiProviderConfig {
   provider: AiProviderId;
@@ -1128,9 +1130,13 @@ export interface AiProviderConfig {
 //   A new key is checked with the provider (a free call) before it's saved; the first save needs one. A budget is
 //   required; 'usd' needs a price for every model (WGO's or entered). Changing the unit restarts this month's count.
 // DELETE /api/install/ai-search/providers/{provider}               -> AiSearchInstall (the key and settings; answers stay)
-// POST   /api/install/ai-search/providers/{provider}/test {apiKey?} -> AiProviderTest (the given key, else the saved one)
+// POST   /api/install/ai-search/providers/{provider}/test {apiKey?, useGithubAgentKey?} -> AiProviderTest (the given key,
+//   else the GitHub Agent's, else the saved one)
 export interface AiProviderInput {
   apiKey?: string; // a new key; leave out to keep the saved one
+  // anthropic only, instead of apiKey: save a copy of the GitHub Agent's Claude API key (checked like a new key). A copy:
+  // replacing the GitHub Agent's key later leaves this one as it is
+  useGithubAgentKey?: boolean;
   enabled?: boolean;
   models: Array<{ id: string; prices?: AiModelPrices | null }>; // 1-10; prices: override or fill in WGO's
   budget: { unit: AiBudgetUnit; limit: number };
@@ -1328,6 +1334,32 @@ export interface AiCompetitorSuggestions {
   suggestions: AiCompetitorSuggestion[]; // open ones from the latest scanned run, most mentioned first
   latest: AiCompetitorScan | null; // the latest run's scan
   scanning: boolean; // a finished run is waiting for its scan or being scanned
+}
+// Filling in the Setup form with AI (owners start it, members read it): one of the install's providers is asked, with
+// web search, what the brand is and who it competes with. Its cost counts against that provider's budget and the
+// project's cap like a question. Nothing is saved: the Setup form fills in what the owner picks.
+// POST /api/projects/{pid}/ai-search/autofill AiAutofillInput -> AiAutofill   409: AI search is off, no provider can be
+//   asked, or one is running; 429: 10 a day; 402: a budget or the cap is used up
+// GET  /api/projects/{pid}/ai-search/autofill -> AiAutofill | null (the latest)
+export interface AiAutofillInput {
+  brand?: string; // what's typed so far
+  domains?: string[]; // what's typed so far; with neither, the project's site
+  competitors?: string[]; // names already listed, left out of the answer
+}
+export interface AiAutofillCompetitor { name: string; aliases: string[]; domains: string[]; why: string }
+export interface AiAutofill {
+  id: string;
+  status: 'queued' | 'running' | 'done' | 'failed';
+  provider: AiProviderId;
+  model: string;
+  label: string; // e.g. "Anthropic claude-sonnet-5-5"
+  brand: { name: string; aliases: string[]; domains: string[]; description: string } | null; // when done
+  competitors: AiAutofillCompetitor[]; // when done, up to 10
+  sources: string[]; // pages the answer cited, up to 10
+  error: string | null;
+  costUsd: number | null; // WGO's estimate
+  createdAt: string;
+  finishedAt: string | null;
 }
 // Why competitors are cited: an owner asks WGO to crawl the pages the answers in a window cited for one competitor
 // (the 5 most cited) and the brand's closest pages (its own pages cited for the same questions, else sitemap pages
@@ -3406,3 +3438,163 @@ export interface AdsPlan {
 // POST /api/projects/{pid}/google-ads/changes/{id}/apply      -> AdsChange   (owner; 409 when the campaign changed in Google Ads since the plan, or it would go over the monthly budget)
 // POST /api/projects/{pid}/google-ads/changes/{id}/undo       -> AdsChange   (owner)
 // POST /api/projects/{pid}/google-ads/changes/{id}/dismiss    -> AdsChange   (owner)
+
+// ---------- Outreach: publishing through Buffer (lib/outreach.ts) ----------
+// Owners connect the project to Buffer with a personal API key (made at publish.buffer.com/settings/api); the key is
+// kept as a secret, only its last 4 characters are shown. Social channels are connected in Buffer itself (Buffer has no
+// API for it); WGO lists the channels of the chosen Buffer organization and owners pick which ones outreach may use.
+export type OutreachPostMode = 'draft' | 'queue'; // draft: saved as a Buffer draft for someone to review; queue: added to the channel's queue
+export interface BufferOrganization { id: string; name: string }
+export interface BufferConnection {
+  keyHint: string; // last 4 characters of the API key
+  accountEmail: string | null;
+  accountName: string | null;
+  organizations: BufferOrganization[]; // as of the last check
+  organizationId: string | null; // the one whose channels outreach uses
+  connectedBy: string;
+  connectedAt: string;
+  checkedAt: string;
+  error: string | null; // the last call to Buffer failed with this (e.g. the key was deleted in Buffer)
+}
+// automatic outreach, after each AI search check: off; review (write posts, they wait for an owner); buffer (write
+// posts and send each to Buffer, as a draft or into the queue per postMode, up to perWeek per channel)
+export type OutreachAutoMode = 'off' | 'review' | 'buffer';
+export interface OutreachSettings {
+  postMode: OutreachPostMode;
+  channelIds: string[]; // the Buffer channels outreach may post to
+  auto: OutreachAutoMode;
+  perWeek: number; // automatic posts per channel in any 7 days (1 to 14; default 3)
+  language: string | null; // the language posts are written in, a language tag ("sv", "en-GB"); null: automatic, the pages' and the brand's market's
+  updatedBy: string | null;
+  updatedAt: string | null;
+}
+export interface OutreachSetup {
+  canManage: boolean; // project owner
+  connection: BufferConnection | null;
+  settings: OutreachSettings;
+  keyUrl: string; // where to make a Buffer API key
+  connectUrl: string; // where to connect a social channel in Buffer
+}
+export interface BufferChannel {
+  id: string;
+  name: string; // handle or username
+  displayName: string | null;
+  service: string; // twitter, linkedin, instagram, facebook, threads, bluesky, mastodon, …
+  descriptor: string | null; // e.g. "LinkedIn Page"
+  avatar: string | null;
+  externalLink: string | null;
+  disconnected: boolean; // has to be reconnected in Buffer
+  locked: boolean; // over the Buffer plan's channel limit: can't post
+  queuePaused: boolean;
+  selected: boolean; // outreach may post to it
+}
+export interface OutreachSettingsInput { organizationId?: string; channelIds?: string[]; postMode?: OutreachPostMode; auto?: OutreachAutoMode; perWeek?: number; language?: string | null }
+// GET    /api/projects/{pid}/outreach                      -> OutreachSetup   (any member)
+// GET    /api/projects/{pid}/outreach/channels[?refresh=1] -> BufferChannel[] (any member; 409 when not connected; cached for a minute)
+// PUT    /api/projects/{pid}/outreach/buffer  {apiKey}     -> OutreachSetup   (owner; 400 when Buffer refuses the key)
+// DELETE /api/projects/{pid}/outreach/buffer               -> OutreachSetup   (owner; the settings stay)
+// PATCH  /api/projects/{pid}/outreach  OutreachSettingsInput -> OutreachSetup (owner; another organization clears the channels)
+
+// Suggested posts (lib/outreachPosts.ts): the agents' model writes posts from the project's open AI search findings
+// (coverage gaps, missing page types, converting pages answers don't cite), one per chosen channel, in a background
+// batch. WGO keeps a post only when it fits the network's length, has no URL of its own and names no competitor. An
+// owner edits, dismisses or sends each one; sending saves it in Buffer as a draft or adds it to the queue (the post
+// mode). The link to the site (with utm_source=<network>, utm_medium=social, utm_campaign=wgo-outreach) is added after
+// the text when it's sent.
+export type OutreachBatchStatus = 'queued' | 'running' | 'done' | 'failed';
+// findings: posts from AI search findings; angles: the post builder's suggested angles; compose: the builder's posts
+export type OutreachBatchKind = 'findings' | 'angles' | 'compose';
+export interface OutreachBatch {
+  id: string;
+  kind: OutreachBatchKind;
+  status: OutreachBatchStatus;
+  brief: OutreachBrief | null; // angles and compose: what was asked for
+  angles: OutreachAngle[] | null; // angles, once done
+  trigger: 'manual' | 'auto'; // auto: after an AI search check (requestedBy null)
+  requestedBy: string | null;
+  model: string | null;
+  findings: number; // topics it was given (AI search findings, Google Search and Google Ads topics)
+  posts: number; // posts kept
+  dropped: number; // posts left out (too long, a URL, a competitor's name, …)
+  costUsd: number | null;
+  error: string | null;
+  createdAt: string;
+  finishedAt: string | null;
+}
+export type OutreachPostStatus = 'open' | 'sending' | 'sent' | 'dismissed';
+export interface OutreachPost {
+  id: string;
+  suggestionId: string; // the posts for one idea, one per channel, share it
+  batchId: string;
+  finding: { id: string; title: string; path: string; source: OutreachTopicSource } | null; // what it was written from (id: the AI search finding's, or the topic's key; null: the post builder)
+  angle: string; // the idea, one line
+  rationale: string; // why this idea, for whoever reviews it
+  channelId: string;
+  channelName: string;
+  service: string;
+  text: string; // without the link
+  link: string | null; // added after the text when it's sent
+  linkLength: number; // what the link adds to the length, as the network counts it (X and Mastodon count any link as 23)
+  maxLength: number; // the network's limit, link included
+  status: OutreachPostStatus;
+  error: string | null; // the last send failed with this
+  bufferPostId: string | null;
+  sentAs: OutreachPostMode | null;
+  sentBy: string | null; // null when it was sent automatically
+  sentAt: string | null;
+  editedBy: string | null;
+  createdAt: string;
+}
+// What suggested posts are written from (lib/outreachTopics.ts): open AI search findings; Google Search topics
+// (rising queries, queries shown often where the page nearly ranks on top); Google Ads topics (campaigns that convert,
+// campaigns that miss searches for lack of budget). A topic with a post in the last 30 days waits.
+export type OutreachTopicSource = 'ai_search' | 'google_search' | 'google_ads';
+export interface OutreachPostsState {
+  latest: OutreachBatch | null;
+  posts: OutreachPost[]; // open ones, and those sent or dismissed in the last 30 days; newest first
+  findings: number; // topics a new batch can write about (AI search findings, Google Search and Google Ads topics)
+  sources: Record<OutreachTopicSource, number>; // …per source
+  channels: number; // chosen channels that take text posts
+  model: string;
+  estimateUsd: number | null;
+}
+// GET  /api/projects/{pid}/outreach/posts                -> OutreachPostsState (any member)
+// POST /api/projects/{pid}/outreach/posts/suggest        -> OutreachBatch      (any member; 409 without Buffer, channels or topics, or while one runs; 429 over 10 a day)
+// PATCH /api/projects/{pid}/outreach/posts/{id} {text}   -> OutreachPost       (owner; open posts)
+// POST /api/projects/{pid}/outreach/posts/{id}/send      -> OutreachPost       (owner; 409 when the channel isn't chosen any more)
+// POST /api/projects/{pid}/outreach/posts/{id}/dismiss   -> OutreachPost       (owner)
+
+// The post builder (lib/outreachBuilder.ts): the site's pages with their recent numbers; an owner or member picks up to
+// 5, a goal and optional notes, gets angles suggested (a batch of kind 'angles'), and has posts written for one of
+// them, or straight from the notes (kind 'compose'). The posts land with the others, open for review.
+export interface OutreachPageInfo {
+  path: string;
+  title: string | null; // from the latest site crawl
+  url: string | null;
+  views: number; // pageviews over the last 28 days
+  viewsPrev: number; // …and the 28 days before
+  daily: number[]; // pageviews per day over the last 28 days, oldest first (UTC days)
+  searchClicks: number; // Google Search, last 28 days (0 without Search Console)
+  searchClicksPrev: number;
+  impressions: number;
+  impressionsPrev: number;
+  position: number | null; // average position, weighted by impressions
+  topQueries: string[]; // the Search Console queries that bring the most clicks to it, up to 3
+  openFindings: number; // open AI search findings about it
+  lastPromotedAt: string | null; // the last outreach post sent that links to it
+}
+export interface OutreachPagesResponse { pages: OutreachPageInfo[]; origin: string | null; days: number }
+export type OutreachGoal = 'visits' | 'teach' | 'announce' | 'compare' | 'conversation';
+export interface OutreachBrief {
+  paths: string[]; // 1 to 5 of the pages
+  goal: OutreachGoal;
+  notes: string; // optional: what to say or avoid, or a draft to polish (up to 2000 characters)
+  channelIds: string[]; // which of the chosen channels to write for (empty: all)
+  angle?: { title: string; hook: string } | null; // compose: the angle picked
+  language?: string | null; // a language tag for this brief; left out: the settings' language (null: automatic)
+}
+export interface OutreachAngle { id: string; title: string; hook: string; why: string; paths: string[] }
+// GET  /api/projects/{pid}/outreach/pages             -> OutreachPagesResponse (any member)
+// POST /api/projects/{pid}/outreach/angles  OutreachBrief -> OutreachBatch       (any member)
+// POST /api/projects/{pid}/outreach/compose OutreachBrief -> OutreachBatch       (any member; 400 without an angle or notes)
+// GET  /api/projects/{pid}/outreach/batches/{id}       -> OutreachBatch         (any member)

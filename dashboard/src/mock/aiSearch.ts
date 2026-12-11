@@ -1,7 +1,7 @@
 import type {
   AiAnalysis, AiAnalysisEstimate, AiCitationReport, AiCompetitor, AiCompetitorCrawl, AiCompetitorCrawls, AiCompetitorEntity, AiCompetitorReport, AiCompetitorSuggestion, AiCompetitorSuggestions, AiExecutionStatus, AiIssue, AiIssueReport, AiModelChange, AiPrompt, AiPromptInput,
   AiPromptSuggestion, AiProviderId, AiRate, AiResponse, AiResponseCitation, AiSearchEstimate, AiSearchExecution, AiSearchRun, AiSearchRunDetail, AiSearchSettings, AiSearchSettingsInput,
-  AiOpportunityStatus, AiSentiment, AiSuggestionBatch, AiSuggestionState, AiVisibility, AiVisibilityMetrics, AiCiteReason, SiteFinding,
+  AiAutofill, AiAutofillInput, AiOpportunityStatus, AiSentiment, AiSuggestionBatch, AiSuggestionState, AiVisibility, AiVisibilityMetrics, AiCiteReason, SiteFinding,
 } from '../api/contract';
 import * as FIX from './fixes';
 import * as SR from './siteReview';
@@ -40,6 +40,8 @@ interface ProjectState {
   decided?: Record<string, 'added' | 'dismissed'>;
   /** crawls of competitors' cited pages, by competitor id: the latest one */
   crawls?: Record<string, { id: string; at: number; requestedBy: string; from: string; to: string }>;
+  /** the latest Setup fill: done AUTOFILL_MS after it started */
+  autofill?: { id: string; at: number; input: Required<AiAutofillInput>; provider: AiProviderId; model: string };
 }
 
 const load = (): Record<string, ProjectState> => { try { return JSON.parse(localStorage.getItem(KEY) ?? '{}'); } catch { return {}; } };
@@ -948,6 +950,7 @@ export function aiSearchApi(pid: string, owner: boolean, email: string, method: 
     if (method === 'DELETE') { p.deleted = true; commit(); return { ok: true }; }
   }
 
+  if (what === 'autofill' && !id) return autofillApi(s, method, body, now, commit);
   if (what === 'competitor-suggestions') return competitorSuggestionsApi(s, email, method, id, action, now, commit);
   if (what === 'competitor-crawls' && !id) return competitorCrawlsApi(pid, s, email, method, body, now, commit);
   if (what === 'suggestions') return suggestionsApi(s, email, method, id, action, body, qp, now, commit);
@@ -1026,5 +1029,40 @@ export function aiFindingRefs(pid: string, now = Date.now()): { care: { promptId
   return {
     care: { promptId: prompt?.id ?? '', ids: care.filter((a) => !a.facts?.brandMentioned).slice(0, 20).map((a) => a.id), n: care.length, present: care.filter((a) => a.facts?.brandMentioned).length },
     cited: list.filter((a) => a.citations.some((c) => !c.own)).slice(0, 6).map((a) => a.id),
+  };
+}
+
+// ---------------------------------------------------------------- filling in Setup with AI
+
+const AUTOFILL_MS = 4000;
+
+/** POST/GET …/ai-search/autofill: the demo brand from its site, and the mock's other businesses as competitors. */
+function autofillApi(s: ProjectState, method: string, body: unknown, now: number, commit: () => void): AiAutofill | null {
+  if (method === 'POST') {
+    if (!aiSearchOn()) throw new AiSearchMockError(409, 'AI search is off for this WGO');
+    const live = s.autofill && now - s.autofill.at < AUTOFILL_MS;
+    if (live) throw new AiSearchMockError(409, 'Filling in is already running');
+    const model = availableModels()[0];
+    if (!model) throw new AiSearchMockError(409, 'No AI provider can be asked: an admin adds a key, or raises a used-up budget');
+    const b = (body ?? {}) as AiAutofillInput;
+    const input = { brand: b.brand?.trim() ?? '', domains: b.domains ?? [], competitors: b.competitors ?? [] };
+    if (!input.brand && !input.domains.length) input.domains = ['shop.acme.example'];
+    s.autofill = { id: crypto.randomUUID(), at: now, input, provider: model.provider, model: model.models[0] };
+    commit();
+  }
+  const a = s.autofill;
+  if (!a) return null;
+  const done = now - a.at >= AUTOFILL_MS;
+  const label = `${a.provider === 'openai' ? 'OpenAI' : a.provider === 'anthropic' ? 'Anthropic' : 'Gemini'} ${a.model}`;
+  const known = new Set([a.input.brand, ...a.input.competitors].map((n) => n.toLowerCase()));
+  return {
+    id: a.id, status: done ? 'done' : 'running', provider: a.provider, model: a.model, label,
+    brand: done ? {
+      name: a.input.brand || 'Acme Ceramics', aliases: ['Acme'], domains: a.input.domains.length ? a.input.domains : ['shop.acme.example'],
+      description: 'Acme Ceramics makes handmade stoneware mugs, bowls and plates in Malmö, Sweden, and sells them online across the EU and through a few design stores.',
+    } : null,
+    competitors: done ? OTHERS.filter(([n]) => !known.has(n.toLowerCase())).slice(0, 6).map(([name, domain, why]) => ({ name, aliases: [], domains: [domain], why })) : [],
+    sources: done ? SOURCES.map((h) => `https://${h}/`) : [],
+    error: null, costUsd: done ? 0.031 : null, createdAt: new Date(a.at).toISOString(), finishedAt: done ? new Date(a.at + AUTOFILL_MS).toISOString() : null,
   };
 }

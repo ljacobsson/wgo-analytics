@@ -1,13 +1,13 @@
 import { useState, type ReactNode } from 'react';
 import { Info, MessageSquareText } from 'lucide-react';
 import { AI_PROVIDERS, type AiVisibility, type AiVisibilityMetrics, type AiVisibilityPoint } from '../../api/contract';
-import { useAiSearchSettings, useAiVisibility, type AiReportFilters } from '../../api/hooks';
+import { useAiSearchSettings, useAiVisibility, useSaveAiSearchSettings, type AiReportFilters } from '../../api/hooks';
 import { TimeChart } from '../../charts/TimeChart';
 import { cn, fmtDateTime, fmtNum } from '../../lib/format';
 import { useProject } from '../../lib/project';
 import { useRoute, useSetParams } from '../../lib/router';
 import { useTime } from '../../lib/time';
-import { Button, Card, CardHeader, EmptyState, ErrorState, Segmented, Skeleton } from '../../ui/kit';
+import { Button, Card, CardHeader, EmptyState, ErrorState, Segmented, Skeleton, Switch, useToast } from '../../ui/kit';
 import { fmtRate } from '../Goals';
 import { CompetitorsCard, SuggestedCompetitorsCard } from './Competitors';
 import { changeMarkers, FilterSelect, IssueItem, languageName, marketName, ModelChanges, RateCell, RateTile, reportFilters, TONES } from './shared';
@@ -18,6 +18,26 @@ import { changeMarkers, FilterSelect, IssueItem, languageName, marketName, Model
  * with the model changes marked) and per provider, model, topic, language, market and question. With classifying on,
  * also how often answers recommend it, their tone and what they may get wrong about it (the agents' model's reading).
  */
+
+/** Owners: reading the answers is off, so turn it on here (what it costs and sends is in Setup). */
+function ReadingOff({ setup }: { setup: () => void }) {
+  const { project } = useProject();
+  const save = useSaveAiSearchSettings(project.id);
+  const toast = useToast();
+  const turnOn = () => save.mutate({ classify: true }, {
+    onSuccess: () => toast({ title: 'Reading the answers is on', body: 'Answers from the next run on are read. To read earlier ones, analyse them again in Setup.', tone: 'good' }),
+    onError: (er) => toast({ title: 'Couldn’t turn reading the answers on', body: (er as Error).message, tone: 'bad' }),
+  });
+  return (
+    <Card className="flex flex-wrap items-center gap-3 px-4 py-3 text-[12.5px] text-muted">
+      <span className="mr-auto">
+        Have the agents’ model read the answers to see whether they recommend you, their tone, and what they may get wrong about you.
+        {' '}<button className="text-accent hover:underline cursor-pointer" onClick={setup}>Setup</button> says what it costs and what it sends.
+      </span>
+      <Switch checked={false} onChange={() => !save.isPending && turnOn()} label={<span className="text-[12.5px] text-fg">Reading off</span>} />
+    </Card>
+  );
+}
 
 const filtered = (f: AiReportFilters) => !!(f.provider || f.model || f.topic || f.language || f.market);
 
@@ -65,12 +85,7 @@ export function Visibility() {
         <TrendCard data={data} />
         <SuggestedCompetitorsCard />
         <CompetitorsCard f={f} markers={markers} />
-        {data.classified > 0 ? <ReadingCard data={data} open={(promptId) => set({ tab: 'prompts', prompt: promptId })} /> : !s.classify && project.role === 'owner' && (
-          <Card className="flex flex-wrap items-center gap-2 px-4 py-3 text-[12.5px] text-muted">
-            <span className="mr-auto">Turn on reading the answers in Setup to see whether they recommend you, their tone, and what they may get wrong about you.</span>
-            <button className="text-accent hover:underline cursor-pointer" onClick={() => set({ tab: 'setup' })}>Setup</button>
-          </Card>
-        )}
+        {data.classified > 0 ? <ReadingCard data={data} open={(promptId) => set({ tab: 'prompts', prompt: promptId })} /> : !s.classify && project.role === 'owner' && <ReadingOff setup={() => set({ tab: 'setup' })} />}
         {data.byProvider.length > 1 && (
           <Breakdown title="By provider" sub="Each provider’s models together." rows={data.byProvider.map((r) => ({ key: r.provider, label: providerLabel(r.provider), m: r, onClick: toggle('provider', r.provider) }))} />
         )}

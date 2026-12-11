@@ -1,9 +1,11 @@
 import type { SQSBatchResponse, SQSEvent } from 'aws-lambda';
 import type { SQSClient } from '@aws-sdk/client-sqs';
+import { processAutofill } from '../lib/aiSearch/autofill';
 import { processExecution, RetryLater } from '../lib/aiSearch/execute';
 
 /**
- * AiSearchQueue's consumer: one execution per message ({projectId, executionId}), asked by lib/aiSearch/execute.ts. A
+ * AiSearchQueue's consumer: one execution per message ({projectId, executionId}), asked by lib/aiSearch/execute.ts, or
+ * one Setup fill ({kind: 'autofill', projectId, autofillId}, lib/aiSearch/autofill.ts, not retried). A
  * provider that's busy or down returns the message to the queue after its retry-after or a backoff; anything else
  * that throws is redelivered after the queue's visibility timeout, and after 3 receives the message goes to the
  * dead-letter queue (the sweep then fails the execution). Errors are logged without keys (they're redacted).
@@ -22,11 +24,20 @@ async function delay(receiptHandle: string, ms: number): Promise<void> {
 export async function handler(event: SQSEvent): Promise<SQSBatchResponse> {
   const failures: SQSBatchResponse['batchItemFailures'] = [];
   for (const r of event.Records) {
-    let msg: { projectId?: unknown; executionId?: unknown };
+    let msg: { kind?: unknown; projectId?: unknown; executionId?: unknown; autofillId?: unknown };
     try {
       msg = JSON.parse(r.body);
     } catch {
       console.warn(JSON.stringify({ msg: 'dropping ai search message', reason: 'not JSON', messageId: r.messageId }));
+      continue;
+    }
+    if (msg.kind === 'autofill' && typeof msg.projectId === 'string' && typeof msg.autofillId === 'string') {
+      try {
+        const status = await processAutofill(msg.projectId, msg.autofillId);
+        if (status) console.log(JSON.stringify({ msg: 'ai search autofill', project: msg.projectId, autofill: msg.autofillId, status }));
+      } catch (err) {
+        console.error(JSON.stringify({ msg: 'ai search autofill failed', project: msg.projectId, autofill: msg.autofillId, error: String((err as Error)?.message ?? err) }));
+      }
       continue;
     }
     if (typeof msg.projectId !== 'string' || typeof msg.executionId !== 'string') {

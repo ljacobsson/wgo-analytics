@@ -1,0 +1,193 @@
+import { useEffect, useMemo, useState } from 'react';
+import { Check, Loader2, Send, Sparkles, X } from 'lucide-react';
+import type { OutreachPost, OutreachSetup, OutreachTopicSource } from '../api/contract';
+import { useDismissPost, useEditPost, useOutreachPosts, useSendPost, useSuggestPosts } from '../api/outreach';
+import { cn, relTime } from '../lib/format';
+import { pageHref, useRoute } from '../lib/router';
+import { useProject } from '../lib/project';
+import { Button, Card, CardHeader, EmptyState, ErrorState, Skeleton, useToast } from '../ui/kit';
+
+const SERVICES: Record<string, string> = {
+  twitter: 'X', linkedin: 'LinkedIn', facebook: 'Facebook', instagram: 'Instagram', threads: 'Threads', bluesky: 'Bluesky', mastodon: 'Mastodon',
+  youtube: 'YouTube', tiktok: 'TikTok', pinterest: 'Pinterest', googlebusiness: 'Google Business Profile', substack: 'Substack',
+};
+/** Networks outreach writes text posts for (the rest need an image or video). */
+export const TEXT_SERVICES = new Set(['twitter', 'linkedin', 'facebook', 'threads', 'bluesky', 'mastodon', 'googlebusiness']);
+export const serviceName = (s: string) => SERVICES[s.toLowerCase()] ?? s.charAt(0).toUpperCase() + s.slice(1);
+const money = (n: number) => (n < 0.01 ? '<$0.01' : `$${n.toFixed(2)}`);
+const chars = (s: string) => [...s].length;
+
+/** Suggested posts: start a batch, then edit, dismiss or send each post to Buffer. */
+export function Posts({ setup, onSettings, onBuilder }: { setup: OutreachSetup; onSettings: () => void; onBuilder: () => void }) {
+  const { project } = useProject();
+  const state = useOutreachPosts(project.id);
+  const suggest = useSuggestPosts(project.id);
+  const toast = useToast();
+  const s = state.data;
+  const groups = useMemo(() => {
+    const open = (s?.posts ?? []).filter((p) => p.status === 'open' || p.status === 'sending');
+    const by = new Map<string, OutreachPost[]>();
+    for (const p of open) by.set(p.suggestionId, [...(by.get(p.suggestionId) ?? []), p]);
+    return [...by.values()];
+  }, [s?.posts]);
+  const done = (s?.posts ?? []).filter((p) => p.status === 'sent' || p.status === 'dismissed');
+
+  if (state.isError) return <ErrorState error={state.error} retry={() => void state.refetch()} />;
+  if (!s) return <div className="space-y-4"><Skeleton className="h-28" /><Skeleton className="h-64" /></div>;
+  const running = !!s.latest && (s.latest.status === 'queued' || s.latest.status === 'running');
+  const blocked = !setup.connection ? 'Connect Buffer in Settings first.'
+    : s.channels === 0 ? 'Choose at least one channel that takes text posts (X, LinkedIn, Bluesky, Threads, Mastodon, Facebook or Google Business Profile) in Settings.'
+      : s.findings === 0 ? 'Nothing to write about right now. Every AI search finding, Google Search query and Google Ads campaign worth a post had one in the last 30 days, or none were found yet.' : null;
+  const start = () => suggest.mutate(undefined, { onError: (e) => toast({ title: 'Couldn’t start', body: (e as Error).message, tone: 'bad' }) });
+
+  return (
+    <div className="space-y-4">
+      <Card>
+        <CardHeader title="Suggested posts"
+          sub={`Written from what WGO finds: questions where ${project.name} doesn’t come up in AI answers, Google searches that are rising or nearly rank on top, and Google Ads campaigns that convert or run out of budget.`}
+          right={<Button variant="primary" disabled={!!blocked || running || suggest.isPending} onClick={start}>
+            {running ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}{running ? 'Writing…' : 'Suggest posts'}
+          </Button>} />
+        <div className="space-y-2 px-4 pb-4 text-[12.5px] text-muted">
+          {blocked
+            ? <p>{blocked}{(!setup.connection || s.channels === 0) && <> <button className="cursor-pointer text-accent hover:underline" onClick={onSettings}>Open Settings</button></>}</p>
+            : !running && <p>{setup.settings.auto !== 'off' && <>{setup.settings.auto === 'buffer' ? `Automatic: posts are written and ${setup.settings.postMode === 'queue' ? 'queued' : 'saved as drafts'} in Buffer after each AI search check.` : 'Automatic: posts are written for review after each AI search check.'} </>}{topicsLine(s.sources)}, for {s.channels} channel{s.channels === 1 ? '' : 's'}. One batch costs about {s.estimateUsd != null ? money(s.estimateUsd) : 'a few cents'} with {s.model}.</p>}
+          {running && <p className="flex items-center gap-2"><Loader2 size={13} className="animate-spin" />Writing posts with {s.latest!.model ?? s.model}. This takes a minute or two.</p>}
+          {s.latest?.status === 'failed' && <p className="rounded-lg bg-bad/10 px-3 py-2 text-bad">The last batch failed: {s.latest.error}</p>}
+          {s.latest?.status === 'done' && (
+            <p className="text-faint">
+              Last batch {relTime(s.latest.finishedAt ?? s.latest.createdAt)}{s.latest.trigger === 'auto' ? ', written automatically after an AI search check' : s.latest.requestedBy ? ` by ${s.latest.requestedBy}` : ''}: {s.latest.posts} post{s.latest.posts === 1 ? '' : 's'}
+              {s.latest.dropped ? `, ${s.latest.dropped} left out (too long, a link or a competitor’s name)` : ''}{s.latest.costUsd != null ? `, ${money(s.latest.costUsd)}` : ''}.
+            </p>
+          )}
+        </div>
+      </Card>
+
+      {groups.length === 0 && !running ? (
+        <EmptyState icon={<Send size={18} />} title="No posts waiting" action={<Button onClick={onBuilder}>Open the post builder</Button>}>
+          {setup.settings.postMode === 'draft'
+            ? 'Suggested posts show up here, and those you write in the post builder. Sending one saves it as a draft in Buffer, where you schedule it.'
+            : 'Suggested posts show up here, and those you write in the post builder. Sending one adds it to the channel’s Buffer queue.'}
+        </EmptyState>
+      ) : groups.map((g) => <Idea key={g[0].suggestionId} posts={g} setup={setup} />)}
+
+      {done.length > 0 && <History posts={done} />}
+    </div>
+  );
+}
+
+const SOURCE: Record<OutreachTopicSource, { from: string; page: string; one: string; many: string }> = {
+  ai_search: { from: 'From the AI search finding', page: 'ai-search', one: 'AI search finding', many: 'AI search findings' },
+  google_search: { from: 'From Google Search:', page: 'search', one: 'Google Search topic', many: 'Google Search topics' },
+  google_ads: { from: 'From Google Ads:', page: 'google-ads', one: 'Google Ads campaign', many: 'Google Ads campaigns' },
+};
+
+/** "2 AI search findings and 1 Google Search topic to write about" */
+function topicsLine(sources: Record<OutreachTopicSource, number>): string {
+  const parts = (Object.keys(SOURCE) as OutreachTopicSource[]).filter((k) => sources[k] > 0).map((k) => `${sources[k]} ${sources[k] === 1 ? SOURCE[k].one : SOURCE[k].many}`);
+  const list = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}` : parts[0] ?? 'Nothing';
+  return `${list} to write about`;
+}
+
+function Idea({ posts, setup }: { posts: OutreachPost[]; setup: OutreachSetup }) {
+  const { project } = useProject();
+  const route = useRoute();
+  const first = posts[0];
+  return (
+    <Card>
+      <div className="px-4 pt-3.5 pb-2">
+        <h3 className="text-[14px] font-semibold tracking-tight">{first.angle || 'Post'}</h3>
+        {first.rationale && <p className="mt-0.5 text-[12.5px] text-muted">{first.rationale}</p>}
+        {!first.finding && <p className="mt-1 text-[12px] text-faint">From the post builder</p>}
+        {first.finding && (
+          <p className="mt-1 text-[12px] text-faint">
+            {SOURCE[first.finding.source].from} <a className="text-accent hover:underline" href={'#' + pageHref(project.id, SOURCE[first.finding.source].page, route.params)}>{first.finding.title}</a>
+          </p>
+        )}
+      </div>
+      <div className="divide-y divide-line/60 border-t border-line">
+        {posts.map((p) => <PostEditor key={p.id} p={p} setup={setup} />)}
+      </div>
+    </Card>
+  );
+}
+
+function PostEditor({ p, setup }: { p: OutreachPost; setup: OutreachSetup }) {
+  const { project } = useProject();
+  const toast = useToast();
+  const edit = useEditPost(project.id);
+  const send = useSendPost(project.id);
+  const dismiss = useDismissPost(project.id);
+  const [text, setText] = useState(p.text);
+  useEffect(() => setText(p.text), [p.text]);
+  const used = chars(text.trim()) + p.linkLength;
+  const over = used > p.maxLength;
+  const dirty = text.trim() !== p.text;
+  const busy = edit.isPending || send.isPending || dismiss.isPending || p.status === 'sending';
+  const owner = setup.canManage;
+  const fail = (title: string) => (e: unknown) => toast({ title, body: (e as Error).message, tone: 'bad' });
+
+  const save = async () => { if (dirty && !over && text.trim()) await edit.mutateAsync({ id: p.id, text: text.trim() }); };
+  const doSend = async () => {
+    try {
+      await save();
+      const r = await send.mutateAsync(p.id);
+      toast({ title: r.sentAs === 'draft' ? `Saved as a draft in Buffer (${serviceName(p.service)})` : `Added to the ${serviceName(p.service)} queue in Buffer`, tone: 'good' });
+    } catch (e) { fail('Couldn’t send to Buffer')(e); }
+  };
+
+  return (
+    <div className="px-4 py-3">
+      <div className="mb-1.5 flex items-center justify-between gap-3 text-[12.5px]">
+        <span><span className="font-medium">{serviceName(p.service)}</span> <span className="text-muted">{p.channelName}</span></span>
+        <span className={cn('tnum text-[12px]', over ? 'text-bad' : 'text-faint')}>{used} / {p.maxLength}</span>
+      </div>
+      {owner ? (
+        <textarea className="field min-h-[84px] resize-y text-[13px] leading-relaxed" value={text} disabled={busy}
+          rows={Math.min(10, Math.max(3, Math.ceil(chars(text) / 90) + text.split('\n').length - 1))}
+          onChange={(e) => setText(e.target.value)} onBlur={() => void save().catch(fail('Couldn’t save the edit'))} />
+      ) : <p className="whitespace-pre-wrap rounded-lg border border-line bg-[var(--hl)] px-3 py-2 text-[13px] leading-relaxed">{p.text}</p>}
+      {p.link && <p className="mt-1 truncate font-mono text-[11.5px] text-faint" title={p.link}>+ {p.link}</p>}
+      {p.error && <p className="mt-2 rounded-lg bg-bad/10 px-3 py-2 text-[12.5px] text-bad">{p.error}</p>}
+      {owner && (
+        <div className="mt-2 flex items-center gap-2">
+          <Button size="sm" variant="primary" disabled={busy || over || !text.trim()} onClick={() => void doSend()}>
+            {send.isPending || p.status === 'sending' ? <Loader2 size={13} className="animate-spin" /> : <Send size={13} />}
+            {setup.settings.postMode === 'draft' ? 'Save as draft in Buffer' : 'Add to Buffer queue'}
+          </Button>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => dismiss.mutate(p.id, { onError: fail('Couldn’t dismiss') })}><X size={13} />Dismiss</Button>
+          {p.editedBy && !dirty && <span className="text-[11.5px] text-faint">Edited by {p.editedBy}</span>}
+          {over && <span className="text-[11.5px] text-bad">Too long for {serviceName(p.service)}</span>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function History({ posts }: { posts: OutreachPost[] }) {
+  const [open, setOpen] = useState(false);
+  const sent = posts.filter((p) => p.status === 'sent').length;
+  return (
+    <Card>
+      <CardHeader title="Sent and dismissed" sub={`The last 30 days: ${sent} sent to Buffer, ${posts.length - sent} dismissed`}
+        right={<Button size="sm" variant="ghost" onClick={() => setOpen((x) => !x)}>{open ? 'Hide' : 'Show'}</Button>} />
+      {open && (
+        <div className="divide-y divide-line/60 border-t border-line">
+          {posts.map((p) => (
+            <div key={p.id} className="flex items-start gap-3 px-4 py-2.5 text-[12.5px]">
+              {p.status === 'sent' ? <Check size={14} className="mt-0.5 shrink-0 text-good" /> : <X size={14} className="mt-0.5 shrink-0 text-faint" />}
+              <span className="min-w-0 flex-1">
+                <span className="block truncate"><span className="font-medium">{serviceName(p.service)}</span> <span className="text-muted">{p.text}</span></span>
+                <span className="block text-[11.5px] text-faint">
+                  {p.status === 'sent'
+                    ? `${p.sentAs === 'draft' ? 'Saved as a draft in Buffer' : 'Added to the Buffer queue'} ${p.sentBy ? `by ${p.sentBy}` : 'automatically'} ${relTime(p.sentAt!)}`
+                    : `Dismissed${p.sentBy ? ` by ${p.sentBy}` : ''}`}
+                </span>
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+    </Card>
+  );
+}

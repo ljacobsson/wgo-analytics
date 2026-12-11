@@ -1,5 +1,6 @@
 import type { AiBudgetUnit, AiModelPrices, AiProviderConfig, AiProviderId, AiProviderInput, AiProviderTest, AiSearchInstall } from '../api/contract';
 import { AI_PROVIDERS } from '../api/contract';
+import { fixAgentKeyHint } from './fixes';
 
 /**
  * /api/install/ai-search in mock mode: the switch and provider keys and budgets, in localStorage. A key containing
@@ -75,7 +76,8 @@ function config(p: AiProviderId, s: Saved | undefined): AiProviderConfig {
 
 function view(): AiSearchInstall {
   const s = load();
-  return { enabled: aiSearchOn(), providers: AI_PROVIDERS.map((p) => config(p.id, s.providers[p.id])) };
+  const agent = fixAgentKeyHint();
+  return { enabled: aiSearchOn(), providers: AI_PROVIDERS.map((p) => config(p.id, s.providers[p.id])), githubAgentKey: agent ? { hint: agent } : null };
 }
 
 /** The provider models projects can pick: saved, enabled providers (AiSearchSettings.available). */
@@ -104,8 +106,15 @@ export function aiSearchInstallApi(method: string, parts: string[], body: unknow
   const cur = s.providers[provider];
   const { label, keyPlaceholder } = AI_PROVIDERS.find((x) => x.id === provider)!;
   const known = PROVIDERS[provider];
+  // useGithubAgentKey: the GitHub Agent's key, as the backend copies it (mock keys end in their hint)
+  const shared = () => {
+    if (provider !== 'anthropic') throw new AiInstallMockError(400, 'Only Anthropic can use the GitHub Agent’s key');
+    const hint = fixAgentKeyHint();
+    if (!hint) throw new AiInstallMockError(400, 'The GitHub Agent has no Claude API key saved');
+    return `sk-ant-api03-githubagentkey000000${hint}`;
+  };
   if (action === 'test' && method === 'POST') {
-    const given = (body as { apiKey?: string })?.apiKey;
+    const given = (body as { useGithubAgentKey?: boolean })?.useGithubAgentKey ? shared() : (body as { apiKey?: string })?.apiKey;
     if (!given && !cur) throw new AiInstallMockError(400, `No ${label} API key is saved`);
     return given?.includes('bad') ? { ok: false, error: known.rejected } : { ok: true, models: known.models };
   }
@@ -116,7 +125,7 @@ export function aiSearchInstallApi(method: string, parts: string[], body: unknow
   }
   if (!action && method === 'PUT') {
     const b = (body ?? {}) as Partial<AiProviderInput>;
-    const key = b.apiKey?.trim();
+    const key = b.useGithubAgentKey ? shared() : b.apiKey?.trim();
     if (!cur && !key) throw new AiInstallMockError(400, `${label} needs an API key`);
     if (key !== undefined && !known.key.test(key)) throw new AiInstallMockError(400, `That doesn’t look like a valid ${label} API key (${keyPlaceholder})`);
     if (key?.includes('bad')) throw new AiInstallMockError(400, known.rejected);

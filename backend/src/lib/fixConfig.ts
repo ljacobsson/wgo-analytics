@@ -76,9 +76,9 @@ let sm: SecretsManagerClient | undefined;
 const secretName = () => process.env.FIX_SECRET_NAME || null;
 let keyCache: { key: string | null; exp: number } | null = null;
 
-/** The saved Claude API key (agent only). */
-export async function apiKey(): Promise<string | null> {
-  if (keyCache && keyCache.exp > Date.now()) return keyCache.key;
+/** The saved Claude API key (the agent; the API too, to copy it to AI search: fresh, skipping the cache). */
+export async function apiKey(fresh = false): Promise<string | null> {
+  if (!fresh && keyCache && keyCache.exp > Date.now()) return keyCache.key;
   let key: string | null = null;
   const name = secretName();
   if (name) {
@@ -93,6 +93,11 @@ export async function apiKey(): Promise<string | null> {
   }
   keyCache = { key, exp: Date.now() + 5 * 60_000 };
   return key;
+}
+
+/** The last 4 characters of the saved Claude API key, or null. */
+export async function apiKeyHint(): Promise<string | null> {
+  return (await row())?.key_hint ?? null;
 }
 
 async function storeKey(key: string | null): Promise<void> {

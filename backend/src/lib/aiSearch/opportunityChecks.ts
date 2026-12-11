@@ -484,6 +484,8 @@ export async function runOpportunityChecks(pid: string, checkId: string, o: { fe
     }
     // deployed changes: their answers before and after, now with this run's
     await measureOutcomes(pid, now).catch((err) => console.warn(JSON.stringify({ msg: 'measuring ai search outcomes failed', projectId: pid, error: redactSecrets(String(err)) })));
+    // automatic outreach (lib/outreachPosts.ts): posts about the findings, when the project turned it on; never throws
+    await import('../outreachPosts').then((m) => m.afterAiSearchCheck(pid)).catch((err) => console.warn(JSON.stringify({ msg: 'automatic outreach failed', projectId: pid, error: redactSecrets(String(err)) })));
     return tally;
   } finally {
     await setJobState(doneKey(pid), new Date()).catch(() => undefined);

@@ -782,7 +782,7 @@ schema, ask for a command's options only when they use it, and can trim results 
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="dashboard/public/docs/architecture-dark.svg">
-  <img alt="WGO architecture: web apps and OpenTelemetry services send data through CloudFront to an intake Lambda, which queues it in SQS; Lambdas write Parquet to S3; a maintenance Lambda compacts it and rolls it up into Aurora DSQL; the dashboard, widget, kiosks and MCP clients query it through an HTTP API and Lambdas running DuckDB, and get live events over a WebSocket API; scheduled Lambdas send alerts and run uptime checks, and AI agents on Bedrock fix errors with pull requests on GitHub, review the site and plan Google Ads campaigns" src="dashboard/public/docs/architecture-light.svg">
+  <img alt="WGO architecture: web apps and OpenTelemetry services send data through CloudFront to an intake Lambda, which queues it in SQS; Lambdas write Parquet to S3; a maintenance Lambda compacts it and rolls it up into Aurora DSQL; the dashboard, widget, kiosks and MCP clients query it through an HTTP API and Lambdas running DuckDB, and get live events over a WebSocket API; scheduled Lambdas send alerts and run uptime checks, Lighthouse audits and screenshots; a queue of AI search questions is asked of ChatGPT, Gemini and Claude; and AI agents on Bedrock fix errors with pull requests on GitHub, review the site, plan Google Ads campaigns and write social posts for Buffer" src="dashboard/public/docs/architecture-light.svg">
 </picture>
 
 The SDK and OTLP intake answer as soon as the data is queued (a small Lambda behind CloudFront, on a function URL,

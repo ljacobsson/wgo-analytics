@@ -483,8 +483,8 @@ curl ${HOST}/privacy/erasures/<id> -H 'x-wgo-server-key: sk_…'
 
           <Section id="architecture" title="How it works">
             <div className="glass overflow-hidden p-3 sm:p-5">
-              <ThemedImg dark="docs/architecture-dark.svg" light="docs/architecture-light.svg" w={1710} h={1056}
-                alt="WGO architecture: web apps and OpenTelemetry services send data through CloudFront to an intake Lambda, which queues it in SQS; Lambdas write Parquet to S3; a maintenance Lambda compacts it and rolls it up into Aurora DSQL; the dashboard, widget, kiosks and MCP clients query it through an HTTP API and Lambdas running DuckDB, and get live events over a WebSocket API; scheduled Lambdas send alerts and run uptime checks, and AI agents on Bedrock fix errors with pull requests on GitHub, review the site and plan Google Ads campaigns" />
+              <ThemedImg dark="docs/architecture-dark.svg" light="docs/architecture-light.svg" w={1710} h={1222}
+                alt="WGO architecture: web apps and OpenTelemetry services send data through CloudFront to an intake Lambda, which queues it in SQS; Lambdas write Parquet to S3; a maintenance Lambda compacts it and rolls it up into Aurora DSQL; the dashboard, widget, kiosks and MCP clients query it through an HTTP API and Lambdas running DuckDB, and get live events over a WebSocket API; scheduled Lambdas send alerts and run uptime checks, Lighthouse audits and screenshots; a queue of AI search questions is asked of ChatGPT, Gemini and Claude; and AI agents on Bedrock fix errors with pull requests on GitHub, review the site, plan Google Ads campaigns and write social posts for Buffer" />
             </div>
             <List items={[
               <><B>Ingest.</B> A small Lambda behind CloudFront writes SDK batches and OTLP requests to SQS and answers straight away. Lambdas behind the queue write each batch to S3 as Parquet and, in parallel, push matching events to live watches over a WebSocket.</>,

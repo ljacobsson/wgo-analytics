@@ -3,7 +3,7 @@ import { ChevronDown, ChevronRight, MessageSquarePlus, Play, Sparkles, Trash2 } 
 import type { AiPrompt, AiPromptInput, AiResponse, AiSearchRun, AiSearchSettings, AiVisibility } from '../../api/contract';
 import {
   useAiEstimate, useAiPrompts, useAiResponses, useAiRun, useAiRuns, useAiSearchSettings, useAiVisibility, useCancelAiRun, useCreateAiPrompt,
-  useDeleteAiPrompt, useStartAiRun, useUpdateAiPrompt,
+  useDeleteAiPrompt, useSaveAiSearchSettings, useStartAiRun, useUpdateAiPrompt,
 } from '../../api/hooks';
 import { cn, fmtDateTime, fmtNum, relTime } from '../../lib/format';
 import { useProject } from '../../lib/project';
@@ -58,18 +58,14 @@ export function Prompts() {
               title={!s.brand ? 'Name the brand in Setup first' : undefined}><Sparkles size={14} />Suggest questions</Button>
             <Button onClick={() => setAdding(true)} disabled={prompts.data.length >= 50}><MessageSquarePlus size={14} />Add a question</Button>
             <Button variant="primary" disabled={!canRun} onClick={() => setRunning(null)}
-              title={!s.enabled ? 'Turn monitoring on in Setup first' : live ? 'A run is going' : !enabledCount ? 'Add a question first' : undefined}>
+              title={!s.enabled ? 'Turn monitoring on first' : live ? 'A run is going' : !enabledCount ? 'Add a question first' : undefined}>
               <Play size={14} />Run now
             </Button>
           </span>
         )}
       </div>
 
-      {!s.enabled && (
-        <Card className="px-4 py-2.5 text-[12.5px] text-muted">
-          Monitoring is off for this project, so nothing is asked.{owner ? <> <button className="text-accent hover:underline cursor-pointer" onClick={() => set({ tab: 'setup' })}>Turn it on in Setup</button>.</> : ' A project owner turns it on.'}
-        </Card>
-      )}
+      {!s.enabled && <MonitoringOff s={s} owner={owner} setup={() => set({ tab: 'setup' })} />}
       {live && <LiveRun run={live} owner={owner} open={() => set({ run: live.id })} />}
       <SuggestionsCard owner={owner} retry={() => setSuggesting(true)} />
 
@@ -100,6 +96,33 @@ export function Prompts() {
       <PromptDrawer prompt={open} owner={owner} canRun={canRun} onClose={() => set({ prompt: null })} ask={(id) => setRunning([id])} />
       <RunDrawer id={runId} owner={owner} onClose={() => set({ run: null })} />
     </div>
+  );
+}
+
+/** Monitoring is off: owners turn it on here once Setup has what a run needs (a brand and a model to ask). */
+function MonitoringOff({ s, owner, setup }: { s: AiSearchSettings; owner: boolean; setup: () => void }) {
+  const { project } = useProject();
+  const save = useSaveAiSearchSettings(project.id);
+  const toast = useToast();
+  const missing = !s.brand ? 'name the brand' : !s.providers.some((p) => p.enabled) ? 'pick a model to ask' : null;
+  const turnOn = () => save.mutate({ enabled: true }, {
+    onSuccess: () => toast({ title: 'Monitoring is on', body: 'Questions are asked on the schedule in Setup, or now with Run now.', tone: 'good' }),
+    onError: (er) => toast({ title: 'Couldn’t turn monitoring on', body: (er as Error).message, tone: 'bad' }),
+  });
+  const setupLink = (label: string) => <button className="text-accent hover:underline cursor-pointer" onClick={setup}>{label}</button>;
+  return (
+    <Card className="flex flex-wrap items-center gap-3 px-4 py-2.5 text-[12.5px] text-muted">
+      <span className="mr-auto">
+        Monitoring is off for this project, so nothing is asked.
+        {!owner ? ' A project owner turns it on.'
+          : !s.installEnabled ? ' AI search is off for this WGO: an admin turns it on.'
+            : missing ? <> To turn it on, {missing} in {setupLink('Setup')}.</>
+              : ' Turn it on to ask the questions now and on the schedule.'}
+      </span>
+      {owner && s.installEnabled && !missing && (
+        <Switch checked={false} onChange={() => !save.isPending && turnOn()} label={<span className="text-[12.5px] text-fg">Monitoring off</span>} />
+      )}
+    </Card>
   );
 }
 

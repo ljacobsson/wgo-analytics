@@ -25,6 +25,7 @@ import { mockSite, mockSiteImage } from './site';
 import * as SV from './surveys';
 import * as GSC from './search';
 import * as ADS from './googleAds';
+import * as OUT from './outreach';
 import * as LH from './lighthouse';
 import { aiTraffic } from './aiTraffic';
 import * as AIS from './aiSearchInstall';
@@ -351,6 +352,14 @@ export function handleApi(method: string, url: URL, body: unknown, email: string
         return ADS.adsApi(method, pid, parts.slice(3), url, body, email, project.role === 'owner', !new URLSearchParams(location.search).has('mock_nonadmin'), db.goals?.[pid] ?? []);
       } catch (e) {
         if (e instanceof ADS.AdsMockError) throw new MockHttpError(e.status, e.message);
+        throw e;
+      }
+    }
+    case 'outreach': {
+      try {
+        return OUT.outreachApi(method, pid, parts.slice(3), url, body, email, project.role === 'owner');
+      } catch (e) {
+        if (e instanceof OUT.OutreachMockError) throw new MockHttpError(e.status, e.message);
         throw e;
       }
     }
