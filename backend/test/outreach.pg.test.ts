@@ -41,6 +41,7 @@ d('Outreach (PostgreSQL)', async () => {
     orgs: [{ id: 'org1', name: 'Acme' }, { id: 'org2', name: 'Acme Labs' }],
     channels: { org1: [ch('li1', 'linkedin'), ch('x1', 'twitter', { isLocked: true })], org2: [ch('bs2', 'bluesky')] } as Record<string, BufferChannelRow[]>,
     calls: [] as string[],
+    busy: false, // Buffer refuses channel lists (e.g. the account's request limit)
   };
   OUT.seam.api = (key): BufferApi => ({
     async account() {
@@ -50,10 +51,12 @@ d('Outreach (PostgreSQL)', async () => {
     },
     async channels(org) {
       buffer.calls.push(`channels ${org}`);
+      if (buffer.busy) throw new Error('Buffer answered 429: too many requests');
       if (key !== buffer.validKey) throw new BufferAuthError('Buffer didn’t accept the API key.');
       return buffer.channels[org] ?? [];
     },
     async createPost() { throw new Error('not used here'); },
+    async uploadImage() { return { id: 'asset_1' }; },
   });
 
   const ev = (method: string, path: string, body?: string, q?: Record<string, string>, email = OWNER) => ({
@@ -112,15 +115,33 @@ d('Outreach (PostgreSQL)', async () => {
     expect(JSON.stringify(r.body)).not.toContain(buffer.validKey);
   });
 
-  it('lists the organization’s channels (members too) and caches them for a minute', async () => {
+  it('lists the organization’s channels (members too) and keeps them for an hour, so pages don’t spend Buffer API requests', async () => {
     buffer.calls = [];
+    expect((await call<OutreachSetup>('GET', out())).body.connection!.channelsAt).toBeNull();
     const r = await call<BufferChannel[]>('GET', out('channels'), undefined, undefined, MEMBER);
     expect(r.status).toBe(200);
     expect(r.body.map((c) => [c.id, c.service, c.locked, c.selected])).toEqual([['li1', 'linkedin', false, false], ['x1', 'twitter', true, false]]);
+    expect(Date.now() - Date.parse((await call<OutreachSetup>('GET', out())).body.connection!.channelsAt!)).toBeLessThan(60_000);
+    // stored in the database, so every Lambda reads the same list
+    await call('GET', out('channels'));
     await call('GET', out('channels'));
     expect(buffer.calls).toEqual(['channels org1']);
+    // after an hour Buffer is asked again
+    const age = () => query(`UPDATE buffer_connections SET channels_at = now() - interval '61 minutes' WHERE project_id = $1`, [pid]);
+    await age();
+    await call('GET', out('channels'));
+    expect(buffer.calls).toEqual(['channels org1', 'channels org1']);
+    // when Buffer can't answer the hourly check, the stored list is used; a refresh says why
+    await age();
+    buffer.busy = true;
+    const stale = await call<BufferChannel[]>('GET', out('channels'));
+    expect(stale.status).toBe(200);
+    expect(stale.body.map((c) => c.id)).toEqual(['li1', 'x1']);
+    expect((await call('GET', out('channels'), undefined, { refresh: '1' })).status).toBeGreaterThanOrEqual(500);
+    buffer.busy = false;
+    buffer.calls = [];
     await call('GET', out('channels'), undefined, { refresh: '1' });
-    expect(buffer.calls).toEqual(['channels org1', 'account', 'channels org1']);
+    expect(buffer.calls).toEqual(['account', 'channels org1']);
   });
 
   it('saves channels and the post mode; unknown channels and modes are refused', async () => {

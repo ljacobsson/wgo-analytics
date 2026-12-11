@@ -7,6 +7,7 @@ import { HttpError } from '../http';
  */
 
 export const API_URL = 'https://api.buffer.com';
+export const UPLOAD_URL = 'https://uploads.buffer.com/uploads';
 export const KEY_URL = 'https://publish.buffer.com/settings/api';
 export const CONNECT_URL = 'https://publish.buffer.com/channels/connect';
 
@@ -36,9 +37,17 @@ export interface BufferChannelRow {
 export interface BufferApi {
   account(): Promise<BufferAccount>;
   channels(organizationId: string): Promise<BufferChannelRow[]>;
-  /** A text post: a draft (draft: true) or added to the channel's queue. */
-  createPost(input: { channelId: string; text: string; draft: boolean }): Promise<{ id: string }>;
+  /** A post: a draft (draft: true) or added to the channel's queue, with images uploaded by uploadImage. */
+  createPost(input: { channelId: string; text: string; draft: boolean; images?: Array<{ id: string; altText: string }> }): Promise<{ id: string }>;
+  /**
+   * Uploads an image to Buffer (media has to live on Buffer's servers) and waits until it can be attached. Needs the
+   * key's assets:write and assets:read scopes.
+   */
+  uploadImage(input: { organizationId: string; bytes: Uint8Array; filename: string; mime: string }): Promise<{ id: string }>;
 }
+
+/** The API key lacks the scopes uploads need. */
+export const NO_UPLOAD_SCOPE = 'Your Buffer API key can’t upload images. Make a new key in Buffer with the assets:write and assets:read permissions and replace it in Settings, or remove the image from the post';
 
 const AUTH_CODES = new Set(['UNAUTHENTICATED', 'UNAUTHORIZED']);
 
@@ -99,10 +108,14 @@ export function bufferApi(apiKey: string, fetchFn: typeof fetch = fetch): Buffer
         isDisconnected: !!c.isDisconnected, isLocked: !!c.isLocked, isQueuePaused: !!c.isQueuePaused,
       }));
     },
-    async createPost({ channelId, text, draft }) {
+    async createPost({ channelId, text, draft, images = [] }) {
+      // the assets are written into the mutation (JSON strings are valid GraphQL strings), so no input type names are needed
+      const assets = images.length
+        ? `, assets: [${images.map((i) => `{ image: { id: ${JSON.stringify(i.id)}, metadata: { altText: ${JSON.stringify(i.altText || ' ')} } } }`).join(', ')}]`
+        : '';
       const d = await gql<{ createPost: { post?: { id: string } | null; message?: string } | null }>(
         `mutation WgoCreatePost($channelId: ChannelId!, $text: String!, $draft: Boolean) {
-           createPost(input: { channelId: $channelId, text: $text, schedulingType: automatic, mode: addToQueue, saveToDraft: $draft }) {
+           createPost(input: { channelId: $channelId, text: $text, schedulingType: automatic, mode: addToQueue, saveToDraft: $draft${assets} }) {
              ... on PostActionSuccess { post { id } }
              ... on MutationError { message }
            }
@@ -112,6 +125,40 @@ export function bufferApi(apiKey: string, fetchFn: typeof fetch = fetch): Buffer
       const r = d.createPost;
       if (r?.post?.id) return { id: r.post.id };
       throw new HttpError(502, `Buffer didn’t take the post: ${r?.message ?? 'no reason given'}`);
+    },
+    async uploadImage({ organizationId, bytes, filename, mime }) {
+      const b64 = (v: string) => Buffer.from(v).toString('base64');
+      let res: Response;
+      try {
+        res = await fetchFn(UPLOAD_URL, {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${apiKey}`, 'tus-resumable': '1.0.0', 'content-type': 'application/offset+octet-stream',
+            'upload-length': String(bytes.byteLength), 'upload-metadata': `filename ${b64(filename)},organizationId ${b64(organizationId)},filetype ${b64(mime)}`,
+          },
+          body: new Blob([bytes as BlobPart]),
+          signal: AbortSignal.timeout(60_000),
+        });
+      } catch (err) {
+        throw new HttpError(502, `Couldn’t reach Buffer: ${(err as Error).message}`);
+      }
+      const body = (await res.json().catch(() => null)) as { id?: string; status?: string; error?: string; message?: string } | null;
+      if (res.status === 401) throw new BufferAuthError('Buffer didn’t accept the API key. It may have been deleted or replaced in Buffer.');
+      if (res.status === 403) throw new HttpError(409, NO_UPLOAD_SCOPE);
+      if (res.status === 429) throw new HttpError(429, 'Buffer’s upload limit (30 a minute, 300 an hour) is used up; try again later');
+      if (res.status >= 300 || !body?.id) throw new HttpError(502, `Buffer didn’t take the image: ${body?.error ?? body?.message ?? `HTTP ${res.status}`}`);
+      let status = body.status ?? 'ready';
+      // a processing upload is polled until it's ready (5 s, then doubling; about a minute at most)
+      for (let wait = 5_000, waited = 0; status === 'processing' && waited < 60_000; waited += wait, wait *= 2) {
+        await new Promise((r) => setTimeout(r, wait));
+        const d = await gql<{ assets: { edges: Array<{ node: { id: string; status: string } }> } }>(
+          `query WgoAsset($organizationId: OrganizationId!, $ids: [String!]!) { assets(input: { organizationId: $organizationId, ids: $ids }) { edges { node { id status } } } }`,
+          { organizationId, ids: [body.id] },
+        ).catch((err: unknown) => { if (err instanceof BufferAuthError) throw new HttpError(409, NO_UPLOAD_SCOPE); throw err; });
+        status = d.assets.edges.find((e) => e.node.id === body.id)?.node.status ?? 'processing';
+      }
+      if (status !== 'ready') throw new HttpError(502, status === 'failed' ? 'Buffer couldn’t process the image' : 'Buffer is still processing the image; try again in a minute');
+      return { id: body.id };
     },
   };
 }

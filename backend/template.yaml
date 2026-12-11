@@ -596,6 +596,10 @@ Resources:
             - Effect: Allow
               Action: lambda:InvokeFunction
               Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-SiteReviewFunction-run'
+            # outreach post images an owner uploads, replaces or removes (lib/outreachImages.ts)
+            - Effect: Allow
+              Action: s3:DeleteObject
+              Resource: !Sub '${DataBucket.Arn}/outreach/*'
             # Google Ads budget plans (named, like site reviews)
             - Effect: Allow
               Action: lambda:InvokeFunction
@@ -1478,6 +1482,10 @@ Resources:
             - Effect: Allow
               Action: [s3:PutObject, s3:DeleteObject]
               Resource: !Sub '${DataBucket.Arn}/site-crawls/*'
+            # outreach post images (lib/outreachImages.ts), rendered with the batch or when an owner asks for one
+            - Effect: Allow
+              Action: [s3:PutObject, s3:DeleteObject]
+              Resource: !Sub '${DataBucket.Arn}/outreach/*'
             # analysing AI search answers again (lib/aiSearch/analysis.ts) adds rows to their tables
             - Effect: Allow
               Action: s3:PutObject
@@ -1579,7 +1587,7 @@ Resources:
     Properties:
       ServiceToken: !GetAtt MigrateFunction.Arn
       SchemaVersion: !Ref SchemaVersion
-      SchemaHash: '2026-12-11-7' # bump when src/lib/schema.ts changes
+      SchemaHash: '2026-12-11-10' # bump when src/lib/schema.ts changes
 
   # ---------------------------------------------------------------- dashboard + SDK hosting
   WebBucket:

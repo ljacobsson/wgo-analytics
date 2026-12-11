@@ -59,6 +59,7 @@ d('Outreach post builder (PostgreSQL)', async () => {
   const api = (await import('../src/handlers/api')).handler;
   const OUT = await import('../src/lib/outreach');
   const OUTP = await import('../src/lib/outreachPosts');
+  const OUTB = await import('../src/lib/outreachBuilder');
   const { forgetSettings } = await import('../src/lib/installSettings');
 
   const OWNER = 'owner@example.com';
@@ -69,6 +70,7 @@ d('Outreach post builder (PostgreSQL)', async () => {
     async account() { return { id: 'acc1', email: null, name: 'Lampshop', organizations: [{ id: 'org1', name: 'Lampshop' }] }; },
     async channels() { return [ch('li1', 'linkedin'), ch('x1', 'twitter')]; },
     async createPost() { return { id: 'bp_1' }; },
+    async uploadImage() { return { id: 'asset_1' }; },
   });
 
   const ev = (method: string, path: string, body?: string) => ({
@@ -145,6 +147,7 @@ d('Outreach post builder (PostgreSQL)', async () => {
   });
 
   it('suggests angles from the pages’ data and the notes; angles that name a competitor are dropped', async () => {
+    await call('PATCH', `/api/projects/${pid}/outreach`, { tone: 'Calm and expert. Short sentences.' });
     const r = await call<OutreachBatch>('POST', out('angles'), { paths: ['/lamps/reading', '/chairs'], goal: 'teach', notes: 'Mention free returns.', language: 'SV' });
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     expect(r.body).toMatchObject({ kind: 'angles', status: 'queued', brief: { paths: ['/lamps/reading', '/chairs'], goal: 'teach', notes: 'Mention free returns.', channelIds: ['li1', 'x1'], language: 'sv' } });
@@ -161,6 +164,9 @@ d('Outreach post builder (PostgreSQL)', async () => {
     expect(sent).toContain('best reading lamp');
     expect(sent).toContain('Explain or teach');
     expect(sent).toContain('Language: write every title, hook and reason in Swedish (sv)');
+    expect(sent).toContain('<tone_of_voice>\nCalm and expert. Short sentences.\n</tone_of_voice>');
+    for (const prompt of [OUTB.ANGLES_PROMPT, OUTB.COMPOSE_PROMPT]) expect(prompt).toContain('The tone of voice (in tone_of_voice');
+    await call('PATCH', `/api/projects/${pid}/outreach`, { tone: null });
     const b = (await call<OutreachBatch>('GET', out(`batches/${r.body.id}`))).body;
     expect(b).toMatchObject({ status: 'done', dropped: 1 });
     expect(b.angles!.map((a) => [a.title, a.paths])).toEqual([['Light for long reads', ['/lamps/reading']], ['A reading corner', ['/lamps/reading', '/chairs']]]);

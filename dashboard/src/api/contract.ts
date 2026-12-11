@@ -3455,6 +3455,7 @@ export interface BufferConnection {
   connectedAt: string;
   checkedAt: string;
   error: string | null; // the last call to Buffer failed with this (e.g. the key was deleted in Buffer)
+  channelsAt: string | null; // when Buffer last listed the channels; WGO keeps the list for an hour, or until refresh (GET …/channels?refresh=1)
 }
 // automatic outreach, after each AI search check: off; review (write posts, they wait for an owner); buffer (write
 // posts and send each to Buffer, as a draft or into the queue per postMode, up to perWeek per channel)
@@ -3465,6 +3466,8 @@ export interface OutreachSettings {
   auto: OutreachAutoMode;
   perWeek: number; // automatic posts per channel in any 7 days (1 to 14; default 3)
   language: string | null; // the language posts are written in, a language tag ("sv", "en-GB"); null: automatic, the pages' and the brand's market's
+  images: OutreachImagesMode; // auto: the model gives each idea an image (a card or a screenshot of the page); off: text only
+  tone: string | null; // the tone of voice every post is written in (owners describe it, at most 600 characters); null: none
   updatedBy: string | null;
   updatedAt: string | null;
 }
@@ -3488,9 +3491,10 @@ export interface BufferChannel {
   queuePaused: boolean;
   selected: boolean; // outreach may post to it
 }
-export interface OutreachSettingsInput { organizationId?: string; channelIds?: string[]; postMode?: OutreachPostMode; auto?: OutreachAutoMode; perWeek?: number; language?: string | null }
+export type OutreachImagesMode = 'auto' | 'off';
+export interface OutreachSettingsInput { organizationId?: string; channelIds?: string[]; postMode?: OutreachPostMode; auto?: OutreachAutoMode; perWeek?: number; language?: string | null; images?: OutreachImagesMode; tone?: string | null }
 // GET    /api/projects/{pid}/outreach                      -> OutreachSetup   (any member)
-// GET    /api/projects/{pid}/outreach/channels[?refresh=1] -> BufferChannel[] (any member; 409 when not connected; cached for a minute)
+// GET    /api/projects/{pid}/outreach/channels[?refresh=1] -> BufferChannel[] (any member; 409 when not connected; Buffer is asked at most hourly, or on refresh)
 // PUT    /api/projects/{pid}/outreach/buffer  {apiKey}     -> OutreachSetup   (owner; 400 when Buffer refuses the key)
 // DELETE /api/projects/{pid}/outreach/buffer               -> OutreachSetup   (owner; the settings stay)
 // PATCH  /api/projects/{pid}/outreach  OutreachSettingsInput -> OutreachSetup (owner; another organization clears the channels)
@@ -3544,11 +3548,37 @@ export interface OutreachPost {
   sentAt: string | null;
   editedBy: string | null;
   createdAt: string;
+  image: OutreachImage | null; // sent with the post: uploaded to Buffer first
+  imageStatus: 'rendering' | 'failed' | null; // rendering: being made (the current image, if any, stays until it's done)
+  imageError: string | null; // why the last image couldn't be made
 }
 // What suggested posts are written from (lib/outreachTopics.ts): open AI search findings; Google Search topics
 // (rising queries, queries shown often where the page nearly ranks on top); Google Ads topics (campaigns that convert,
 // campaigns that miss searches for lack of budget). A topic with a post in the last 30 days waits.
 export type OutreachTopicSource = 'ai_search' | 'google_search' | 'google_ads';
+// A post's image (lib/outreachImages.ts): a card (a headline drawn in the site's look next to a picture of the page),
+// a screenshot of the page, a drawing (an illustration or diagram the model drew in the site's colours and fonts), or
+// one an owner uploaded. 1800×1013 when WGO made it.
+export type OutreachImageKind = 'card' | 'screenshot' | 'drawing' | 'upload';
+export interface OutreachImage {
+  key: string; // where it's stored; changes when the image does
+  kind: OutreachImageKind;
+  mime: string;
+  width: number | null;
+  height: number | null;
+  alt: string; // for screen readers
+  headline: string | null; // card
+  subline: string | null; // card
+  focus: string | null; // screenshot: the heading it's scrolled to
+  ask: string | null; // drawing: what an owner asked to be drawn (null: the model chose it)
+}
+// drawing: ask says what to draw (the model draws it in the background); svg: a drawing of your own (checked as the model's are)
+export interface OutreachImageRequest { kind: 'card' | 'screenshot' | 'drawing'; headline?: string; subline?: string; focus?: string; ask?: string; svg?: string; alt?: string }
+// GET    /api/projects/{pid}/outreach/posts/{id}/image                       -> {image: data URL} (any member)
+// POST   /api/projects/{pid}/outreach/posts/{id}/image OutreachImageRequest  -> OutreachPost (owner; made in the background: imageStatus 'rendering')
+// PUT    /api/projects/{pid}/outreach/posts/{id}/image {data, alt?}          -> OutreachPost (owner; PNG, JPEG, GIF or WebP up to 4 MB, data as a data URL or base64)
+// DELETE /api/projects/{pid}/outreach/posts/{id}/image                       -> OutreachPost (owner)
+// PATCH  /api/projects/{pid}/outreach/posts/{id} {text?, alt?}               -> OutreachPost (owner; alt: the image's alt text)
 export interface OutreachPostsState {
   latest: OutreachBatch | null;
   posts: OutreachPost[]; // open ones, and those sent or dismissed in the last 30 days; newest first

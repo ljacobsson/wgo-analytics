@@ -3,6 +3,7 @@ import { execute, query } from './db';
 import { PROJECT_CONFIG_TABLES } from './projects';
 import { forgetFileLists } from './store/cache';
 import { purgeSite } from './sites';
+import { purgeOutreachImages } from './outreachImages';
 import { purgeSiteReviews } from './siteReviews';
 import { location } from './store/files';
 import { projectPrefix, RAW_TABLES } from './store/tables';
@@ -47,6 +48,7 @@ export async function purgeDeletedProjects(deadline: number, now = Date.now()): 
     for (const table of PROJECT_CONFIG_TABLES) await execute(`DELETE FROM ${table} WHERE project_id = $1`, [id]);
     await purgeSite(id);
     await purgeSiteReviews(id);
+    await purgeOutreachImages(id);
     for (const [table, key] of BULK_TABLES) {
       for (;;) {
         if (Date.now() > deadline) return { done: false, purged, files };

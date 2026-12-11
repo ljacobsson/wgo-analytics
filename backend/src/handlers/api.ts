@@ -47,6 +47,7 @@ import * as GSC from '../lib/searchConsole';
 import * as ADS from '../lib/googleAds/connection';
 import * as OUT from '../lib/outreach';
 import * as OUTB from '../lib/outreachBuilder';
+import * as OUTI from '../lib/outreachImages';
 import * as OUTP from '../lib/outreachPosts';
 import * as ADP from '../lib/googleAds/plans';
 import * as ADR from '../lib/googleAds/report';
@@ -417,7 +418,15 @@ async function route(method: string, parts: string[], q: Q, email: string, event
     if (what === 'angles' && method === 'POST') return OUTB.startAngles(pid, email, jsonBody(event));
     if (what === 'compose' && method === 'POST') return OUTB.startCompose(pid, email, jsonBody(event));
     if (what === 'batches' && id && method === 'GET') return OUTP.getBatch(pid, id);
+    if (what === 'posts' && id && action === 'image' && method === 'GET') return OUTI.imageData(pid, id);
     if (project.role !== 'owner') throw new HttpError(403, 'Only project owners can do that');
+    if (what === 'posts' && id && action === 'image') {
+      if (method === 'POST') await OUTI.requestImage(pid, id, jsonBody(event));
+      else if (method === 'PUT') await OUTI.uploadImage(pid, id, jsonBody(event));
+      else if (method === 'DELETE') await OUTI.removeImage(pid, id);
+      else throw new HttpError(405, 'Method not allowed');
+      return OUTP.getPost(pid, id);
+    }
     if (what === 'posts' && id && !action && method === 'PATCH') return OUTP.editPost(pid, id, email, jsonBody(event));
     if (what === 'posts' && id && action === 'send' && method === 'POST') return OUTP.sendPost(pid, id, email);
     if (what === 'posts' && id && action === 'dismiss' && method === 'POST') return OUTP.dismissPost(pid, id, email);

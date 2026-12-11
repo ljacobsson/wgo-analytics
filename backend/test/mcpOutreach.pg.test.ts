@@ -63,6 +63,7 @@ d('MCP outreach tools (PostgreSQL)', async () => {
     async account() { return { id: 'acc1', email: 'social@shop.test', name: 'Shop', organizations: [{ id: 'org1', name: 'Shop' }] }; },
     async channels() { return [ch('li1', 'linkedin')]; },
     async createPost(input) { created.push(input); return { id: `bp_${created.length}` }; },
+    async uploadImage() { return { id: 'asset_1' }; },
   });
 
   const callTool = async (name: string, args: Record<string, unknown>, email = OWNER) => {
@@ -142,7 +143,7 @@ d('MCP outreach tools (PostgreSQL)', async () => {
     expect(created).toHaveLength(0);
     const sent = await callTool('send_outreach_post', { projectId: pid, postId, confirm: true });
     expect(sent.json).toMatchObject({ status: 'sent', sentAs: 'queue', sentBy: OWNER });
-    expect(created).toEqual([{ channelId: 'li1', draft: false, text: expect.stringContaining('Warm light for reading') }]);
+    expect(created).toEqual([{ channelId: 'li1', draft: false, text: expect.stringContaining('Warm light for reading'), images: [] }]);
     expect((await callTool('dismiss_outreach_post', { projectId: pid, postId })).isError).toBe(true); // sent already
   });
 

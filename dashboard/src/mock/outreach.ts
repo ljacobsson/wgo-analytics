@@ -1,4 +1,4 @@
-import type { BufferChannel, BufferConnection, OutreachAngle, OutreachBatch, OutreachBrief, OutreachPageInfo, OutreachPost, OutreachPostsState, OutreachSettings, OutreachSetup, OutreachTopicSource } from '../api/contract';
+import type { BufferChannel, BufferConnection, OutreachAngle, OutreachBatch, OutreachBrief, OutreachImage, OutreachImageRequest, OutreachPageInfo, OutreachPost, OutreachPostsState, OutreachSettings, OutreachSetup, OutreachTopicSource } from '../api/contract';
 
 /**
  * Outreach in mock mode: the demo project starts unconnected (?mock_outreach_connected: connected to "Acme Social").
@@ -10,7 +10,11 @@ const DAY = 86400e3;
 
 export class OutreachMockError extends Error { constructor(public status: number, m: string) { super(m); } }
 
-interface State { conns: Record<string, BufferConnection>; settings: Record<string, OutreachSettings>; batches?: Record<string, OutreachBatch>; posts?: Record<string, OutreachPost[]>; built?: Record<string, OutreachBatch> }
+interface State {
+  conns: Record<string, BufferConnection>; settings: Record<string, OutreachSettings>; batches?: Record<string, OutreachBatch>; posts?: Record<string, OutreachPost[]>; built?: Record<string, OutreachBatch>;
+  images?: Record<string, string>; // image key -> data URL
+  pending?: Record<string, { spec: OutreachImageRequest; at: number }>; // post id -> the image being made
+}
 
 const ORGS = [{ id: 'org_acme', name: 'Acme' }, { id: 'org_labs', name: 'Acme Labs' }];
 type Row = Omit<BufferChannel, 'selected'>;
@@ -26,7 +30,7 @@ const CHANNELS: Record<string, Row[]> = {
   org_labs: [ch('ch_th', 'threads', 'acmelabs', 'Acme Labs', 'Threads Profile')],
 };
 
-const defaults = (): OutreachSettings => ({ postMode: 'draft', channelIds: [], auto: 'off', perWeek: 3, language: null, updatedBy: null, updatedAt: null });
+const defaults = (): OutreachSettings => ({ postMode: 'draft', channelIds: [], auto: 'off', perWeek: 3, language: null, images: 'auto', tone: null, updatedBy: null, updatedAt: null });
 
 function load(email: string): State {
   try {
@@ -36,19 +40,19 @@ function load(email: string): State {
   const s: State = { conns: {}, settings: {} };
   if (new URLSearchParams(location.search).has('mock_outreach_connected')) {
     s.conns.prj_demo = conn(email, '9f3c', 'org_acme', new Date(Date.now() - 5 * DAY).toISOString());
-    s.settings.prj_demo = { postMode: 'draft', channelIds: ['ch_li'], auto: 'off', perWeek: 3, language: null, updatedBy: email, updatedAt: new Date(Date.now() - 5 * DAY).toISOString() };
+    s.settings.prj_demo = { postMode: 'draft', channelIds: ['ch_li'], auto: 'off', perWeek: 3, language: null, images: 'auto', tone: null, updatedBy: email, updatedAt: new Date(Date.now() - 5 * DAY).toISOString() };
   }
   return s;
 }
 const save = (s: State) => localStorage.setItem(KEY, JSON.stringify(s));
 const conn = (email: string, hint: string, org: string, at = new Date().toISOString()): BufferConnection => ({
   keyHint: hint, accountEmail: 'social@acme.test', accountName: 'Acme Social', organizations: ORGS, organizationId: org,
-  connectedBy: email, connectedAt: at, checkedAt: at, error: null,
+  connectedBy: email, connectedAt: at, checkedAt: at, error: null, channelsAt: at,
 });
 
 export function outreachApi(method: string, pid: string, rest: string[], url: URL, body: unknown, email: string, owner: boolean): unknown {
   const s = load(email);
-  const settings = () => s.settings[pid] ?? defaults();
+  const settings = (): OutreachSettings => ({ ...defaults(), ...s.settings[pid] });
   const setup = (): OutreachSetup => ({
     canManage: owner, connection: s.conns[pid] ?? null, settings: settings(),
     keyUrl: 'https://publish.buffer.com/settings/api', connectUrl: 'https://publish.buffer.com/channels/connect',
@@ -58,7 +62,7 @@ export function outreachApi(method: string, pid: string, rest: string[], url: UR
   if (what === 'channels' && method === 'GET') {
     const c = s.conns[pid];
     if (!c) throw new OutreachMockError(409, 'Buffer isn’t connected: a project owner connects it on the Outreach page');
-    if (url.searchParams.get('refresh') === '1') { c.checkedAt = new Date().toISOString(); save(s); }
+    if (url.searchParams.get('refresh') === '1') { c.checkedAt = c.channelsAt = new Date().toISOString(); save(s); }
     const chosen = new Set(settings().channelIds);
     return (CHANNELS[c.organizationId ?? ''] ?? []).map((r) => ({ ...r, selected: chosen.has(r.id) }));
   }
@@ -91,6 +95,16 @@ export function outreachApi(method: string, pid: string, rest: string[], url: UR
       next.perWeek = b.perWeek as number;
     }
     if ('language' in b) next.language = (b.language as string | null) || null;
+    if ('tone' in b) {
+      const t = typeof b.tone === 'string' ? b.tone.trim() : b.tone == null ? '' : null;
+      if (t === null) throw new OutreachMockError(400, 'tone is text, or null for none');
+      if (t.length > 600) throw new OutreachMockError(400, 'The tone of voice is at most 600 characters');
+      next.tone = t || null;
+    }
+    if ('images' in b) {
+      if (b.images !== 'auto' && b.images !== 'off') throw new OutreachMockError(400, 'images is auto or off');
+      next.images = b.images;
+    }
     if ('postMode' in b) {
       if (b.postMode !== 'draft' && b.postMode !== 'queue') throw new OutreachMockError(400, 'postMode is draft or queue');
       next.postMode = b.postMode;
@@ -169,21 +183,27 @@ function postsApi(s: State, method: string, pid: string, rest: string[], body: u
     let n = 0;
     for (const f of findings) {
       const sid = 'sg_' + Math.random().toString(36).slice(2, 10);
+      const spec: OutreachImageRequest | null = settings.images === 'off' ? null : f.source === 'google_ads'
+        ? { kind: 'screenshot', focus: '', alt: `The ${f.path} page on acme.example` }
+        : { kind: 'card', headline: f.angle, subline: f.title, alt: `A card reading “${f.angle}” next to the ${f.path} page` };
       for (const r of chosen) {
         const t = f.text[r.service] ?? f.text.linkedin;
         const link = `https://acme.example${f.path}?utm_source=${r.service}&utm_medium=social&utm_campaign=wgo-outreach`;
-        list.push({
+        const post: OutreachPost = {
           id: 'op_' + Math.random().toString(36).slice(2, 10), suggestionId: sid, batchId: b.id, finding: { id: f.id, title: f.title, path: f.path, source: f.source },
           angle: f.angle, rationale: f.rationale, channelId: r.id, channelName: r.displayName ?? r.name, service: r.service, text: t, link,
           linkLength: linkLen(r.service, link), maxLength: LIMITS[r.service].max, status: 'open', error: null, bufferPostId: null, sentAs: null, sentBy: null, sentAt: null,
-          editedBy: null, createdAt: now,
-        });
+          editedBy: null, createdAt: now, image: null, imageStatus: null, imageError: null,
+        };
+        list.push(post);
+        if (spec) startImage(s, post, spec);
         n++;
       }
     }
     batches[pid] = { ...b, status: 'done', posts: n, dropped: 1, costUsd: 0.06, finishedAt: now };
     save(s);
   }
+  finishImages(s, list);
   const [id, action] = rest;
   const left = FINDINGS.filter((f) => !list.some((p) => p.finding?.id === f.id));
   const findingsLeft = left.length;
@@ -201,17 +221,52 @@ function postsApi(s: State, method: string, pid: string, rest: string[], body: u
     save(s);
     return batches[pid];
   }
+  if (action === 'image' && method === 'GET') {
+    const p = list.find((x) => x.id === id);
+    const data = p?.image && s.images?.[p.image.key];
+    if (!data) throw new OutreachMockError(404, 'That post has no image');
+    return { image: data };
+  }
   if (!owner) throw new OutreachMockError(403, 'Only project owners can do that');
   const p = list.find((x) => x.id === id);
   if (!p) throw new OutreachMockError(404, 'Post not found');
   if (p.status !== 'open') throw new OutreachMockError(409, `That post was ${p.status} already`);
-  const bb = (body ?? {}) as { text?: string };
-  if (!action && method === 'PATCH') {
+  const bb = (body ?? {}) as { text?: string; alt?: string };
+  if (action === 'image') {
+    if (method === 'POST') {
+      if (p.imageStatus === 'rendering') throw new OutreachMockError(409, 'An image is being made for that post already');
+      const r = (body ?? {}) as OutreachImageRequest;
+      if (r.kind !== 'card' && r.kind !== 'screenshot' && r.kind !== 'drawing') throw new OutreachMockError(400, 'kind is card, screenshot or drawing');
+      if (r.kind === 'card' && (r.headline ?? '').trim().length < 3) throw new OutreachMockError(400, 'A card needs a headline (3 to 70 characters, no links)');
+      if (r.kind === 'drawing' && (r.ask ?? '').trim().length < 3) throw new OutreachMockError(400, 'Say what to draw (3 to 400 characters, no links)');
+      startImage(s, p, { ...r, alt: r.alt || p.image?.alt || `An image about ${p.link ? new URL(p.link).pathname : 'the site'}` });
+    } else if (method === 'PUT') {
+      const r = (body ?? {}) as { data?: string; alt?: string };
+      const m = /^data:(image\/(?:png|jpeg|gif|webp));base64,/.exec(r.data ?? '');
+      if (!m) throw new OutreachMockError(400, 'That isn’t a PNG, JPEG, GIF or WebP image');
+      const dims = pngSize(r.data!);
+      setImage(s, p, { key: newKey(), kind: 'upload', mime: m[1], width: dims?.[0] ?? null, height: dims?.[1] ?? null, alt: (r.alt ?? p.image?.alt ?? '').slice(0, 250), headline: null, subline: null, focus: null, ask: null }, r.data!);
+      Object.assign(p, { imageStatus: null, imageError: null });
+    } else if (method === 'DELETE') {
+      setImage(s, p, null, null);
+      Object.assign(p, { imageStatus: null, imageError: null });
+      delete s.pending?.[p.id];
+    } else throw new OutreachMockError(405, 'Method not allowed');
+    save(s);
+    return p;
+  }
+  if (!action && method === 'PATCH' && 'alt' in bb && !('text' in bb)) {
+    if (!p.image) throw new OutreachMockError(409, 'That post has no image');
+    const alt = (bb.alt ?? '').trim();
+    if (!alt) throw new OutreachMockError(400, 'The alt text is empty');
+    p.image = { ...p.image, alt: alt.slice(0, 250) };
+  } else if (!action && method === 'PATCH') {
     const text = (bb.text ?? '').trim();
     if (!text) throw new OutreachMockError(400, 'The post is empty');
     if ([...text].length + p.linkLength > p.maxLength) throw new OutreachMockError(400, `Too long: at most ${p.maxLength - p.linkLength} characters besides the link`);
     Object.assign(p, { text, editedBy: email });
   } else if (action === 'send' && method === 'POST') {
+    if (p.imageStatus === 'rendering') throw new OutreachMockError(409, 'The image is still being made: send the post when it’s done');
     if (!settings.channelIds.includes(p.channelId)) throw new OutreachMockError(409, 'That channel isn’t chosen for outreach any more (Settings)');
     Object.assign(p, { status: 'sent', bufferPostId: 'bp_' + Date.now(), sentAs: settings.postMode, sentBy: email, sentAt: new Date().toISOString(), error: null });
   } else if (action === 'dismiss' && method === 'POST') {
@@ -289,6 +344,7 @@ function builtBatch(s: State, pid: string, id: string): OutreachBatch {
       const list = ((s.posts ??= {})[pid] ??= []);
       const angle = brief.angle?.title ?? 'From your notes';
       const sid = 'sg_' + Math.random().toString(36).slice(2, 10);
+      const images = s.settings[pid]?.images !== 'off';
       let n = 0;
       for (const chId of brief.channelIds) {
         const r = Object.values(CHANNELS).flat().find((x) => x.id === chId)!;
@@ -297,11 +353,18 @@ function builtBatch(s: State, pid: string, id: string): OutreachBatch {
           ? `${hook} Our ${name} make it easy.`.slice(0, 230)
           : `${hook}\n\nOur ${name} are made for exactly this: warm light where you need it, built to last. Have a look at the range and find the one that fits your home.`;
         const link = `https://acme.example${first}?utm_source=${r.service}&utm_medium=social&utm_campaign=wgo-outreach`;
-        list.push({
+        const post: OutreachPost = {
           id: 'op_' + Math.random().toString(36).slice(2, 10), suggestionId: sid, batchId: b.id, finding: null, angle, rationale: `Written in the post builder for ${titleOf(first)}.`,
           channelId: r.id, channelName: r.displayName ?? r.name, service: r.service, text, link, linkLength: linkLen(r.service, link), maxLength: LIMITS[r.service].max,
           status: 'open', error: null, bufferPostId: null, sentAs: null, sentBy: null, sentAt: null, editedBy: null, createdAt: new Date().toISOString(),
-        });
+          image: null, imageStatus: null, imageError: null,
+        };
+        list.push(post);
+        if (images) {
+          startImage(s, post, /\b(draw|drawing|diagram|illustrat)/i.test(brief.notes)
+            ? { kind: 'drawing', alt: `A drawing for ${titleOf(first)}` }
+            : { kind: 'card', headline: (brief.angle?.title ?? titleOf(first)).slice(0, 70), subline: titleOf(first), alt: `A card about ${titleOf(first)}` });
+        }
         n++;
       }
       Object.assign(b, { status: 'done', posts: n, costUsd: 0.04, finishedAt: new Date().toISOString() });
@@ -310,4 +373,116 @@ function builtBatch(s: State, pid: string, id: string): OutreachBatch {
     save(s);
   } else if (b.status === 'queued' && Date.now() - Date.parse(b.createdAt) > 600) return { ...b, status: 'running' };
   return b;
+}
+
+// ---------------------------------------------------------------- images
+
+const RENDER_MS = 2500;
+const newKey = () => 'mock/' + Math.random().toString(36).slice(2, 12);
+const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const svgUrl = (svg: string) => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+
+/** Lines of at most n characters. */
+function wrap(t: string, n: number): string[] {
+  const out: string[] = [];
+  for (const w of t.split(/\s+/)) {
+    if (out.length && (out.at(-1)! + ' ' + w).length <= n) out[out.length - 1] += ' ' + w;
+    else out.push(w);
+  }
+  return out;
+}
+
+/** A stand-in for the page: header, a hero with a heading, and a grid of lamps. */
+function pageSvg(x: number, y: number, w: number, path: string, focus: string): string {
+  const h = Math.round(w * 0.62), s = w / 640;
+  const cells = [0, 1, 2].map((i) => `<rect x="${x + (24 + i * 200) * s}" y="${y + 250 * s}" width="${184 * s}" height="${120 * s}" rx="${8 * s}" fill="#f3e9dc"/><circle cx="${x + (116 + i * 200) * s}" cy="${y + 300 * s}" r="${26 * s}" fill="#e7b75f"/>`).join('');
+  return `<g><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${10 * s}" fill="#fffdf9" stroke="#e6dccf"/>
+    <rect x="${x}" y="${y}" width="${w}" height="${28 * s}" rx="${10 * s}" fill="#efe7dc"/><circle cx="${x + 18 * s}" cy="${y + 14 * s}" r="${5 * s}" fill="#d9cbb8"/><circle cx="${x + 34 * s}" cy="${y + 14 * s}" r="${5 * s}" fill="#d9cbb8"/>
+    <text x="${x + 60 * s}" y="${y + 19 * s}" font-size="${12 * s}" fill="#8a7d6c" font-family="ui-sans-serif, system-ui">acme.example${esc(path)}</text>
+    <text x="${x + 24 * s}" y="${y + 80 * s}" font-size="${15 * s}" font-weight="700" fill="#2b241c" font-family="Georgia, serif">Acme</text>
+    <text x="${x + 24 * s}" y="${y + 150 * s}" font-size="${30 * s}" font-weight="700" fill="#2b241c" font-family="Georgia, serif">${esc((focus || 'Warm light for every room').slice(0, 34))}</text>
+    <rect x="${x + 24 * s}" y="${y + 172 * s}" width="${300 * s}" height="${10 * s}" rx="${5 * s}" fill="#e6dccf"/><rect x="${x + 24 * s}" y="${y + 192 * s}" width="${240 * s}" height="${10 * s}" rx="${5 * s}" fill="#e6dccf"/>
+    ${cells}</g>`;
+}
+
+function cardSvg(headline: string, subline: string, path: string): string {
+  const lines = wrap(headline, 18).slice(0, 4), size = headline.length > 40 ? 52 : 64;
+  const sub = wrap(subline, 34).slice(0, 2);
+  return svgUrl(`<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="675" viewBox="0 0 1200 675">
+    <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#fbf6ef"/><stop offset="1" stop-color="#f1e4d1"/></linearGradient></defs>
+    <rect width="1200" height="675" fill="url(#g)"/><circle cx="1080" cy="80" r="220" fill="#c8862e" opacity=".12"/>
+    <text x="72" y="96" font-size="26" font-weight="700" fill="#2b241c" font-family="Georgia, serif">Acme</text>
+    ${lines.map((l, i) => `<text x="72" y="${210 + i * size * 1.1}" font-size="${size}" font-weight="700" fill="#2b241c" font-family="Georgia, serif">${esc(l)}</text>`).join('')}
+    ${sub.map((l, i) => `<text x="72" y="${232 + lines.length * size * 1.1 + i * 34}" font-size="26" fill="#6b5e4e" font-family="ui-sans-serif, system-ui">${esc(l)}</text>`).join('')}
+    ${pageSvg(660, 160, 500, path, '')}
+    <rect x="72" y="595" width="56" height="6" rx="3" fill="#c8862e"/><text x="146" y="604" font-size="22" fill="#6b5e4e" font-family="ui-sans-serif, system-ui">acme.example</text></svg>`);
+}
+
+const screenshotSvg = (path: string, focus: string) =>
+  svgUrl(`<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="675" viewBox="0 0 1200 675"><rect width="1200" height="675" fill="#fffdf9"/>${pageSvg(0, 0, 1200, path, focus)}</svg>`);
+
+/** A stand-in drawing: three steps, labelled with the first words of what was asked for. */
+function drawingSvg(ask: string): string {
+  const words = ask.replace(/[^\p{L}\p{N}\s-]/gu, '').split(/\s+/).filter((w) => w.length > 2).slice(0, 6);
+  const labels = [words.slice(0, 2), words.slice(2, 4), words.slice(4, 6)].map((w, i) => w.join(' ') || ['Ask', 'Make', 'Share'][i]);
+  const box = (x: number, n: number, label: string, last: boolean) =>
+    `<rect x="${x}" y="190" width="280" height="250" rx="24" fill="${last ? '#f6e7cf' : '#fffdf9'}" stroke="${last ? '#c8862e' : '#e6dccf'}" stroke-width="3"/>`
+    + `<circle cx="${x + 140}" cy="275" r="44" fill="#c8862e"/><text x="${x + 140}" y="288" text-anchor="middle" font-size="36" font-weight="700" fill="#fffdf9" font-family="Georgia, serif">${n}</text>`
+    + `<text x="${x + 140}" y="385" text-anchor="middle" font-size="28" fill="#2b241c" font-family="ui-sans-serif, system-ui">${esc(label.slice(0, 18))}</text>`;
+  const arrow = (x: number) => `<line x1="${x}" y1="315" x2="${x + 70}" y2="315" stroke="#c8862e" stroke-width="6"/><path d="M${x + 70},300 L${x + 90},315 L${x + 70},330 z" fill="#c8862e"/>`;
+  return svgUrl(`<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="675" viewBox="0 0 1200 675"><rect width="1200" height="675" fill="#fbf6ef"/>
+    <text x="600" y="110" text-anchor="middle" font-size="48" font-weight="700" fill="#2b241c" font-family="Georgia, serif">${esc(ask.slice(0, 38))}</text>
+    ${box(80, 1, labels[0], false)}${arrow(368)}${box(460, 2, labels[1], false)}${arrow(748)}${box(840, 3, labels[2], true)}
+    <rect x="72" y="615" width="56" height="6" rx="3" fill="#c8862e"/><text x="146" y="624" font-size="22" fill="#6b5e4e" font-family="ui-sans-serif, system-ui">acme.example</text></svg>`);
+}
+
+function setImage(s: State, p: OutreachPost, image: OutreachImage | null, data: string | null) {
+  const old = p.image?.key;
+  p.image = image;
+  if (image && data) (s.images ??= {})[image.key] = data;
+  if (old && old !== image?.key && !Object.values(s.posts ?? {}).flat().some((x) => x.image?.key === old)) delete s.images?.[old];
+}
+
+function startImage(s: State, p: OutreachPost, spec: OutreachImageRequest) {
+  (s.pending ??= {})[p.id] = { spec, at: Date.now() };
+  Object.assign(p, { imageStatus: 'rendering', imageError: null });
+}
+
+/** Images asked for RENDER_MS ago are done; posts of one idea asked for together share one. */
+function finishImages(s: State, list: OutreachPost[]) {
+  const made = new Map<string, OutreachImage>();
+  for (const p of list) {
+    p.image ??= null; p.imageStatus ??= null; p.imageError ??= null; // posts saved before images
+    const job = s.pending?.[p.id];
+    if (!job || Date.now() - job.at < RENDER_MS) continue;
+    delete s.pending![p.id];
+    const path = p.link ? new URL(p.link).pathname : '/';
+    if (job.spec.kind === 'screenshot' && /broken/i.test(job.spec.focus ?? '')) {
+      Object.assign(p, { imageStatus: 'failed', imageError: `Couldn’t picture ${path}: the page has no heading “${job.spec.focus}”` });
+      continue;
+    }
+    const id = `${p.suggestionId}|${JSON.stringify(job.spec)}`;
+    let img = made.get(id);
+    if (!img) {
+      const sp = job.spec;
+      img = { key: newKey(), kind: sp.kind, mime: 'image/svg+xml', width: 1800, height: 1013, alt: sp.kind === 'drawing' && sp.ask ? `A drawing: ${sp.ask}` : sp.alt ?? '',
+        headline: sp.headline?.trim() || null, subline: sp.subline?.trim() || null, focus: sp.focus?.trim() || null, ask: sp.ask?.trim() || null };
+      (s.images ??= {})[img.key] = sp.kind === 'card' ? cardSvg(img.headline ?? '', img.subline ?? '', path)
+        : sp.kind === 'drawing' ? drawingSvg(sp.ask || p.angle) : screenshotSvg(path, img.focus ?? '');
+      made.set(id, img);
+    }
+    setImage(s, p, img, null);
+    Object.assign(p, { imageStatus: null, imageError: null });
+  }
+  save(s);
+}
+
+/** Width and height of an uploaded PNG (from its header); others aren't measured in mock mode. */
+function pngSize(data: string): [number, number] | null {
+  try {
+    const b = atob(data.slice(data.indexOf(',') + 1, data.indexOf(',') + 1 + 44));
+    if (!b.startsWith('\x89PNG')) return null;
+    const n = (i: number) => (b.charCodeAt(i) << 24 | b.charCodeAt(i + 1) << 16 | b.charCodeAt(i + 2) << 8 | b.charCodeAt(i + 3)) >>> 0;
+    return [n(16), n(20)];
+  } catch { return null; }
 }

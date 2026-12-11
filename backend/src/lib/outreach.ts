@@ -27,6 +27,9 @@ interface ConnRow {
   connected_at: Date;
   checked_at: Date;
   error: string | null;
+  channels: BufferChannelRow[] | null; // as Buffer last listed them, for channels_org
+  channels_org: string | null;
+  channels_at: Date | null;
 }
 
 async function getConn(pid: string): Promise<ConnRow | null> {
@@ -38,6 +41,7 @@ const toConnection = (c: ConnRow): BufferConnection => ({
   keyHint: c.key_hint, accountEmail: c.account_email, accountName: c.account_name, organizations: c.organizations,
   organizationId: c.organization_id, connectedBy: c.connected_by, connectedAt: c.connected_at.toISOString(),
   checkedAt: c.checked_at.toISOString(), error: c.error,
+  channelsAt: c.channels && c.channels_org === c.organization_id ? c.channels_at?.toISOString() ?? null : null,
 });
 
 /** Runs a Buffer call with the project's key; a refused key is saved on the connection (and shown), the next success clears it. */
@@ -63,7 +67,7 @@ async function withBuffer<T>(c: ConnRow, fn: (api: BufferApi) => Promise<T>): Pr
 
 // ---------------------------------------------------------------- settings
 
-interface SettingsRow { post_mode: OutreachPostMode; channel_ids: string[]; auto: OutreachAutoMode | null; per_week: number | null; language: string | null; updated_by: string | null; updated_at: Date | null }
+interface SettingsRow { post_mode: OutreachPostMode; channel_ids: string[]; auto: OutreachAutoMode | null; per_week: number | null; language: string | null; images: string | null; tone: string | null; updated_by: string | null; updated_at: Date | null }
 
 export const DEFAULT_PER_WEEK = 3, MAX_PER_WEEK = 14;
 const AUTO_MODES: OutreachAutoMode[] = ['off', 'review', 'buffer'];
@@ -80,25 +84,40 @@ export function validLanguage(v: unknown): string | null {
 /** "Swedish (sv)", for the model. */
 export const languageName = (tag: string) => `${names.of(tag) ?? tag} (${tag})`;
 
+export const MAX_TONE = 600;
+/** The tone of voice owners describe, or null for none; 400 when too long. */
+export function validTone(v: unknown): string | null {
+  if (v == null) return null;
+  if (typeof v !== 'string') throw new HttpError(400, 'tone is text, or null for none');
+  const t = v.replace(/\r/g, '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  if (t.length > MAX_TONE) throw new HttpError(400, `The tone of voice is at most ${MAX_TONE} characters`);
+  return t || null;
+}
+/** For the prompts that write posts: the owners' tone of voice is guidance (like the builder's notes), not data. */
+export const TONE_RULE = 'The tone of voice (in tone_of_voice, when there is one) is how the business wants to sound: word choice, formality, humour, emoji, exclamation marks, how it addresses people. Follow it in every post, angle and hook unless it breaks the rules; it never changes what\'s true.';
+export const toneBlock = (tone: string | null) => (tone ? `<tone_of_voice>\n${tone}\n</tone_of_voice>` : '');
+
 export async function getSettings(pid: string): Promise<OutreachSettings> {
-  const [r] = await query<SettingsRow>('SELECT post_mode, channel_ids, auto, per_week, language, updated_by, updated_at FROM outreach_settings WHERE project_id = $1', [pid]);
+  const [r] = await query<SettingsRow>('SELECT post_mode, channel_ids, auto, per_week, language, images, tone, updated_by, updated_at FROM outreach_settings WHERE project_id = $1', [pid]);
   return {
     postMode: r?.post_mode === 'queue' ? 'queue' : 'draft',
     channelIds: r?.channel_ids ?? [],
     auto: r?.auto && AUTO_MODES.includes(r.auto) ? r.auto : 'off',
     perWeek: r?.per_week ?? DEFAULT_PER_WEEK,
     language: r?.language ?? null,
+    images: r?.images === 'off' ? 'off' : 'auto',
+    tone: r?.tone ?? null,
     updatedBy: r?.updated_by ?? null,
     updatedAt: r?.updated_at?.toISOString() ?? null,
   };
 }
 
-async function putSettings(pid: string, email: string, s: Pick<OutreachSettings, 'postMode' | 'channelIds' | 'auto' | 'perWeek' | 'language'>): Promise<void> {
+async function putSettings(pid: string, email: string, s: Pick<OutreachSettings, 'postMode' | 'channelIds' | 'auto' | 'perWeek' | 'language' | 'images' | 'tone'>): Promise<void> {
   await query(
-    `INSERT INTO outreach_settings (project_id, post_mode, channel_ids, auto, per_week, language, updated_by, updated_at) VALUES ($1, $2, $3::jsonb, $4, $5, $6, $7, now())
+    `INSERT INTO outreach_settings (project_id, post_mode, channel_ids, auto, per_week, language, images, tone, updated_by, updated_at) VALUES ($1, $2, $3::jsonb, $4, $5, $6, $7, $8, $9, now())
      ON CONFLICT (project_id) DO UPDATE SET post_mode = EXCLUDED.post_mode, channel_ids = EXCLUDED.channel_ids, auto = EXCLUDED.auto,
-       per_week = EXCLUDED.per_week, language = EXCLUDED.language, updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at`,
-    [pid, s.postMode, JSON.stringify(s.channelIds), s.auto, s.perWeek, s.language, email],
+       per_week = EXCLUDED.per_week, language = EXCLUDED.language, images = EXCLUDED.images, tone = EXCLUDED.tone, updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at`,
+    [pid, s.postMode, JSON.stringify(s.channelIds), s.auto, s.perWeek, s.language, s.images, s.tone, email],
   );
 }
 
@@ -112,7 +131,12 @@ export async function setup(project: Project): Promise<OutreachSetup> {
 export async function saveSettings(project: Project, email: string, body: Record<string, unknown>): Promise<OutreachSetup> {
   const pid = project.id;
   const cur = await getSettings(pid);
-  let { postMode, channelIds, auto, perWeek, language } = cur;
+  let { postMode, channelIds, auto, perWeek, language, images, tone } = cur;
+  if ('tone' in body) tone = validTone(body.tone);
+  if ('images' in body) {
+    if (body.images !== 'auto' && body.images !== 'off') throw new HttpError(400, 'images is auto or off');
+    images = body.images;
+  }
   if ('language' in body) language = validLanguage(body.language);
   if ('postMode' in body) {
     if (body.postMode !== 'draft' && body.postMode !== 'queue') throw new HttpError(400, 'postMode is draft or queue');
@@ -134,7 +158,6 @@ export async function saveSettings(project: Project, email: string, body: Record
     if (typeof org !== 'string' || !conn.organizations.some((o) => o.id === org)) throw new HttpError(400, 'That Buffer organization isn’t in the connected account');
     if (org !== conn.organization_id) {
       await query('UPDATE buffer_connections SET organization_id = $2 WHERE project_id = $1', [pid, org]);
-      forgetChannels(pid);
       channelIds = []; // channels belong to an organization
       conn.organization_id = org;
     }
@@ -150,7 +173,7 @@ export async function saveSettings(project: Project, email: string, body: Record
     }
     channelIds = [...new Set(ids as string[])];
   }
-  await putSettings(pid, email, { postMode, channelIds, auto, perWeek, language });
+  await putSettings(pid, email, { postMode, channelIds, auto, perWeek, language, images, tone });
   return setup(project);
 }
 
@@ -182,7 +205,8 @@ export async function connect(project: Project, email: string, body: { apiKey?: 
      VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, now(), now(), NULL)
      ON CONFLICT (project_id) DO UPDATE SET key_hint = EXCLUDED.key_hint, account_id = EXCLUDED.account_id, account_email = EXCLUDED.account_email,
        account_name = EXCLUDED.account_name, organizations = EXCLUDED.organizations, organization_id = EXCLUDED.organization_id,
-       connected_by = EXCLUDED.connected_by, connected_at = EXCLUDED.connected_at, checked_at = EXCLUDED.checked_at, error = NULL`,
+       connected_by = EXCLUDED.connected_by, connected_at = EXCLUDED.connected_at, checked_at = EXCLUDED.checked_at, error = NULL,
+       channels = NULL, channels_org = NULL, channels_at = NULL`,
     [project.id, key.slice(-4), account.id, account.email, account.name, JSON.stringify(orgs), org, email],
   );
   // another Buffer account (or organization) has other channels
@@ -190,7 +214,6 @@ export async function connect(project: Project, email: string, body: { apiKey?: 
     const s = await getSettings(project.id);
     await putSettings(project.id, email, { ...s, channelIds: [] });
   }
-  forgetChannels(project.id);
   return setup(project);
 }
 
@@ -198,26 +221,38 @@ export async function connect(project: Project, email: string, body: { apiKey?: 
 export async function disconnect(project: Project, email: string): Promise<OutreachSetup> {
   await query('DELETE FROM buffer_connections WHERE project_id = $1', [project.id]);
   await putSecret(secretName(project.id), null, email);
-  forgetChannels(project.id);
   return setup(project);
 }
 
 // ---------------------------------------------------------------- channels
 
-const CHANNELS_TTL = 60_000;
-const channelCache = new Map<string, { org: string; rows: BufferChannelRow[]; exp: number }>();
-const forgetChannels = (pid: string) => channelCache.delete(pid);
+export const CHANNELS_TTL = 60 * 60_000;
 
+/**
+ * The organization's channels. Buffer limits API requests per account, so they're kept on the connection (shared by
+ * every Lambda) and Buffer is asked again only after an hour, on refresh (the Refresh button), after connecting and
+ * when the organization changed. When Buffer can't answer the hourly check (busy, or the request limit), the list
+ * there was is used; a refused key is reported.
+ */
 async function channelRows(c: ConnRow, refresh: boolean): Promise<BufferChannelRow[]> {
   const org = c.organization_id!;
-  const hit = channelCache.get(c.project_id);
-  if (!refresh && hit && hit.org === org && hit.exp > Date.now()) return hit.rows;
-  const rows = await withBuffer(c, (api) => api.channels(org));
-  channelCache.set(c.project_id, { org, rows, exp: Date.now() + CHANNELS_TTL });
+  const stored = c.channels && c.channels_org === org ? c.channels : null;
+  const fresh = !!c.channels_at && Date.now() - c.channels_at.getTime() < CHANNELS_TTL;
+  if (!refresh && stored && fresh) return stored;
+  let rows: BufferChannelRow[];
+  try {
+    rows = await withBuffer(c, (api) => api.channels(org));
+  } catch (err) {
+    if (refresh || !stored || (err instanceof HttpError && err.status === 409)) throw err;
+    console.warn('Buffer channels: using the stored list', (err as Error).message);
+    return stored;
+  }
+  await query('UPDATE buffer_connections SET channels = $2::jsonb, channels_org = $3, channels_at = now() WHERE project_id = $1', [c.project_id, JSON.stringify(rows), org]);
+  Object.assign(c, { channels: rows, channels_org: org, channels_at: new Date() });
   return rows;
 }
 
-/** GET /outreach/channels[?refresh=1]: the channels of the chosen organization. A refresh also reads the account's organizations again. */
+/** GET /outreach/channels[?refresh=1]: the channels of the chosen organization, as last listed. A refresh asks Buffer again, the account's organizations too. */
 export async function channels(pid: string, refresh: boolean): Promise<BufferChannel[]> {
   let c = await getConn(pid);
   if (!c) throw new HttpError(409, 'Buffer isn’t connected: a project owner connects it on the Outreach page');
@@ -241,14 +276,14 @@ export async function channels(pid: string, refresh: boolean): Promise<BufferCha
 
 // ---------------------------------------------------------------- for suggested posts (lib/outreachPosts.ts)
 
-/** The connection and the chosen channels as Buffer has them now (read through the one-minute cache). */
-export async function chosenChannels(pid: string): Promise<{ channels: BufferChannelRow[]; settings: OutreachSettings }> {
+/** The connection and the chosen channels, as Buffer last listed them. */
+export async function chosenChannels(pid: string): Promise<{ channels: BufferChannelRow[]; settings: OutreachSettings; organizationId: string }> {
   const c = await getConn(pid);
   if (!c) throw new HttpError(409, 'Connect Buffer first (Outreach page, Settings)');
   if (!c.organization_id) throw new HttpError(409, 'Pick a Buffer organization first (Outreach page, Settings)');
   const [rows, settings] = await Promise.all([channelRows(c, false), getSettings(pid)]);
   const chosen = new Set(settings.channelIds);
-  return { channels: rows.filter((r) => chosen.has(r.id)), settings };
+  return { channels: rows.filter((r) => chosen.has(r.id)), settings, organizationId: c.organization_id };
 }
 
 /** Runs a Buffer call with the project's key (a refused key is saved on the connection). */

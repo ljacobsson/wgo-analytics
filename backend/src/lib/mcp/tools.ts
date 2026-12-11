@@ -1021,13 +1021,15 @@ export function buildMcpServer(email: string, origin?: string, ingestOrigin?: st
   const toPost = (p: Awaited<ReturnType<typeof OUTP.getState>>['posts'][number]) => ({
     id: p.id, suggestionId: p.suggestionId, status: p.status, channel: p.channelName, service: p.service, text: p.text, link: p.link,
     length: [...p.text].length + p.linkLength, maxLength: p.maxLength, angle: p.angle, rationale: p.rationale, from: p.finding,
+    image: p.image && { kind: p.image.kind, alt: p.image.alt, headline: p.image.headline || undefined, focus: p.image.focus || undefined, width: p.image.width, height: p.image.height },
+    imageStatus: p.imageStatus, imageError: p.imageError,
     error: p.error, sentAs: p.sentAs, sentBy: p.sentBy, sentAt: p.sentAt, createdAt: p.createdAt,
   });
 
   projectTool(
     'list_outreach_posts',
     'Outreach posts',
-    `The project's outreach: whether Buffer is connected, the language posts are written in (a language tag; null: automatic, the pages' and the brand's market's), the post mode (draft: Buffer saves drafts someone schedules there; queue: posts go out on the social account), automatic outreach (off; review: posts are written after each AI search check and wait; buffer: they're also sent, at most perWeek per channel), the posts waiting for review and those sent or dismissed in the last 30 days (newest first; \`from\` is the topic a post was written from: an AI search finding, a Google Search or Google Ads topic, or null for the post builder), the latest batch, and how many topics a new batch can write about per source. With batchId: that batch (status, and its angles once a suggest_outreach_angles batch is done). ${OUTREACH_UNTRUSTED}`,
+    `The project's outreach: whether Buffer is connected, the language posts are written in (a language tag; null: automatic, the pages' and the brand's market's), the tone of voice owners set for them (null: none), the post mode (draft: Buffer saves drafts someone schedules there; queue: posts go out on the social account), automatic outreach (off; review: posts are written after each AI search check and wait; buffer: they're also sent, at most perWeek per channel), the posts waiting for review and those sent or dismissed in the last 30 days (newest first; \`from\` is the topic a post was written from: an AI search finding, a Google Search or Google Ads topic, or null for the post builder; \`image\` is the picture sent with it: a card drawn in the site's style, a screenshot of the page, or one an owner uploaded, and imageStatus says when one is still being made or failed), the latest batch, and how many topics a new batch can write about per source. With batchId: that batch (status, and its angles once a suggest_outreach_angles batch is done). ${OUTREACH_UNTRUSTED}`,
     {
       batchId: z.string().uuid().optional().describe('A batch id (from suggest_outreach_posts, suggest_outreach_angles or write_outreach_posts)'),
       status: z.enum(['open', 'sent', 'dismissed']).optional().describe('Only posts with this status'),
@@ -1035,9 +1037,9 @@ export function buildMcpServer(email: string, origin?: string, ingestOrigin?: st
     async (pid, a) => {
       if (a.batchId) return OUTP.getBatch(pid, a.batchId);
       const [setup, st] = await Promise.all([OUT.setup(await P.getProject(email, pid)), OUTP.getState(pid)]);
-      const { postMode, auto, perWeek, language } = setup.settings;
+      const { postMode, auto, perWeek, language, tone } = setup.settings;
       return {
-        connected: !!setup.connection, postMode, auto, perWeek, language, textChannels: st.channels, topics: st.findings, topicsBySource: st.sources,
+        connected: !!setup.connection, postMode, auto, perWeek, language, tone, textChannels: st.channels, topics: st.findings, topicsBySource: st.sources,
         model: st.model, estimateUsd: st.estimateUsd, latest: st.latest,
         posts: st.posts.filter((p) => !a.status || p.status === a.status || (a.status === 'open' && p.status === 'sending')).map(toPost),
       };
@@ -1094,11 +1096,16 @@ export function buildMcpServer(email: string, origin?: string, ingestOrigin?: st
   projectTool(
     'edit_outreach_post',
     'Edit an outreach post',
-    'Replaces the text of a post waiting for review (project owners only). The link is added after the text when it\'s sent; the text and link together must fit the network\'s limit (maxLength in list_outreach_posts).',
-    { postId: z.string().uuid().describe('Post id from list_outreach_posts'), text: z.string().min(1).max(5000) },
+    'Replaces the text of a post waiting for review, and the image\'s alt text (project owners only). The link is added after the text when it\'s sent; the text and link together must fit the network\'s limit (maxLength in list_outreach_posts).',
+    {
+      postId: z.string().uuid().describe('Post id from list_outreach_posts'),
+      text: z.string().min(1).max(5000).optional(),
+      alt: z.string().min(1).max(500).optional().describe('The image\'s alt text, read out by screen readers'),
+    },
     async (pid, a) => {
       await P.requireOwner(email, pid);
-      return toPost(await OUTP.editPost(pid, a.postId, email, { text: a.text }));
+      if (a.text === undefined && a.alt === undefined) throw new HttpError(400, 'Give text, alt or both');
+      return toPost(await OUTP.editPost(pid, a.postId, email, { ...(a.text !== undefined && { text: a.text }), ...(a.alt !== undefined && { alt: a.alt }) }));
     },
     LABEL_WRITE,
   );

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AlertTriangle, ExternalLink, KeyRound, RefreshCw } from 'lucide-react';
 import type { BufferChannel, OutreachAutoMode, OutreachPostMode, OutreachSetup } from '../api/contract';
 import { useBufferChannels, useConnectBuffer, useDisconnectBuffer, useOutreachSetup, useSaveOutreachSettings } from '../api/outreach';
@@ -6,7 +6,7 @@ import { languageLabel, LanguageSelect } from './OutreachLanguage';
 import { cn, relTime } from '../lib/format';
 import { useProject } from '../lib/project';
 import { pageHref, useRoute, useSetParams } from '../lib/router';
-import { Button, Card, CardHeader, Dialog, ErrorState, Field, Segmented, Skeleton, SkeletonRows, useToast } from '../ui/kit';
+import { Button, Card, CardHeader, Dialog, ErrorState, Field, Segmented, Skeleton, SkeletonRows, Switch, useToast } from '../ui/kit';
 import { Builder } from './OutreachBuilder';
 import { Posts, serviceName, TEXT_SERVICES } from './OutreachPosts';
 
@@ -40,6 +40,8 @@ export function OutreachPage() {
           {s.connection && <Channels setup={s} />}
           <Publishing setup={s} />
           <Language setup={s} />
+          <Tone setup={s} />
+          <Images setup={s} />
           <Automatic setup={s} />
         </>
       )}
@@ -199,7 +201,10 @@ function Channels({ setup }: { setup: OutreachSetup }) {
   return (
     <Card>
       <CardHeader title="Social channels"
-        sub={setup.canManage ? 'Outreach posts only to the channels you tick.' : 'The channels outreach may post to. Owners choose them.'}
+        sub={<>
+          {setup.canManage ? 'Outreach posts only to the channels you tick.' : 'The channels outreach may post to. Owners choose them.'}
+          {c.channelsAt && <> Listed by Buffer {relTime(c.channelsAt)}. WGO asks again after an hour, or when you click Refresh, to save your Buffer API requests.</>}
+        </>}
         right={(
           <div className="flex gap-2">
             <Button size="sm" variant="ghost" disabled={channels.refresh.isPending || !c.organizationId} onClick={() => channels.refresh.mutate(undefined, { onError: (e) => toast({ title: 'Couldn’t read the channels', body: (e as Error).message, tone: 'bad' }) })}>
@@ -306,6 +311,77 @@ function Language({ setup }: { setup: OutreachSetup }) {
             onError: (e) => toast({ title: 'Couldn’t save', body: (e as Error).message, tone: 'bad' }),
           })} />
       </div>
+    </Card>
+  );
+}
+
+// ---------------------------------------------------------------- tone of voice
+
+const MAX_TONE = 600;
+const TONE_EXAMPLES: Array<[string, string]> = [
+  ['Warm and helpful', 'Warm, helpful and down to earth, like a knowledgeable friend. Plain words, short sentences, no jargon. At most one emoji, no exclamation marks.'],
+  ['Expert and calm', 'Calm and expert. Confident without hype: facts first, then why they matter. Formal but not stiff. No emoji, no exclamation marks.'],
+  ['Playful', 'Playful and upbeat, with a light sense of humour and the odd pun. Talk to people as "you". Emoji are fine, sparingly.'],
+];
+
+function Tone({ setup }: { setup: OutreachSetup }) {
+  const { project } = useProject();
+  const toast = useToast();
+  const save = useSaveOutreachSettings(project.id);
+  const saved = setup.settings.tone ?? '';
+  const [text, setText] = useState(saved);
+  useEffect(() => setText(saved), [saved]);
+  const dirty = text.trim() !== saved;
+  const store = () => save.mutate({ tone: text.trim() || null }, {
+    onSuccess: () => toast({ title: text.trim() ? 'Tone of voice saved' : 'Tone of voice removed', tone: 'good' }),
+    onError: (e) => toast({ title: 'Couldn’t save', body: (e as Error).message, tone: 'bad' }),
+  });
+  return (
+    <Card>
+      <CardHeader title="Tone of voice"
+        sub="How your posts should sound: formal or casual, humour, emoji, how you address people, words to use or avoid. Suggested posts, the post builder and drawings all follow it." />
+      <div className="space-y-2 px-4 pb-4">
+        {setup.canManage ? (
+          <>
+            <textarea className="field min-h-[84px] resize-y text-[13px] leading-relaxed" value={text} maxLength={MAX_TONE} rows={3} disabled={save.isPending} aria-label="Tone of voice"
+              placeholder="e.g. Warm and helpful, like a friend who knows the subject. Short sentences, no jargon, no exclamation marks."
+              onChange={(e) => setText(e.target.value)} />
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[12px]">
+              <Button size="sm" variant="primary" disabled={!dirty || save.isPending} onClick={store}>Save</Button>
+              {dirty && <Button size="sm" variant="ghost" disabled={save.isPending} onClick={() => setText(saved)}>Discard</Button>}
+              <span className="text-faint">
+                Start from an example:{' '}
+                {TONE_EXAMPLES.map(([label, t], i) => (
+                  <span key={label}>{i > 0 && ', '}<button type="button" className="cursor-pointer text-accent hover:underline" onClick={() => setText(t)}>{label.toLowerCase()}</button></span>
+                ))}
+              </span>
+              <span className="tnum ml-auto text-faint">{text.trim().length} / {MAX_TONE}</span>
+            </div>
+          </>
+        ) : <p className="whitespace-pre-wrap text-[12.5px] text-muted">{saved || 'No tone of voice set: posts follow the brand description.'}</p>}
+      </div>
+    </Card>
+  );
+}
+
+// ---------------------------------------------------------------- images
+
+function Images({ setup }: { setup: OutreachSetup }) {
+  const { project } = useProject();
+  const toast = useToast();
+  const save = useSaveOutreachSettings(project.id);
+  const on = setup.settings.images !== 'off';
+  return (
+    <Card>
+      <CardHeader title="Images" right={<Switch checked={on} label="Add images"
+        onChange={(v) => !save.isPending && setup.canManage && save.mutate({ images: v ? 'auto' : 'off' }, {
+          onSuccess: () => toast({ title: v ? 'New posts will get an image' : 'New posts will be text only', tone: 'good' }),
+          onError: (e) => toast({ title: 'Couldn’t save', body: (e as Error).message, tone: 'bad' }),
+        })} />}
+        sub="Each new idea gets a picture the AI chooses from the post: a card with a headline in your site’s fonts and colours next to a view of the page, a screenshot of the part of the page the post is about, or a drawing (a diagram or simple illustration) for what no page shows. You can make another, ask for a drawing in your own words, upload your own or remove it before sending." />
+      <p className="px-4 pb-4 text-[12px] text-faint">
+        Buffer needs to accept the image: the Buffer API key must include the assets:write and assets:read permissions. Without them, sending a post with an image says so, and you can remove the image and send the text.
+      </p>
     </Card>
   );
 }

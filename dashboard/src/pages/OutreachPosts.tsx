@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Check, Loader2, Send, Sparkles, X } from 'lucide-react';
-import type { OutreachPost, OutreachSetup, OutreachTopicSource } from '../api/contract';
-import { useDismissPost, useEditPost, useOutreachPosts, useSendPost, useSuggestPosts } from '../api/outreach';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Camera, Check, ImageOff, ImagePlus, LayoutTemplate, Loader2, PenTool, Send, Sparkles, Upload, X } from 'lucide-react';
+import type { OutreachImageRequest, OutreachPost, OutreachSetup, OutreachTopicSource } from '../api/contract';
+import { useDismissPost, useEditPost, useOutreachImage, useOutreachPosts, useRemoveImage, useRequestImage, useSendPost, useSuggestPosts, useUploadImage } from '../api/outreach';
 import { cn, relTime } from '../lib/format';
 import { pageHref, useRoute } from '../lib/router';
 import { useProject } from '../lib/project';
@@ -124,6 +124,7 @@ function PostEditor({ p, setup }: { p: OutreachPost; setup: OutreachSetup }) {
   const over = used > p.maxLength;
   const dirty = text.trim() !== p.text;
   const busy = edit.isPending || send.isPending || dismiss.isPending || p.status === 'sending';
+  const rendering = p.imageStatus === 'rendering';
   const owner = setup.canManage;
   const fail = (title: string) => (e: unknown) => toast({ title, body: (e as Error).message, tone: 'bad' });
 
@@ -148,10 +149,11 @@ function PostEditor({ p, setup }: { p: OutreachPost; setup: OutreachSetup }) {
           onChange={(e) => setText(e.target.value)} onBlur={() => void save().catch(fail('Couldn’t save the edit'))} />
       ) : <p className="whitespace-pre-wrap rounded-lg border border-line bg-[var(--hl)] px-3 py-2 text-[13px] leading-relaxed">{p.text}</p>}
       {p.link && <p className="mt-1 truncate font-mono text-[11.5px] text-faint" title={p.link}>+ {p.link}</p>}
+      <PostImage p={p} owner={owner} busy={busy} />
       {p.error && <p className="mt-2 rounded-lg bg-bad/10 px-3 py-2 text-[12.5px] text-bad">{p.error}</p>}
       {owner && (
         <div className="mt-2 flex items-center gap-2">
-          <Button size="sm" variant="primary" disabled={busy || over || !text.trim()} onClick={() => void doSend()}>
+          <Button size="sm" variant="primary" disabled={busy || over || !text.trim() || rendering} title={rendering ? 'Wait for the image' : undefined} onClick={() => void doSend()}>
             {send.isPending || p.status === 'sending' ? <Loader2 size={13} className="animate-spin" /> : <Send size={13} />}
             {setup.settings.postMode === 'draft' ? 'Save as draft in Buffer' : 'Add to Buffer queue'}
           </Button>
@@ -160,6 +162,130 @@ function PostEditor({ p, setup }: { p: OutreachPost; setup: OutreachSetup }) {
           {over && <span className="text-[11.5px] text-bad">Too long for {serviceName(p.service)}</span>}
         </div>
       )}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- the image
+
+const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+const MAX_IMAGE = 4 * 1024 * 1024;
+const readDataUrl = (f: File) => new Promise<string>((ok, bad) => {
+  const r = new FileReader();
+  r.onload = () => ok(String(r.result));
+  r.onerror = () => bad(r.error ?? new Error('Couldn’t read the file'));
+  r.readAsDataURL(f);
+});
+
+function imageLine(p: OutreachPost): string {
+  const i = p.image!;
+  if (i.kind === 'upload') return 'Your image';
+  if (i.kind === 'screenshot') return i.focus ? `A screenshot of the page at “${i.focus}”` : 'A screenshot of the top of the page';
+  if (i.kind === 'drawing') return i.ask ? `A drawing of “${i.ask}”` : 'A drawing in your site’s colours';
+  return 'A card in your site’s look';
+}
+
+/** The picture sent with a post: a preview, its alt text, and (owners) another card or screenshot, an upload, or none. */
+function PostImage({ p, owner, busy }: { p: OutreachPost; owner: boolean; busy: boolean }) {
+  const { project } = useProject();
+  const toast = useToast();
+  const data = useOutreachImage(project.id, p.id, p.image?.key ?? null);
+  const request = useRequestImage(project.id);
+  const upload = useUploadImage(project.id);
+  const remove = useRemoveImage(project.id);
+  const edit = useEditPost(project.id);
+  const file = useRef<HTMLInputElement>(null);
+  const [form, setForm] = useState<null | 'card' | 'screenshot' | 'drawing'>(null);
+  const [asked, setAsked] = useState<string | null>(null); // the kind last asked for, while it's made
+  const [headline, setHeadline] = useState(''), [subline, setSubline] = useState(''), [focus, setFocus] = useState(''), [ask, setAsk] = useState('');
+  const [alt, setAlt] = useState(p.image?.alt ?? '');
+  useEffect(() => setAlt(p.image?.alt ?? ''), [p.image?.alt]);
+  const rendering = p.imageStatus === 'rendering';
+  const working = busy || rendering || request.isPending || upload.isPending || remove.isPending;
+  const fail = (title: string) => (e: unknown) => toast({ title, body: (e as Error).message, tone: 'bad' });
+
+  const open = (k: 'card' | 'screenshot' | 'drawing') => {
+    setHeadline(p.image?.headline ?? ''); setSubline(p.image?.subline ?? ''); setFocus(p.image?.focus ?? ''); setAsk(p.image?.ask ?? '');
+    setForm(k);
+  };
+  const make = () => {
+    const body: OutreachImageRequest = form === 'card' ? { kind: 'card', headline: headline.trim(), subline: subline.trim() }
+      : form === 'drawing' ? { kind: 'drawing', ask: ask.trim() } : { kind: 'screenshot', focus: focus.trim() };
+    request.mutate({ id: p.id, ...body }, { onSuccess: () => { setAsked(body.kind); setForm(null); }, onError: fail('Couldn’t make the image') });
+  };
+  const pick = async (f: File | undefined) => {
+    if (file.current) file.current.value = '';
+    if (!f) return;
+    if (!IMAGE_TYPES.includes(f.type)) return toast({ title: 'Use a PNG, JPEG, GIF or WebP image', tone: 'bad' });
+    if (f.size > MAX_IMAGE) return toast({ title: 'That image is over 4 MB', body: 'Make it smaller and try again.', tone: 'bad' });
+    try {
+      await upload.mutateAsync({ id: p.id, data: await readDataUrl(f), ...(alt.trim() ? {} : { alt: f.name.replace(/\.[a-z0-9]+$/i, '').replace(/[-_]+/g, ' ') }) });
+    } catch (e) { fail('Couldn’t upload the image')(e); }
+  };
+  const saveAlt = () => {
+    const a = alt.trim();
+    if (!p.image || !a || a === p.image.alt) return;
+    edit.mutate({ id: p.id, alt: a }, { onError: fail('Couldn’t save the alt text') });
+  };
+
+  if (!p.image && !rendering && !p.imageError && !owner) return null;
+  return (
+    <div className="mt-2.5 flex flex-wrap items-start gap-3">
+      {(p.image || rendering) && (
+        <div className="relative aspect-[16/9] w-[240px] shrink-0 overflow-hidden rounded-lg border border-line bg-[var(--hl)]">
+          {data.data && <img src={data.data} alt={p.image?.alt ?? ''} className={cn('h-full w-full object-cover', rendering && 'opacity-40')} />}
+          {(rendering || (p.image && data.isLoading)) && (
+            <span className="absolute inset-0 flex items-center justify-center gap-2 text-[12px] text-muted">
+              <Loader2 size={14} className="animate-spin" />{rendering ? (asked === 'drawing' ? 'Drawing…' : 'Making the image…') : null}
+            </span>
+          )}
+        </div>
+      )}
+      <div className="min-w-[220px] flex-1 space-y-1.5 text-[12.5px]">
+        {p.image ? <p className="text-muted">{imageLine(p)}{p.image.width && p.image.height ? <span className="text-faint">, {p.image.width}×{p.image.height}</span> : null}</p>
+          : !rendering && <p className="text-faint">No image: the post goes out as text.</p>}
+        {p.image && (owner
+          ? <input className="field h-8 text-[12.5px]" value={alt} maxLength={250} disabled={working} placeholder="Alt text: what the image shows"
+              aria-label="Alt text" onChange={(e) => setAlt(e.target.value)} onBlur={saveAlt} onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()} />
+          : <p className="text-faint">Alt text: {p.image.alt || 'none'}</p>)}
+        {p.imageStatus === 'failed' && p.imageError && <p className="text-bad">{p.imageError}</p>}
+        {owner && form && (
+          <div className="space-y-1.5 rounded-lg border border-line p-2.5">
+            {form === 'card' ? (
+              <>
+                <input className="field h-8 text-[12.5px]" value={headline} maxLength={70} autoFocus placeholder="Headline, 3 to 70 characters" aria-label="Headline" onChange={(e) => setHeadline(e.target.value)} />
+                <input className="field h-8 text-[12.5px]" value={subline} maxLength={110} placeholder="Second line (optional)" aria-label="Second line" onChange={(e) => setSubline(e.target.value)} />
+              </>
+            ) : form === 'drawing' ? (
+              <textarea className="field min-h-[60px] resize-y text-[12.5px]" value={ask} maxLength={400} autoFocus rows={2} aria-label="What to draw"
+                placeholder="What to draw, e.g. a diagram of Claude writing the questions and the family playing them on the TV" onChange={(e) => setAsk(e.target.value)} />
+            ) : (
+              <input className="field h-8 text-[12.5px]" value={focus} maxLength={120} autoFocus placeholder="A heading on the page to scroll to (empty: the top)" aria-label="Heading to show" onChange={(e) => setFocus(e.target.value)} />
+            )}
+            <div className="flex items-center gap-2">
+              <Button size="sm" variant="primary" disabled={working || (form === 'card' && headline.trim().length < 3) || (form === 'drawing' && ask.trim().length < 3)} onClick={make}>
+                {request.isPending ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}{form === 'card' ? 'Make the card' : form === 'drawing' ? 'Draw it' : 'Take the screenshot'}
+              </Button>
+              <Button size="sm" variant="ghost" onClick={() => setForm(null)}>Cancel</Button>
+              <span className="text-[11.5px] text-faint">
+                {form === 'drawing' ? 'The AI draws it in your site’s colours and fonts, for this post only. It takes a minute.' : `Of ${p.link ? new URL(p.link).pathname : 'the home page'}; this post only.`}
+              </span>
+            </div>
+          </div>
+        )}
+        {owner && !form && (
+          <div className="flex flex-wrap items-center gap-1">
+            <Button size="sm" variant="ghost" disabled={working} onClick={() => open('card')}>{p.image ? <LayoutTemplate size={13} /> : <ImagePlus size={13} />}{p.image ? 'New card' : 'Add a card'}</Button>
+            <Button size="sm" variant="ghost" disabled={working} onClick={() => open('screenshot')}><Camera size={13} />Screenshot</Button>
+            <Button size="sm" variant="ghost" disabled={working} onClick={() => open('drawing')}><PenTool size={13} />Draw</Button>
+            <Button size="sm" variant="ghost" disabled={working} onClick={() => file.current?.click()}>
+              {upload.isPending ? <Loader2 size={13} className="animate-spin" /> : <Upload size={13} />}Upload
+            </Button>
+            {p.image && <Button size="sm" variant="ghost" disabled={working} onClick={() => remove.mutate(p.id, { onError: fail('Couldn’t remove the image') })}><ImageOff size={13} />Remove</Button>}
+            <input ref={file} type="file" accept={IMAGE_TYPES.join(',')} className="hidden" onChange={(e) => void pick(e.target.files?.[0])} />
+          </div>
+        )}
+      </div>
     </div>
   );
 }

@@ -1230,4 +1230,18 @@ export const SCHEMA_STATEMENTS: string[] = [
   `ALTER TABLE outreach_posts ADD COLUMN IF NOT EXISTS topic_source text`,
   // the language posts are written in (a language tag; null: automatic)
   `ALTER TABLE outreach_settings ADD COLUMN IF NOT EXISTS language text`,
+  // post images (lib/outreachImages.ts): images 'auto' | 'off'; image: OutreachImage; image_status 'rendering' |
+  // 'failed'; image_request: the ImageSpec being rendered
+  `ALTER TABLE outreach_settings ADD COLUMN IF NOT EXISTS images text`,
+  // the chosen organization's channels as Buffer last listed them (outreach.ts): read from here, so pages don't
+  // spend the account's Buffer API requests; they're listed again on Refresh and when the organization changes
+  `ALTER TABLE buffer_connections ADD COLUMN IF NOT EXISTS channels jsonb`,
+  `ALTER TABLE buffer_connections ADD COLUMN IF NOT EXISTS channels_org text`,
+  `ALTER TABLE buffer_connections ADD COLUMN IF NOT EXISTS channels_at timestamptz`,
+  // the tone of voice owners describe for outreach posts (free text; null: none)
+  `ALTER TABLE outreach_settings ADD COLUMN IF NOT EXISTS tone text`,
+  `ALTER TABLE outreach_posts ADD COLUMN IF NOT EXISTS image jsonb`,
+  `ALTER TABLE outreach_posts ADD COLUMN IF NOT EXISTS image_status text`,
+  `ALTER TABLE outreach_posts ADD COLUMN IF NOT EXISTS image_error text`,
+  `ALTER TABLE outreach_posts ADD COLUMN IF NOT EXISTS image_request jsonb`,
 ];

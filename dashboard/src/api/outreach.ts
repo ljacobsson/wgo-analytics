@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from './client';
-import type { BufferChannel, OutreachBatch, OutreachBrief, OutreachPagesResponse, OutreachPost, OutreachPostsState, OutreachSettingsInput, OutreachSetup } from './contract';
+import type { BufferChannel, OutreachBatch, OutreachBrief, OutreachImageRequest, OutreachPagesResponse, OutreachPost, OutreachPostsState, OutreachSettingsInput, OutreachSetup } from './contract';
 
 // ---------- Outreach (Buffer) ----------
 const outBase = (pid: string) => `/api/projects/${pid}/outreach`;
@@ -10,7 +10,7 @@ const channelsKey = (pid: string) => ['outreach-channels', pid] as const;
 export const useOutreachSetup = (pid: string) =>
   useQuery({ queryKey: setupKey(pid), queryFn: ({ signal }) => api<OutreachSetup>(outBase(pid), { signal }), staleTime: 30_000 });
 
-/** The chosen Buffer organization's channels (the server caches them for a minute; refresh() asks Buffer again). */
+/** The chosen Buffer organization's channels (the server keeps Buffer's list for an hour; refresh() asks Buffer again). */
 export function useBufferChannels(pid: string, enabled: boolean) {
   const qc = useQueryClient();
   const q = useQuery({
@@ -43,13 +43,16 @@ export const useSaveOutreachSettings = (pid: string) =>
 // ---------- suggested posts ----------
 const postsKey = (pid: string) => ['outreach-posts', pid] as const;
 
-/** Suggested posts and the latest batch; polled while a batch is being written. */
+/** Suggested posts and the latest batch; polled while a batch is being written or an image is being made. */
 export const useOutreachPosts = (pid: string) =>
   useQuery({
     queryKey: postsKey(pid),
     queryFn: ({ signal }) => api<OutreachPostsState>(`${outBase(pid)}/posts`, { signal }),
     staleTime: 15_000,
-    refetchInterval: (q) => (q.state.data?.latest && ['queued', 'running'].includes(q.state.data.latest.status) ? 3000 : false),
+    refetchInterval: (q) => {
+      const d = q.state.data;
+      return d && ((d.latest && ['queued', 'running'].includes(d.latest.status)) || d.posts.some((p) => p.imageStatus === 'rendering')) ? 3000 : false;
+    },
   });
 
 export function useSuggestPosts(pid: string) {
@@ -73,11 +76,30 @@ function usePostMutation<T>(pid: string, fn: (b: T) => Promise<OutreachPost>) {
   });
 }
 export const useEditPost = (pid: string) =>
-  usePostMutation(pid, (b: { id: string; text: string }) => api<OutreachPost>(`${outBase(pid)}/posts/${b.id}`, { method: 'PATCH', body: { text: b.text } }));
+  usePostMutation(pid, ({ id, ...body }: { id: string; text?: string; alt?: string }) => api<OutreachPost>(`${outBase(pid)}/posts/${id}`, { method: 'PATCH', body }));
 export const useSendPost = (pid: string) =>
   usePostMutation(pid, (id: string) => api<OutreachPost>(`${outBase(pid)}/posts/${id}/send`, { method: 'POST' }));
 export const useDismissPost = (pid: string) =>
   usePostMutation(pid, (id: string) => api<OutreachPost>(`${outBase(pid)}/posts/${id}/dismiss`, { method: 'POST' }));
+
+// ---------- images ----------
+/** A post's image as a data URL. Posts of one idea share an image, so it's cached by its storage key. */
+export const useOutreachImage = (pid: string, postId: string, key: string | null) =>
+  useQuery({
+    queryKey: ['outreach-image', pid, key] as const,
+    queryFn: ({ signal }) => api<{ image: string }>(`${outBase(pid)}/posts/${postId}/image`, { signal }).then((r) => r.image),
+    enabled: !!key,
+    staleTime: Infinity,
+    gcTime: 10 * 60_000,
+  });
+/** A new card or screenshot, made in the background (imageStatus 'rendering' until it's done). */
+export const useRequestImage = (pid: string) =>
+  usePostMutation(pid, ({ id, ...body }: OutreachImageRequest & { id: string }) => api<OutreachPost>(`${outBase(pid)}/posts/${id}/image`, { method: 'POST', body }));
+/** An image of your own: a data URL. */
+export const useUploadImage = (pid: string) =>
+  usePostMutation(pid, ({ id, ...body }: { id: string; data: string; alt?: string }) => api<OutreachPost>(`${outBase(pid)}/posts/${id}/image`, { method: 'PUT', body }));
+export const useRemoveImage = (pid: string) =>
+  usePostMutation(pid, (id: string) => api<OutreachPost>(`${outBase(pid)}/posts/${id}/image`, { method: 'DELETE' }));
 
 // ---------- the post builder ----------
 export const useOutreachPages = (pid: string) =>

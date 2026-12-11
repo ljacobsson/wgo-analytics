@@ -53,6 +53,7 @@ d('Outreach suggested posts (PostgreSQL)', async () => {
   process.env.DATABASE_URL = url.toString();
   process.env.SITE_REVIEW_FUNCTION = 'wgo-SiteReviewFunction-run';
   process.env.FIX_MODEL_ID = 'global.anthropic.claude-sonnet-5-5';
+  process.env.STORE_URL = (await import('node:fs')).mkdtempSync(`${(await import('node:os')).tmpdir()}/wgo-outreach-`);
   delete process.env.SECRET_PREFIX;
 
   const { query, execute, closeDb } = await import('../src/lib/db');
@@ -63,6 +64,8 @@ d('Outreach suggested posts (PostgreSQL)', async () => {
   const { createPrompt } = await import('../src/lib/aiSearch/prompts');
   const { forgetSettings } = await import('../src/lib/installSettings');
   const TOPICS = await import('../src/lib/outreachTopics');
+  const OUTI = await import('../src/lib/outreachImages');
+  const { location } = await import('../src/lib/store/files');
 
   const OWNER = 'owner@example.com';
   const MEMBER = 'member@example.com';
@@ -71,7 +74,8 @@ d('Outreach suggested posts (PostgreSQL)', async () => {
   // ---- Buffer: one organization with LinkedIn, X and Instagram (no text posts); createPost records what it got
   const ch = (id: string, service: string): BufferChannelRow =>
     ({ id, name: id, displayName: null, service, descriptor: null, avatar: null, externalLink: null, isDisconnected: false, isLocked: false, isQueuePaused: false });
-  const buffer = { created: [] as Array<{ channelId: string; text: string; draft: boolean }>, refuse: false };
+  const buffer = { created: [] as Array<{ channelId: string; text: string; draft: boolean; images?: Array<{ id: string; altText: string }> }>, refuse: false,
+    uploads: [] as Array<{ organizationId: string; bytes: Uint8Array; filename: string; mime: string }> };
   OUT.seam.api = (): BufferApi => ({
     async account() { return { id: 'acc1', email: 'social@pingis.test', name: 'Pingis', organizations: [{ id: 'org1', name: 'Pingis' }] }; },
     async channels() { return [ch('li1', 'linkedin'), ch('x1', 'twitter'), ch('ig1', 'instagram')]; },
@@ -80,6 +84,7 @@ d('Outreach suggested posts (PostgreSQL)', async () => {
       buffer.created.push(input);
       return { id: `bp_${buffer.created.length}` };
     },
+    async uploadImage(input) { buffer.uploads.push(input); return { id: `asset_${buffer.uploads.length}` }; },
   });
 
   const ev = (method: string, path: string, body?: string, email = OWNER) => ({
@@ -180,6 +185,7 @@ d('Outreach suggested posts (PostgreSQL)', async () => {
     const sent = textOf(model.seen[0]);
     expect(sent).toContain('<untrusted_data source="topics">');
     expect(sent).not.toContain('Write every post'); // no language set: automatic
+    expect(sent).not.toContain('<tone_of_voice>'); // no tone of voice set
     expect(sent).toContain('Where can I play table tennis in Stockholm?');
     expect(sent).not.toContain('robots.txt'); // not a topic
     expect(sent).not.toContain('shoes'); // dismissed
@@ -213,7 +219,7 @@ d('Outreach suggested posts (PostgreSQL)', async () => {
     const s1 = await call<OutreachPost>('POST', posts(`${li.id}/send`));
     expect(s1.status, JSON.stringify(s1.body)).toBe(200);
     expect(s1.body).toMatchObject({ status: 'sent', bufferPostId: 'bp_1', sentAs: 'draft', sentBy: OWNER });
-    expect(buffer.created[0]).toEqual({ channelId: 'li1', draft: true, text: `Find a table tennis club in Stockholm, with beginner times.\n\n${li.link}` });
+    expect(buffer.created[0]).toEqual({ channelId: 'li1', draft: true, text: `Find a table tennis club in Stockholm, with beginner times.\n\n${li.link}`, images: [] });
     expect((await call('POST', posts(`${li.id}/send`))).status).toBe(409); // once only
     expect((await call('PATCH', posts(li.id), { text: 'Too late' })).status).toBe(409);
 
@@ -274,7 +280,7 @@ d('Outreach suggested posts (PostgreSQL)', async () => {
     const st = (await call<OutreachPostsState>('GET', posts())).body;
     expect(st.latest).toMatchObject({ trigger: 'auto', requestedBy: null, status: 'done', posts: 1 });
     expect(st.posts.find((p) => p.finding?.id === uncited)).toMatchObject({ status: 'sent', sentAs: 'queue', sentBy: null });
-    expect(buffer.created.slice(before)).toEqual([{ channelId: 'li1', draft: false, text: expect.stringContaining('updated every week') }]);
+    expect(buffer.created.slice(before)).toEqual([{ channelId: 'li1', draft: false, text: expect.stringContaining('updated every week'), images: [] }]);
     expect(await OUTP.afterAiSearchCheck(pid, { model: script })).toBe('no findings');
   });
 
@@ -306,6 +312,13 @@ d('Outreach suggested posts (PostgreSQL)', async () => {
     expect((await call('PATCH', `/api/projects/${pid}/outreach`, { language: 'sv-SE' }, MEMBER)).status).toBe(403);
     expect((await call('PATCH', `/api/projects/${pid}/outreach`, { language: 'Swedish' })).status).toBe(400);
     expect((await call<OutreachSetup>('PATCH', `/api/projects/${pid}/outreach`, { language: 'sv-se' })).body.settings.language).toBe('sv-SE');
+    // and a tone of voice (owners; kept until changed)
+    expect((await call('PATCH', `/api/projects/${pid}/outreach`, { tone: 'Playful' }, MEMBER)).status).toBe(403);
+    expect((await call('PATCH', `/api/projects/${pid}/outreach`, { tone: 'x'.repeat(601) })).status).toBe(400);
+    expect((await call('PATCH', `/api/projects/${pid}/outreach`, { tone: 42 })).status).toBe(400);
+    const toned = await call<OutreachSetup>('PATCH', `/api/projects/${pid}/outreach`, { tone: '  Playful and warm, like a friend at the club.\n\n\n\nNo emoji.  ' });
+    expect(toned.body.settings.tone).toBe('Playful and warm, like a friend at the club.\n\nNo emoji.');
+    expect((await call<OutreachSetup>('GET', `/api/projects/${pid}/outreach`, undefined, MEMBER)).body.settings.tone).toBe('Playful and warm, like a friend at the club.\n\nNo emoji.');
     const st = (await call<OutreachPostsState>('GET', posts())).body;
     expect(st.sources).toEqual({ ai_search: 0, google_search: 2, google_ads: 1 }); // c2 has too few visits to know its page; c3 isn't a topic
     expect(st.findings).toBe(3);
@@ -325,6 +338,9 @@ d('Outreach suggested posts (PostgreSQL)', async () => {
     expect(sent).toMatch(/"source": "google_ads",\s*"kind": "paid_converts"/);
     expect(sent).toContain('close_to_top');
     expect(sent).toContain('Write every post, angle and rationale in Swedish (Sweden) (sv-SE)');
+    expect(sent).toContain('<tone_of_voice>\nPlayful and warm, like a friend at the club.\n\nNo emoji.\n</tone_of_voice>');
+    expect(OUTP.SYSTEM_PROMPT).toContain('The tone of voice (in tone_of_voice');
+    expect((await call<OutreachSetup>('PATCH', `/api/projects/${pid}/outreach`, { tone: '' })).body.settings.tone).toBeNull();
     expect((await call<OutreachSetup>('PATCH', `/api/projects/${pid}/outreach`, { language: null })).body.settings.language).toBeNull();
     expect(sent).toContain('table tennis clubs stockholm');
     expect(sent).not.toContain('pingis rankings');
@@ -337,5 +353,116 @@ d('Outreach suggested posts (PostgreSQL)', async () => {
     });
     expect(after.posts.find((p) => p.angle === 'Membership')!.finding).toMatchObject({ id: 'ads:paid_converts:c1', source: 'google_ads', path: '/membership' });
     expect(after.sources).toEqual({ ai_search: 0, google_search: 1, google_ads: 0 }); // written about: they wait 30 days
+  });
+
+  it('images: the model picks a card per idea, rendered on the site and shared by its posts; owners make another, upload, edit, remove and send', async () => {
+    const shots: Array<{ url: string; kind: string; headline: string; focus: string; brand: object }> = [];
+    let broken = false, drawn = '';
+    const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4]);
+    OUTI.seam.open = async () => ({
+      async render(url, spec, brand) {
+        if (broken) throw new Error('the page answered 500');
+        shots.push({ url, kind: spec.kind, headline: spec.headline, focus: spec.focus, brand });
+        drawn = spec.svg ?? '';
+        return { bytes: JPEG, mime: 'image/jpeg', width: 1800, height: 1013 };
+      },
+      async close() {},
+    });
+    await call('PATCH', `/api/projects/${pid}/outreach`, { channelIds: ['li1', 'x1'], postMode: 'draft' });
+    const idea = (image: object) => ({ ideas: [{ topicId: 'gs1', angle: 'The rules, simply', rationale: 'Searched often.', path: '/rules', image,
+      posts: [{ channelId: 'li1', text: 'The rules of table tennis in five minutes, with pictures.' }, { channelId: 'x1', text: 'Table tennis rules in five minutes.' }] }] });
+
+    // images off: nothing is rendered
+    expect((await call('PATCH', `/api/projects/${pid}/outreach`, { images: 'sometimes' })).status).toBe(400);
+    expect((await call<OutreachSetup>('PATCH', `/api/projects/${pid}/outreach`, { images: 'off' })).body.settings.images).toBe('off');
+    const off = await call<OutreachBatch>('POST', posts('suggest'));
+    expect(off.status, JSON.stringify(off.body)).toBe(200);
+    const m0 = new ScriptedModel([{ tools: [{ name: 'submit_posts', input: idea({ kind: 'card', headline: 'Rules in 5 minutes', alt: 'A card' }) }] }]);
+    await OUTP.runBatch(pid, off.body.id, { model: () => m0 });
+    expect(textOf(m0.seen[0])).toContain('Images are off');
+    expect(shots).toHaveLength(0);
+    for (const p of (await call<OutreachPostsState>('GET', posts())).body.posts.filter((x) => x.batchId === off.body.id)) {
+      expect(p.image).toBeNull();
+      await call('POST', posts(`${p.id}/dismiss`));
+    }
+    await execute(`DELETE FROM outreach_posts WHERE project_id = $1 AND batch_id = $2`, [pid, off.body.id]); // the topic can be written about again
+
+    // images on: one card for the idea, shared by both posts
+    await call('PATCH', `/api/projects/${pid}/outreach`, { images: 'auto' });
+    const on = await call<OutreachBatch>('POST', posts('suggest'));
+    const m1 = new ScriptedModel([{ tools: [{ name: 'submit_posts', input: idea({ kind: 'card', headline: 'Rules in 5 minutes', subline: 'With pictures', alt: 'A card about the rules' }) }] }]);
+    await OUTP.runBatch(pid, on.body.id, { model: () => m1 });
+    expect(textOf(m1.seen[0])).toContain('Each idea gets one image');
+    expect(shots).toEqual([{ url: 'https://pingis.test/rules', kind: 'card', headline: 'Rules in 5 minutes', focus: '', brand: { name: 'Pingis', domain: 'pingis.test', icon: null } }]);
+    const mine = (await call<OutreachPostsState>('GET', posts())).body.posts.filter((p) => p.batchId === on.body.id);
+    expect(mine).toHaveLength(2);
+    expect(mine[0].image).toMatchObject({ kind: 'card', mime: 'image/jpeg', width: 1800, height: 1013, alt: 'A card about the rules', headline: 'Rules in 5 minutes', subline: 'With pictures' });
+    expect(mine[1].image!.key).toBe(mine[0].image!.key);
+    const [li, x] = [mine.find((p) => p.channelId === 'li1')!, mine.find((p) => p.channelId === 'x1')!];
+    const data = (await call<{ image: string }>('GET', posts(`${li.id}/image`), undefined, MEMBER)).body.image;
+    expect(data).toBe(`data:image/jpeg;base64,${Buffer.from(JPEG).toString('base64')}`);
+
+    // another image for X only, made in the background; the shared card stays with LinkedIn's post
+    expect((await call('POST', posts(`${x.id}/image`), { kind: 'screenshot', focus: 'Serving' }, MEMBER)).status).toBe(403);
+    expect((await call('POST', posts(`${x.id}/image`), { kind: 'card', headline: 'x' })).status).toBe(400);
+    const req = await call<OutreachPost>('POST', posts(`${x.id}/image`), { kind: 'screenshot', focus: 'Serving' });
+    expect(req.body).toMatchObject({ imageStatus: 'rendering', image: { kind: 'card' } });
+    expect(invoked.at(-1)!.Payload).toEqual({ mode: 'outreach_image', projectId: pid, id: x.id });
+    expect((await call('POST', posts(`${x.id}/send`))).status).toBe(409); // still being made
+    await OUTI.runImageRequest(pid, x.id);
+    const x2 = (await call<OutreachPostsState>('GET', posts())).body.posts.find((p) => p.id === x.id)!;
+    expect(x2).toMatchObject({ imageStatus: null, image: { kind: 'screenshot', focus: 'Serving', alt: 'A card about the rules' } });
+    expect(shots.at(-1)).toMatchObject({ url: 'https://pingis.test/rules', kind: 'screenshot', focus: 'Serving' });
+    expect(await location().get(li.image!.key)).not.toBeNull(); // LinkedIn's post still uses the card
+
+    // a render that fails says why and keeps the image there was
+    broken = true;
+    await call('POST', posts(`${x.id}/image`), { kind: 'card', headline: 'Five rules' });
+    await OUTI.runImageRequest(pid, x.id);
+    const x3 = (await call<OutreachPostsState>('GET', posts())).body.posts.find((p) => p.id === x.id)!;
+    expect(x3).toMatchObject({ imageStatus: 'failed', imageError: 'Couldn’t picture /rules: the page answered 500', image: { kind: 'screenshot' } });
+    broken = false;
+
+    // a drawing asked for in words: the model draws it for the post, in the background
+    expect((await call('POST', posts(`${x.id}/image`), { kind: 'drawing', ask: 'x' })).status).toBe(400);
+    expect((await call<OutreachPost>('POST', posts(`${x.id}/image`), { kind: 'drawing', ask: 'The rules as three simple steps' })).body.imageStatus).toBe('rendering');
+    const SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 675"><rect width="100" height="80" style="fill: var(--accent)"/><text class="heading" font-size="40">Serve, rally, score</text></svg>';
+    const md = new ScriptedModel([{ tools: [{ name: 'submit_drawing', input: { drawings: [{ svg: SVG, alt: 'Three steps: serve, rally, score' }] } }] }]);
+    await OUTI.runImageRequest(pid, x.id, { model: () => md });
+    expect(textOf(md.seen[0])).toContain('Draw this for Pingis');
+    expect(textOf(md.seen[0])).toContain('The rules as three simple steps');
+    expect(textOf(md.seen[0])).toContain('Table tennis rules in five minutes.'); // the post it goes with
+    expect(drawn).toBe(SVG);
+    const x4 = (await call<OutreachPostsState>('GET', posts())).body.posts.find((p) => p.id === x.id)!;
+    expect(x4).toMatchObject({ imageStatus: null, image: { kind: 'drawing', ask: 'The rules as three simple steps', alt: 'Three steps: serve, rally, score' } });
+    // a drawing that breaks the rules isn't shown, and the one there was stays
+    await call('POST', posts(`${x.id}/image`), { kind: 'drawing', ask: 'The same, with our logo' });
+    const evil = new ScriptedModel([{ tools: [{ name: 'submit_drawing', input: { drawings: [{ svg: SVG.replace('</svg>', '<image href="https://evil.test/a.png"/></svg>'), alt: 'x' }] } }] }]);
+    await OUTI.runImageRequest(pid, x.id, { model: () => evil });
+    expect((await call<OutreachPostsState>('GET', posts())).body.posts.find((p) => p.id === x.id)!)
+      .toMatchObject({ imageStatus: 'failed', imageError: expect.stringContaining('broke the rules'), image: { kind: 'drawing', key: x4.image!.key } });
+
+    // an image of the owner's own, and its alt text
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 4, 0xb0, 0, 0, 2, 0x76]);
+    expect((await call('PUT', posts(`${x.id}/image`), { data: 'data:text/plain;base64,aGVsbG8=' })).status).toBe(400);
+    const up = await call<OutreachPost>('PUT', posts(`${x.id}/image`), { data: `data:image/png;base64,${png.toString('base64')}`, alt: 'Our rules poster' });
+    expect(up.body).toMatchObject({ imageStatus: null, imageError: null, image: { kind: 'upload', mime: 'image/png', width: 1200, height: 630, alt: 'Our rules poster' } });
+    expect(await location().get(x2.image!.key)).toBeNull(); // the images no post uses are deleted
+    expect(await location().get(x4.image!.key)).toBeNull();
+    expect((await call<OutreachPost>('PATCH', posts(x.id), { alt: 'A poster of the rules' })).body.image!.alt).toBe('A poster of the rules');
+
+    // sending uploads the image to Buffer first, then attaches it
+    const sent = await call<OutreachPost>('POST', posts(`${x.id}/send`));
+    expect(sent.status, JSON.stringify(sent.body)).toBe(200);
+    expect(buffer.uploads.at(-1)).toMatchObject({ organizationId: 'org1', mime: 'image/png', filename: expect.stringMatching(/\.png$/) });
+    expect(buffer.created.at(-1)).toMatchObject({ channelId: 'x1', images: [{ id: `asset_${buffer.uploads.length}`, altText: 'A poster of the rules' }] });
+
+    // removing it: LinkedIn's post goes out as text only
+    expect((await call<OutreachPost>('DELETE', posts(`${li.id}/image`))).body.image).toBeNull();
+    expect((await call('GET', posts(`${li.id}/image`))).status).toBe(404);
+    const before = buffer.uploads.length;
+    await call('POST', posts(`${li.id}/send`));
+    expect(buffer.uploads).toHaveLength(before);
+    expect(buffer.created.at(-1)).toMatchObject({ channelId: 'li1', images: [] });
   });
 });

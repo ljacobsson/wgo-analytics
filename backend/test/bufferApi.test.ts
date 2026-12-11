@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { API_URL, bufferApi, BufferAuthError, readResponse } from '../src/lib/buffer/api';
+import { describe, expect, it, vi } from 'vitest';
+import { API_URL, bufferApi, BufferAuthError, readResponse, UPLOAD_URL } from '../src/lib/buffer/api';
 import { HttpError } from '../src/lib/http';
 
 const reply = (status: number, body: unknown, headers: Record<string, string> = {}) =>
@@ -43,6 +43,41 @@ describe('Buffer API', () => {
     expect(body!.query).toContain('mode: addToQueue');
     const refused = bufferApi('k_12345678', async () => reply(200, { data: { createPost: { message: 'You have reached the limit of scheduled posts' } } }));
     await expect(refused.createPost({ channelId: 'ch1', text: 'Hello', draft: false })).rejects.toThrow(/didn’t take the post: You have reached the limit/);
+  });
+
+  it('attaches uploaded images to a post, with their alt text, written into the mutation', async () => {
+    let query = '';
+    const api = bufferApi('k_12345678', async (_url, init) => {
+      query = JSON.parse(String(init!.body)).query;
+      return reply(200, { data: { createPost: { post: { id: 'post_2' } } } });
+    });
+    await api.createPost({ channelId: 'ch1', text: 'Hi', draft: true, images: [{ id: 'as_1', altText: 'A "card" with a lamp' }] });
+    expect(query).toContain('assets: [{ image: { id: "as_1", metadata: { altText: "A \\"card\\" with a lamp" } } }]');
+  });
+
+  it('uploads an image with the tus headers, polls while Buffer processes it, and explains a key without the scope', async () => {
+    vi.useFakeTimers();
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    let polls = 0;
+    const api = bufferApi('k_12345678', async (url, init) => {
+      calls.push({ url: String(url), init: init! });
+      if (String(url) === UPLOAD_URL) return reply(201, { id: 'as_9', status: 'processing' });
+      polls++;
+      return reply(200, { data: { assets: { edges: [{ node: { id: 'as_9', status: polls > 1 ? 'ready' : 'processing' } }] } } });
+    });
+    const p = api.uploadImage({ organizationId: 'org1', bytes: new Uint8Array([1, 2, 3]), filename: 'a.jpg', mime: 'image/jpeg' });
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(await p).toEqual({ id: 'as_9' });
+    vi.useRealTimers();
+    const h = calls[0].init.headers as Record<string, string>;
+    expect(h).toMatchObject({ authorization: 'Bearer k_12345678', 'tus-resumable': '1.0.0', 'content-type': 'application/offset+octet-stream', 'upload-length': '3' });
+    expect(h['upload-metadata']).toBe(`filename ${btoa('a.jpg')},organizationId ${btoa('org1')},filetype ${btoa('image/jpeg')}`);
+    expect(polls).toBe(2);
+
+    const noScope = bufferApi('k_12345678', async () => reply(403, { error: 'insufficient scope' }));
+    await expect(noScope.uploadImage({ organizationId: 'org1', bytes: new Uint8Array([1]), filename: 'a.jpg', mime: 'image/jpeg' })).rejects.toThrow(/assets:write/);
+    const refused = bufferApi('k_12345678', async () => reply(422, { error: 'Unsupported file type' }));
+    await expect(refused.uploadImage({ organizationId: 'org1', bytes: new Uint8Array([1]), filename: 'a.jpg', mime: 'image/jpeg' })).rejects.toThrow(/didn’t take the image: Unsupported file type/);
   });
 
   it('a refused key is a BufferAuthError (HTTP 401, or an UNAUTHENTICATED/UNAUTHORIZED code with 200)', () => {
