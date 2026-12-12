@@ -303,7 +303,8 @@ const MAX_ANGLES_PER_DAY = 30;
 
 /** One batch at a time per project, and a daily limit (posts and angles counted apart). */
 export async function checkLimits(pid: string, kind: OutreachBatchKind, now: number): Promise<void> {
-  const recent = await query<BatchRow>('SELECT * FROM outreach_batches WHERE project_id = $1 AND created_at > $2', [pid, new Date(now - DAY)]);
+  // posts someone wrote themselves (writeOwnPosts: no model) don't count
+  const recent = await query<BatchRow>('SELECT * FROM outreach_batches WHERE project_id = $1 AND created_at > $2 AND model_id IS NOT NULL', [pid, new Date(now - DAY)]);
   const busy = recent.find((r) => live(r, now));
   if (busy) throw new HttpError(409, busy.kind === 'angles' ? 'Angles are being suggested already' : 'Posts are being written already');
   const angles = kind === 'angles';
@@ -391,9 +392,14 @@ async function sendAutomatically(pid: string, batchId: string, now = Date.now())
 }
 
 let lambda: LambdaClient | undefined;
-/** Hand the batch to SiteReviewFunction (async); locally, without the function, it runs in this process. */
+/**
+ * Hand the batch to SiteReviewFunction (async); locally, without the function, it runs in this process. In a Lambda
+ * without it (a function the template didn't give SITE_REVIEW_FUNCTION) it can't: the Lambda freezes once it has
+ * answered, and the batch would hang until it's stale.
+ */
 async function dispatch(projectId: string, id: string): Promise<void> {
   const fn = process.env.SITE_REVIEW_FUNCTION;
+  if (!fn && process.env.AWS_LAMBDA_FUNCTION_NAME) throw new Error(`${process.env.AWS_LAMBDA_FUNCTION_NAME} has no SITE_REVIEW_FUNCTION to write posts in`);
   if (!fn) {
     void runBatch(projectId, id).catch((err) => console.error('outreach posts failed', err));
     return;
@@ -506,6 +512,74 @@ export async function runBatch(pid: string, id: string, deps: Deps = DEFAULT_DEP
       `UPDATE outreach_batches SET status = 'failed', error = $3, input_tokens = $4, output_tokens = $5, cost_usd = $6, finished_at = now() WHERE project_id = $1 AND id = $2`,
       [pid, id, redactSecrets(message), totalInput(usage), usage.outputTokens, estimateCost(cfg.modelId, usage)]);
   }
+}
+
+// ---------------------------------------------------------------- posts written elsewhere (an AI assistant, over MCP)
+
+/** The chosen channels a post can go to, with what fits in a post there besides the link. */
+export async function postChannels(pid: string): Promise<Array<{ id: string; name: string; network: string; maxChars: number }>> {
+  const [{ channels }, origin] = await Promise.all([chosenChannels(pid), siteOrigin(pid)]);
+  return textChannels(channels).map((c) => {
+    const n = network(c.service)!;
+    return { id: c.id, name: c.displayName ?? c.name, network: n.label, maxChars: n.max - linkLength(c.service, origin ? withUtm(origin, '/', c.service) : null) };
+  });
+}
+
+/** Why a post's text can't be sent, or null. */
+function postProblem(service: string, text: string, link: string | null, rival: RegExp | null): string | null {
+  const n = network(service)!;
+  if ([...text].length < 20) return 'The post is too short (at least 20 characters)';
+  if (postLength(service, text, link) > n.max) return `Too long for ${n.label}: at most ${n.max - linkLength(service, link)} characters besides the link`;
+  if (URLISH.test(text)) return 'Leave links and web addresses out of the text: WGO adds the link to the page (path) after it';
+  if (PERSONAL.test(text)) return 'The post looks like it has an email address or a phone number in it';
+  if (/\bWGO\b/.test(text)) return 'Posts don’t mention WGO';
+  if (rival && rival.test(text)) return 'Posts never name a competitor';
+  return null;
+}
+
+/**
+ * Posts someone wrote themselves (an AI assistant over MCP, for an owner): they wait for review like the model's, as
+ * one idea. No model is used, so they don't count toward the batches a day; the post rules still apply.
+ */
+export async function writeOwnPosts(pid: string, email: string, body: { posts: Array<{ channel: string; text: string }>; path?: string; angle?: string; rationale?: string }, now = Date.now()): Promise<OutreachPost[]> {
+  const [{ channels }, origin, s] = await Promise.all([chosenChannels(pid), siteOrigin(pid), aiSettings(pid)]);
+  const usable = textChannels(channels);
+  if (!usable.length) throw new HttpError(409, 'Choose at least one channel that takes text posts in Settings (Outreach page)');
+  const path = (body.path ?? '/').trim() || '/';
+  if (!path.startsWith('/') || path.startsWith('//') || path.length > 500) throw new HttpError(400, 'path is a page of the site, like "/" or "/pricing"');
+  if (!body.posts.length) throw new HttpError(400, 'Give at least one post');
+  const rival = rivalPattern(s.competitors.flatMap((c) => [c.name, ...c.aliases]).filter((n) => n.trim().length >= 3));
+  const pick = (want: string) => {
+    const w = want.trim().toLowerCase();
+    const byId = usable.find((c) => c.id === want.trim());
+    if (byId) return byId;
+    const same = usable.filter((c) => c.service.toLowerCase() === w || network(c.service)!.label.toLowerCase() === w || (w === 'x' && c.service === 'twitter'));
+    if (same.length === 1) return same[0];
+    const names = usable.map((c) => `${c.id} (${network(c.service)!.label}, ${c.displayName ?? c.name})`).join('; ');
+    throw new HttpError(400, same.length ? `More than one ${want} channel: give its id. Channels: ${names}` : `No chosen channel “${want}”. Channels: ${names}`);
+  };
+  const suggestionId = randomUUID();
+  const angle = oneLine(body.angle, 160) || oneLine(body.posts[0].text, 80);
+  const rationale = oneLine(body.rationale, 500) || `Written with an AI assistant for ${email}.`;
+  const seen = new Set<string>();
+  const posts = body.posts.map((p) => {
+    const ch = pick(p.channel);
+    if (seen.has(ch.id)) throw new HttpError(400, `Two posts for ${ch.displayName ?? ch.name}: one per channel`);
+    seen.add(ch.id);
+    const text = cleanPost(p.text);
+    const link = origin ? withUtm(origin, path, ch.service) : null;
+    const problem = postProblem(ch.service, text, link, rival);
+    if (problem) throw new HttpError(400, `${network(ch.service)!.label}: ${problem}`);
+    return { suggestionId, angle, rationale, path, image: null, channelId: ch.id, channelName: ch.displayName ?? ch.name, service: ch.service, text, link, topic: NO_TOPIC };
+  });
+  const id = randomUUID();
+  await execute(
+    `INSERT INTO outreach_batches (project_id, id, status, trigger, kind, requested_by, model_id, finding_ids, channels, created_at, finished_at, posts, dropped, cost_usd)
+     VALUES ($1, $2, 'done', 'manual', 'compose', $3, NULL, '[]'::jsonb, $4::jsonb, $5, $5, $6, 0, 0)`,
+    [pid, id, email, JSON.stringify(posts.map((p) => ({ id: p.channelId, name: p.channelName, service: p.service }))), new Date(now), posts.length]);
+  await insertPosts(pid, id, posts);
+  const rows = await query<PostRow>('SELECT * FROM outreach_posts WHERE project_id = $1 AND batch_id = $2 ORDER BY channel_name', [pid, id]);
+  return rows.map(toPost);
 }
 
 // ---------------------------------------------------------------- a drawing an owner asks for

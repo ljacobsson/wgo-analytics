@@ -6,7 +6,7 @@ import { execute, query } from './db';
 import { HttpError } from './http';
 import { getSettings as outreachSettings } from './outreach';
 import { isUuid } from './projects';
-import { guardPage, launchBrowser, type Browser, type Page } from './screenshot';
+import { guardPage, launchBrowser, publicAddress, type Browser, type Page } from './screenshot';
 import { isWgoRequest, sameSite } from './siteReview/browser';
 import { siteOrigin } from './siteReviews';
 import { location } from './store/files';
@@ -361,9 +361,9 @@ export async function purgeOutreachImages(pid: string): Promise<void> {
   if (files.length) await location().remove(files.map((f) => f.key));
 }
 
-const toImage = (key: string, kind: OutreachImageKind, r: Pick<Rendered, 'mime' | 'width' | 'height'>, spec: Partial<ImageSpec> & { alt: string }): OutreachImage => ({
+const toImage = (key: string, kind: OutreachImageKind, r: Pick<Rendered, 'mime' | 'width' | 'height'>, spec: Partial<ImageSpec> & { alt: string; source?: string }): OutreachImage => ({
   key, kind, mime: r.mime, width: r.width || null, height: r.height || null, alt: spec.alt,
-  headline: spec.headline || null, subline: spec.subline || null, focus: spec.focus || null, ask: spec.ask || null,
+  headline: spec.headline || null, subline: spec.subline || null, focus: spec.focus || null, ask: spec.ask || null, source: spec.source || null,
 });
 
 async function brandOf(pid: string, origin: string): Promise<CardBrand> {
@@ -469,9 +469,15 @@ export async function requestImage(pid: string, id: string, body: Record<string,
   const spec = vetImage(body, (t) => !/https?:\/\/|www\./i.test(t), r.image?.alt || (typeof body.ask === 'string' ? body.ask : ''));
   if (!spec) {
     throw new HttpError(400, body.kind === 'card' ? 'A card needs a headline (3 to 70 characters, no links)'
-      : body.kind === 'drawing' ? `Say what to draw (3 to ${MAX_ASK} characters, no links)` : 'kind is card, screenshot or drawing');
+      : body.kind === 'drawing' && body.svg ? `The SVG can’t be shown: one <svg> of at most ${MAX_SVG} characters, plain shapes and text only (no scripts, styles, images, links or outside url()), and no links, competitors or personal data in its text`
+        : body.kind === 'drawing' ? `Say what to draw (3 to ${MAX_ASK} characters, no links)` : 'kind is card, screenshot or drawing');
   }
   if (!(await siteOrigin(pid))) throw new HttpError(409, 'WGO doesn’t know the site’s address yet, so it can’t picture its pages');
+  // in a Lambda the image must be made in SiteReviewFunction: this one freezes once it has answered (see outreachPosts dispatch)
+  if (!process.env.SITE_REVIEW_FUNCTION && process.env.AWS_LAMBDA_FUNCTION_NAME) {
+    console.error(`${process.env.AWS_LAMBDA_FUNCTION_NAME} has no SITE_REVIEW_FUNCTION to make images in`);
+    throw new HttpError(502, 'Couldn’t start making the image. Try again later');
+  }
   await execute(`UPDATE outreach_posts SET image_status = 'rendering', image_error = NULL, image_request = $3::jsonb, updated_at = now() WHERE project_id = $1 AND id = $2`,
     [pid, id, JSON.stringify(spec)]);
   const fn = process.env.SITE_REVIEW_FUNCTION;
@@ -539,11 +545,18 @@ export function dimensions(b: Uint8Array, mime: string): { width: number; height
 }
 
 /** PUT …/outreach/posts/{id}/image {data (a data URL or base64), alt?} (owners): an image of the owner's own. */
-export async function uploadImage(pid: string, id: string, body: { data?: unknown; alt?: unknown }): Promise<void> {
+export async function uploadImage(pid: string, id: string, body: { data?: unknown; url?: unknown; alt?: unknown }): Promise<void> {
   const r = await imageRow(pid, id);
   openOnly(r);
-  const raw = typeof body.data === 'string' ? body.data.replace(/^data:[^,]*,/, '') : '';
-  const bytes = new Uint8Array(Buffer.from(raw, 'base64'));
+  if (r.image_status === 'rendering') throw new HttpError(409, 'An image is being made for that post: wait for it, then replace it');
+  let bytes: Uint8Array, source: string | undefined;
+  if (typeof body.url === 'string' && body.url) {
+    source = body.url;
+    bytes = await fetchImage(body.url);
+  } else {
+    const raw = typeof body.data === 'string' ? body.data.replace(/^data:[^,]*,/, '') : '';
+    bytes = new Uint8Array(Buffer.from(raw, 'base64'));
+  }
   if (!bytes.length) throw new HttpError(400, 'Attach an image');
   if (bytes.length > MAX_UPLOAD_BYTES) throw new HttpError(400, `The image is too large: at most ${MAX_UPLOAD_BYTES / 1024 / 1024} MB`);
   const mime = sniff(bytes);
@@ -552,8 +565,55 @@ export async function uploadImage(pid: string, id: string, body: { data?: unknow
   const key = await store(pid, { bytes, mime, width: dim?.width ?? 0, height: dim?.height ?? 0 });
   const alt = one(body.alt, MAX_ALT) || r.image?.alt || '';
   await execute(`UPDATE outreach_posts SET image = $3::jsonb, image_status = NULL, image_error = NULL, image_request = NULL, updated_at = now() WHERE project_id = $1 AND id = $2`,
-    [pid, id, JSON.stringify(toImage(key, 'upload', { mime, width: dim?.width ?? 0, height: dim?.height ?? 0 }, { alt }))]);
+    [pid, id, JSON.stringify(toImage(key, 'upload', { mime, width: dim?.width ?? 0, height: dim?.height ?? 0 }, { alt, source }))]);
   await release(pid, r.image?.key);
+}
+
+const FETCH_MS = 15_000, MAX_REDIRECTS = 3;
+/** Seam for tests: whether a host may be fetched (only names that resolve to public addresses), and on which ports. */
+export const urlSeam = { publicHost: (host: string) => publicAddress(host, new Map()), ports: new Set(['80', '443']) };
+
+/**
+ * An image from a public http(s) URL (an assistant's photo, from Wikimedia Commons say): every hop of a redirect must
+ * resolve to public addresses, the default ports only, no credentials, at most MAX_UPLOAD_BYTES read.
+ */
+async function fetchImage(raw: string): Promise<Uint8Array> {
+  let url: URL;
+  try { url = new URL(raw); } catch { throw new HttpError(400, 'That isn’t a URL'); }
+  const signal = AbortSignal.timeout(FETCH_MS);
+  for (let hop = 0; ; hop++) {
+    if (!/^https?:$/.test(url.protocol) || url.username || url.password || (url.port && !urlSeam.ports.has(url.port))) {
+      throw new HttpError(400, 'Use an http or https URL on the default port, without a user name');
+    }
+    if (!(await urlSeam.publicHost(url.hostname))) throw new HttpError(400, `Can’t fetch from ${url.hostname}: it isn’t a public address`);
+    let res: Response;
+    try {
+      res = await fetch(url, { redirect: 'manual', signal, headers: { 'User-Agent': 'WGO-outreach/1.0 (+https://github.com/ljacobsson/wgo-analytics)', Accept: 'image/*' } });
+    } catch (err) {
+      throw new HttpError(400, `Couldn’t fetch the image: ${err instanceof Error && err.name === 'TimeoutError' ? 'it took too long' : 'the address didn’t answer'}`);
+    }
+    if (res.status >= 300 && res.status < 400 && res.headers.get('location')) {
+      if (hop >= MAX_REDIRECTS) throw new HttpError(400, 'The image URL redirects too many times');
+      url = new URL(res.headers.get('location')!, url);
+      continue;
+    }
+    if (!res.ok || !res.body) throw new HttpError(400, `The image URL answered ${res.status}`);
+    if (Number(res.headers.get('content-length') ?? 0) > MAX_UPLOAD_BYTES) throw new HttpError(400, `The image is too large: at most ${MAX_UPLOAD_BYTES / 1024 / 1024} MB. Use a smaller version (for Wikimedia Commons, a thumbnail such as …/1600px-…)`);
+    const chunks: Uint8Array[] = [];
+    let n = 0;
+    const reader = res.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      n += value.length;
+      if (n > MAX_UPLOAD_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        throw new HttpError(400, `The image is too large: at most ${MAX_UPLOAD_BYTES / 1024 / 1024} MB. Use a smaller version (for Wikimedia Commons, a thumbnail such as …/1600px-…)`);
+      }
+      chunks.push(value);
+    }
+    return new Uint8Array(Buffer.concat(chunks));
+  }
 }
 
 /** PATCH …/outreach/posts/{id} {alt}: the image's alt text (owners). */

@@ -931,17 +931,39 @@ Resources:
             - 'wgo-${Id}.auth.${AWS::Region}.amazoncognito.com' # = UserPoolDomain
             - Id: !Select [0, !Split ['-', !Select [2, !Split ['/', !Ref AWS::StackId]]]]
           EDGE_SECRET: !Select [2, !Split ['/', !Ref AWS::StackId]]
+          # tools that start work elsewhere: without these the work would run in this function, which freezes once
+          # the tool has answered (site reviews, competitor crawls, outreach posts and images, the GitHub Agent, AI
+          # search checks), or not start at all (Lighthouse)
           GOOGLE_ADS_FUNCTION: !Sub '${AWS::StackName}-GoogleAdsFunction-run'
+          SITE_REVIEW_FUNCTION: !Sub '${AWS::StackName}-SiteReviewFunction-run'
+          FIX_AGENT_FUNCTION: !Sub '${AWS::StackName}-FixAgentFunction-run'
+          LIGHTHOUSE_FUNCTION: !Sub '${AWS::StackName}-LighthouseFunction-run'
+          AI_SEARCH_QUEUE_URL: !Ref AiSearchQueue
       Policies:
         - S3ReadPolicy: { BucketName: !Ref DataBucket }
+        # start_ai_visibility_check: one message per question, like the dashboard's "Run now"
+        - SQSSendMessagePolicy: { QueueName: !GetAtt AiSearchQueue.QueueName }
         - Statement:
             - Effect: Allow
               Action: dsql:DbConnectAdmin
               Resource: !GetAtt DsqlCluster.ResourceArn
-            # start_google_ads_plan (named, so MCP doesn't depend on the function)
+            # start_google_ads_plan, start_site_review, start_competitor_crawl, outreach posts and images, start_fix_run,
+            # run_lighthouse (named, so MCP doesn't depend on the functions)
             - Effect: Allow
               Action: lambda:InvokeFunction
-              Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-GoogleAdsFunction-run'
+              Resource:
+                - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-GoogleAdsFunction-run'
+                - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-SiteReviewFunction-run'
+                - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-FixAgentFunction-run'
+                - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-LighthouseFunction-run'
+            # send_outreach_post (and a stale channel list) calls Buffer with the project's API key
+            - Effect: Allow
+              Action: secretsmanager:GetSecretValue
+              Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${AWS::StackName}/buffer/*'
+            # set_outreach_post_image stores a photo from a URL and deletes the picture no post uses any more
+            - Effect: Allow
+              Action: [s3:PutObject, s3:DeleteObject]
+              Resource: !Sub '${DataBucket.Arn}/outreach/*'
             # google_ads_campaigns reads Google Ads with the project's token, the Google OAuth client and the developer token
             - Effect: Allow
               Action: secretsmanager:GetSecretValue

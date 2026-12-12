@@ -245,7 +245,7 @@ function postsApi(s: State, method: string, pid: string, rest: string[], body: u
       const m = /^data:(image\/(?:png|jpeg|gif|webp));base64,/.exec(r.data ?? '');
       if (!m) throw new OutreachMockError(400, 'That isn’t a PNG, JPEG, GIF or WebP image');
       const dims = pngSize(r.data!);
-      setImage(s, p, { key: newKey(), kind: 'upload', mime: m[1], width: dims?.[0] ?? null, height: dims?.[1] ?? null, alt: (r.alt ?? p.image?.alt ?? '').slice(0, 250), headline: null, subline: null, focus: null, ask: null }, r.data!);
+      setImage(s, p, { key: newKey(), kind: 'upload', mime: m[1], width: dims?.[0] ?? null, height: dims?.[1] ?? null, alt: (r.alt ?? p.image?.alt ?? '').slice(0, 250), headline: null, subline: null, focus: null, ask: null, source: null }, r.data!);
       Object.assign(p, { imageStatus: null, imageError: null });
     } else if (method === 'DELETE') {
       setImage(s, p, null, null);
@@ -466,7 +466,7 @@ function finishImages(s: State, list: OutreachPost[]) {
     if (!img) {
       const sp = job.spec;
       img = { key: newKey(), kind: sp.kind, mime: 'image/svg+xml', width: 1800, height: 1013, alt: sp.kind === 'drawing' && sp.ask ? `A drawing: ${sp.ask}` : sp.alt ?? '',
-        headline: sp.headline?.trim() || null, subline: sp.subline?.trim() || null, focus: sp.focus?.trim() || null, ask: sp.ask?.trim() || null };
+        headline: sp.headline?.trim() || null, subline: sp.subline?.trim() || null, focus: sp.focus?.trim() || null, ask: sp.ask?.trim() || null, source: null };
       (s.images ??= {})[img.key] = sp.kind === 'card' ? cardSvg(img.headline ?? '', img.subline ?? '', path)
         : sp.kind === 'drawing' ? drawingSvg(sp.ask || p.angle) : screenshotSvg(path, img.focus ?? '');
       made.set(id, img);

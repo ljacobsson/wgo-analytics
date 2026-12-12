@@ -1,11 +1,15 @@
 /**
  * MCP outreach tools against PostgreSQL (own schema), with a stand-in for Buffer and a scripted model: listing,
- * suggesting, editing, dismissing and sending posts (owners only; publishing to the queue needs confirm), and the post
- * builder's pages, angles and posts.
+ * suggesting, editing, dismissing and sending posts (owners only; publishing to the queue needs confirm), the post
+ * builder's pages, angles and posts, and posts an assistant writes itself with their pictures.
  *
  *   DATABASE_URL=postgres://postgres:pw@localhost:55432/postgres npx vitest run test/mcpOutreach.pg.test.ts
  */
 import { randomUUID } from 'node:crypto';
+import { mkdtempSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
 import { Model, type Message, type ModelStreamEvent } from '@strands-agents/sdk';
 import { Client } from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -47,6 +51,7 @@ d('MCP outreach tools (PostgreSQL)', async () => {
   process.env.DATABASE_URL = url.toString();
   process.env.SITE_REVIEW_FUNCTION = 'wgo-SiteReviewFunction-run';
   process.env.FIX_MODEL_ID = 'global.anthropic.claude-sonnet-5-5';
+  process.env.STORE_URL = mkdtempSync(`${tmpdir()}/wgo-mcp-outreach-`);
   delete process.env.SECRET_PREFIX;
 
   const { query, execute, closeDb } = await import('../src/lib/db');
@@ -54,6 +59,7 @@ d('MCP outreach tools (PostgreSQL)', async () => {
   const P = await import('../src/lib/projects');
   const OUT = await import('../src/lib/outreach');
   const OUTP = await import('../src/lib/outreachPosts');
+  const OUTI = await import('../src/lib/outreachImages');
   const { mcpFetch } = await import('../src/lib/mcp/http');
 
   const ch = (id: string, service: string): BufferChannelRow =>
@@ -164,5 +170,63 @@ d('MCP outreach tools (PostgreSQL)', async () => {
     expect(w.isError, w.text).toBe(false);
     expect(w.json).toMatchObject({ kind: 'compose', status: 'queued', brief: { language: null } }); // left out: the project's (automatic)
     expect((await callTool('write_outreach_posts', { projectId: pid, paths: ['/lamps'] }, MEMBER)).isError).toBe(true); // one at a time, and no angle or notes
+  });
+
+  it('an assistant writes a post itself (owners), and gives it a picture: a photo from a URL, a drawing it wrote, or none', async () => {
+    const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 6, 0x40, 0, 0, 3, 0x84]), Buffer.alloc(64)]);
+    const server = createServer((req, res) => {
+      if (req.url === '/ljubljana.png') { res.writeHead(200, { 'content-type': 'image/png' }); res.end(PNG); }
+      else if (req.url === '/moved') { res.writeHead(302, { location: '/ljubljana.png' }); res.end(); }
+      else if (req.url === '/huge.png') { res.writeHead(200, { 'content-type': 'image/png' }); res.end(Buffer.concat([PNG, Buffer.alloc(5 * 1024 * 1024)])); }
+      else if (req.url === '/page') { res.writeHead(200, { 'content-type': 'text/html' }); res.end('<p>hi</p>'); }
+      else { res.writeHead(404); res.end(); }
+    });
+    await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));
+    const port = (server.address() as AddressInfo).port;
+    const at = (p: string) => `http://127.0.0.1:${port}${p}`;
+    try {
+      // the channels a post can go to, with what fits
+      const l = await callTool('list_outreach_posts', { projectId: pid }, MEMBER);
+      expect(l.json.channels).toEqual([{ id: 'li1', name: 'li1', network: 'LinkedIn', maxChars: expect.any(Number) }]);
+
+      const TEXT = 'How well do you know the world’s capitals?\n\nWhich country is this city the capital of?\nA) Slovakia\nB) Croatia\nC) Slovenia\nD) Czechia\n\nGuess in the comments! #WorldCapitals';
+      expect((await callTool('create_outreach_post', { projectId: pid, posts: [{ channel: 'linkedin', text: TEXT }] }, MEMBER)).isError).toBe(true); // owners only
+      const linked = await callTool('create_outreach_post', { projectId: pid, posts: [{ channel: 'linkedin', text: `${TEXT}\nPlay at https://shop.test` }] });
+      expect(linked.text).toMatch(/Leave links and web addresses out of the text/);
+      expect((await callTool('create_outreach_post', { projectId: pid, posts: [{ channel: 'x', text: TEXT }] })).text).toMatch(/No chosen channel “x”\. Channels: li1 \(LinkedIn, li1\)/);
+      const c = await callTool('create_outreach_post', { projectId: pid, posts: [{ channel: 'linkedin', text: TEXT }], path: '/lamps', angle: 'Capitals quiz: Ljubljana' });
+      expect(c.isError, c.text).toBe(false);
+      const [post] = c.json.posts;
+      expect(post).toMatchObject({ status: 'open', channel: 'li1', service: 'linkedin', angle: 'Capitals quiz: Ljubljana', from: null, image: null, text: TEXT,
+        link: 'https://shop.test/lamps?utm_source=linkedin&utm_medium=social&utm_campaign=wgo-outreach', rationale: `Written with an AI assistant for ${OWNER}.` });
+      const latest = (await callTool('list_outreach_posts', { projectId: pid })).json.latest;
+      expect(latest).toMatchObject({ kind: 'compose', status: 'done', posts: 1, model: null, costUsd: 0 }); // no model: not a batch of the day's 10
+
+      // a photo from a URL: only public addresses (this test's server is on localhost, so first it's refused)
+      const img = (args: object, email = OWNER) => callTool('set_outreach_post_image', { projectId: pid, postId: post.id, ...args }, email);
+      expect((await img({ kind: 'url', url: at('/ljubljana.png') })).text).toMatch(/default port/);
+      OUTI.urlSeam.ports.add(String(port));
+      expect((await img({ kind: 'url', url: at('/ljubljana.png') })).text).toMatch(/isn’t a public address/);
+      expect((await img({ kind: 'url', url: 'http://169.254.169.254/latest/meta-data' })).text).toMatch(/isn’t a public address/);
+      OUTI.urlSeam.publicHost = async () => true;
+      expect((await img({ kind: 'url', url: at('/ljubljana.png') }, MEMBER)).isError).toBe(true); // owners only
+      expect((await img({ kind: 'url', url: at('/huge.png') })).text).toMatch(/too large: at most 4 MB/);
+      expect((await img({ kind: 'url', url: at('/page') })).text).toMatch(/PNG, JPEG, GIF or WebP/);
+      expect((await img({ kind: 'url', url: at('/gone.png') })).text).toMatch(/answered 404/);
+      const photo = await img({ kind: 'url', url: at('/moved'), alt: 'Ljubljana from above, the river and the castle hill' });
+      expect(photo.isError, photo.text).toBe(false);
+      expect(photo.json).toMatchObject({ imageStatus: null, image: { kind: 'upload', source: at('/moved'), width: 1600, height: 900, alt: 'Ljubljana from above, the river and the castle hill' } });
+
+      // a drawing it wrote: checked, then made in the background
+      expect((await img({ kind: 'drawing', svg: '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>' })).text).toMatch(/The SVG can’t be shown/);
+      const drawn = await img({ kind: 'drawing', svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 675"><text class="heading" font-size="60" x="80" y="200">Which capital?</text></svg>', alt: 'Which capital?' });
+      expect(drawn.json).toMatchObject({ imageStatus: 'rendering', image: { kind: 'upload' } }); // the photo stays until the drawing is done
+      await execute(`UPDATE outreach_posts SET image_status = NULL WHERE id = $1`, [post.id]); // (no browser here)
+
+      // or none
+      expect((await img({ kind: 'none' })).json).toMatchObject({ image: null });
+    } finally {
+      server.close();
+    }
   });
 });

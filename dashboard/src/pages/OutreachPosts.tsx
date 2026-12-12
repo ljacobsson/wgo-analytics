@@ -179,7 +179,10 @@ const readDataUrl = (f: File) => new Promise<string>((ok, bad) => {
 
 function imageLine(p: OutreachPost): string {
   const i = p.image!;
-  if (i.kind === 'upload') return 'Your image';
+  if (i.kind === 'upload') {
+    if (!i.source) return 'Your image';
+    try { return `An image from ${new URL(i.source).hostname.replace(/^www\./, '')}`; } catch { return 'An image from the web'; }
+  }
   if (i.kind === 'screenshot') return i.focus ? `A screenshot of the page at “${i.focus}”` : 'A screenshot of the top of the page';
   if (i.kind === 'drawing') return i.ask ? `A drawing of “${i.ask}”` : 'A drawing in your site’s colours';
   return 'A card in your site’s look';

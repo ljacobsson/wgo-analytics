@@ -3571,12 +3571,13 @@ export interface OutreachImage {
   subline: string | null; // card
   focus: string | null; // screenshot: the heading it's scrolled to
   ask: string | null; // drawing: what an owner asked to be drawn (null: the model chose it)
+  source: string | null; // upload: the URL it was fetched from (an assistant's photo, say); null: uploaded from a file
 }
 // drawing: ask says what to draw (the model draws it in the background); svg: a drawing of your own (checked as the model's are)
 export interface OutreachImageRequest { kind: 'card' | 'screenshot' | 'drawing'; headline?: string; subline?: string; focus?: string; ask?: string; svg?: string; alt?: string }
 // GET    /api/projects/{pid}/outreach/posts/{id}/image                       -> {image: data URL} (any member)
 // POST   /api/projects/{pid}/outreach/posts/{id}/image OutreachImageRequest  -> OutreachPost (owner; made in the background: imageStatus 'rendering')
-// PUT    /api/projects/{pid}/outreach/posts/{id}/image {data, alt?}          -> OutreachPost (owner; PNG, JPEG, GIF or WebP up to 4 MB, data as a data URL or base64)
+// PUT    /api/projects/{pid}/outreach/posts/{id}/image {data | url, alt?}    -> OutreachPost (owner; PNG, JPEG, GIF or WebP up to 4 MB, data as a data URL or base64, or a public http(s) URL WGO fetches)
 // DELETE /api/projects/{pid}/outreach/posts/{id}/image                       -> OutreachPost (owner)
 // PATCH  /api/projects/{pid}/outreach/posts/{id} {text?, alt?}               -> OutreachPost (owner; alt: the image's alt text)
 export interface OutreachPostsState {
