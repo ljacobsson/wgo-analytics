@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Bot, Check, CircleAlert, ExternalLink, GitMerge, GitPullRequest, GitPullRequestClosed, Loader2, Rocket, ScanSearch, Square } from 'lucide-react';
-import type { SiteFinding, SiteFindingCategory, SiteFindingOutcome, SiteFindingStatus, SiteReview, SiteReviewSettings, SiteReviewSummary } from '../../api/contract';
+import type { SiteFinding, SiteFindingCategory, SiteFindingOutcome, SiteFindingSeverity, SiteFindingStatus, SiteReview, SiteReviewSettings, SiteReviewSummary } from '../../api/contract';
 import { SITE_FINDING_CATEGORIES } from '../../api/contract';
 import { useCancelReview, useSiteFindings, useSiteReview, useSiteReviews, useStartFix, useStartReview, useUpdateFindings } from '../../api/hooks';
 import { copy, fmtDateTime, fmtNum, relTime } from '../../lib/format';
@@ -237,6 +237,7 @@ function Findings({ settings, latest, reviews }: { settings: SiteReviewSettings;
   const qc = useQueryClient();
   const [status, setStatus] = useState<StatusFilter>('open');
   const [category, setCategory] = useState<SiteFindingCategory | ''>('');
+  const [severity, setSeverity] = useState<SiteFindingSeverity | ''>('');
   const findings = useSiteFindings(project.id, { status, categories: category ? [category] : undefined });
   const update = useUpdateFindings(project.id);
   const startFix = useStartFix(project.id);
@@ -254,7 +255,7 @@ function Findings({ settings, latest, reviews }: { settings: SiteReviewSettings;
   }, [live, qc, project.id]);
 
   // what AI search's own checks found is listed on the AI search page (Opportunities), with the reviews' ai_visibility findings
-  const all = useMemo(() => (findings.data ?? []).filter((f) => f.source !== 'ai_search'), [findings.data]);
+  const all = useMemo(() => (findings.data ?? []).filter((f) => f.source !== 'ai_search' && (!severity || f.severity === severity)), [findings.data, severity]);
   const selected = useMemo(() => all.filter((f) => sel.has(f.id)), [all, sel]);
   const selectedOpen = selected.filter((f) => f.status === 'open');
   // one list per run: the run that first found each finding, newest first; inside a run, by category
@@ -298,6 +299,10 @@ function Findings({ settings, latest, reviews }: { settings: SiteReviewSettings;
           <option value="">All categories</option>
           {SITE_FINDING_CATEGORIES.map((c) => <option key={c} value={c}>{CATEGORY_LABEL[c]}</option>)}
         </select>
+        <select className="field !w-auto !py-1 text-[12px]" value={severity} onChange={(e) => setSeverity(e.target.value as SiteFindingSeverity | '')} aria-label="Severity">
+          <option value="">All severities</option>
+          {(Object.keys(SEVERITY) as SiteFindingSeverity[]).map((s) => <option key={s} value={s}>{SEVERITY[s].label}</option>)}
+        </select>
         <span className="ml-auto text-[12px] text-faint tnum">{findings.data ? `${all.length} finding${all.length === 1 ? '' : 's'}` : ''}</span>
       </div>
 
@@ -334,8 +339,8 @@ function Findings({ settings, latest, reviews }: { settings: SiteReviewSettings;
         : findings.isPending ? <div className="space-y-2">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-24" />)}</div>
           : !runs.length ? (
             <Card>
-              <EmptyState icon={<ScanSearch size={22} />} title={latest ? (status === 'open' && !category ? 'Nothing open' : 'No findings here') : 'No findings yet'}>
-                {latest ? (status === 'open' && !category ? 'Every finding is done, dismissed or resolved. The next review looks again.' : 'Try another filter.') : 'Run a review to get the first list.'}
+              <EmptyState icon={<ScanSearch size={22} />} title={latest ? (status === 'open' && !category && !severity ? 'Nothing open' : 'No findings here') : 'No findings yet'}>
+                {latest ? (status === 'open' && !category && !severity ? 'Every finding is done, dismissed or resolved. The next review looks again.' : 'Try another filter.') : 'Run a review to get the first list.'}
               </EmptyState>
             </Card>
           ) : runs.map((run) => {
