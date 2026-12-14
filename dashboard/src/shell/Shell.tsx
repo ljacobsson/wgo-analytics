@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { ChevronsUpDown, Check, Plus, LayoutGrid, Search, RefreshCw, Sun, Moon, BookOpen, LogOut, PanelLeft, History, Menu, X } from 'lucide-react';
+import { ChevronsUpDown, Check, Plus, LayoutGrid, Search, RefreshCw, Sun, Moon, BookOpen, LogOut, PanelLeft, History, Menu, X, UserRound, ChevronDown } from 'lucide-react';
 import { LogoLockup, LogoMark } from '../ui/Logo';
 import { NAV_GROUPS, PAGES, useProject } from '../lib/project';
 import { navigate, pageHref, useRoute } from '../lib/router';
@@ -26,6 +26,7 @@ import { useLive } from '../live/store';
 import { recordVisit, useFrequentPages } from '../lib/frequentPages';
 import { useGuideState } from '../lib/getStarted';
 import { GetStartedNav } from '../pages/GetStarted';
+import { ROLES, pageForRole, setNavRole, useNavRole } from '../lib/navRoles';
 
 const DOCS_URL = 'https://wgo-analytics.com/docs/';
 
@@ -65,6 +66,43 @@ function ProjectSwitcher({ collapsed }: { collapsed: boolean }) {
           ))}
           <div className="my-1 border-t border-line" />
           <button onClick={() => { setOpen(false); navigate('/new'); }} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] text-muted hover:bg-[var(--hl)] hover:text-fg cursor-pointer"><Plus size={14} />New project…</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Picks whose menu to show: a role keeps only the pages it uses (see navRoles). */
+function RolePicker({ collapsed }: { collapsed: boolean }) {
+  const role = useNavRole();
+  const current = ROLES.find((r) => r.id === role) ?? ROLES[0];
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const h = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
+    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
+    document.addEventListener('mousedown', h); document.addEventListener('keydown', k);
+    return () => { document.removeEventListener('mousedown', h); document.removeEventListener('keydown', k); };
+  }, [open]);
+  const label = role === 'all' ? 'Menu: every page' : `Menu for: ${current.label}`;
+  return (
+    <div ref={ref} className="relative mt-2">
+      <button onClick={() => setOpen(!open)} title={collapsed ? label : undefined} aria-label={label} aria-haspopup="listbox" aria-expanded={open}
+        className={cn('flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--hl)] cursor-pointer', role === 'all' ? 'text-faint hover:text-muted' : 'text-muted hover:text-fg', collapsed && 'justify-center px-0')}>
+        <UserRound size={14} className={cn('shrink-0', role !== 'all' && 'text-accent')} />
+        {!collapsed && <><span className="min-w-0 flex-1 truncate">{current.label}</span><ChevronDown size={13} className="text-faint" /></>}
+      </button>
+      {open && (
+        <div role="listbox" aria-label="Show the menu for" className="anim-pop absolute left-0 top-9 z-40 w-64 rounded-xl border border-line bg-[var(--raised)] p-1.5 shadow-2xl">
+          <div className="px-2.5 pb-1 pt-1 text-[12px] font-medium text-faint">Show the menu for</div>
+          {ROLES.map((r) => (
+            <button key={r.id} role="option" aria-selected={r.id === role} onClick={() => { setNavRole(r.id); setOpen(false); }}
+              className="flex w-full items-start gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--hl)] cursor-pointer">
+              <span className="min-w-0 flex-1"><span className="block text-[13px]">{r.label}</span><span className="block text-[11.5px] text-faint">{r.hint}</span></span>
+              {r.id === role && <Check size={14} className="mt-0.5 text-accent" />}
+            </button>
+          ))}
         </div>
       )}
     </div>
@@ -138,13 +176,18 @@ export function Shell({ page, children }: { page: string; children: ReactNode })
     ...(agentOn ? [['agent-activity', 'Activity'], ['pull-requests', 'Pull requests']] as Array<[string, string]> : []),
     ...((agentOn || me.data?.admin) ? [['fix-agent', 'Configuration'] as [string, string]] : []),
   ];
-  const sections: Array<{ group: string; items: [string, string][] }> = NAV_GROUPS.flatMap((g) => [
+  const allSections: Array<{ group: string; items: [string, string][] }> = NAV_GROUPS.flatMap((g) => [
     ...(g === 'Connect' && agentItems.length ? [{ group: 'Agents', items: agentItems }] : []),
     {
       group: g,
       items: [...PAGES.filter((p) => p.group === g && (p.id !== 'site-review' || me.data?.features?.siteReview || me.data?.admin) && (p.id !== 'google-ads' || me.data?.features?.googleAds || me.data?.admin)).map((p) => [p.id, p.label] as [string, string]), ...(g === 'Connect' ? connectExtras : [])],
     },
   ]);
+  // The chosen role's pages only; the open page stays in the menu even when the role doesn't use it.
+  const role = useNavRole();
+  const sections = allSections
+    .map((s) => ({ ...s, items: s.items.filter(([id]) => id === page || pageForRole(id, role)) }))
+    .filter((s) => s.items.length > 0);
   // The most visited menu items, repeated at the top of the menu (they stay in their own section too). Overview is
   // left out: it's where a project opens, so it would always be on top, and it's already first in the menu.
   useEffect(() => { if (page !== 'overview') recordVisit(page); }, [page]);
@@ -198,7 +241,8 @@ export function Shell({ page, children }: { page: string; children: ReactNode })
               : !collapsed && <button onClick={() => setForceOpen(false)} className="rounded-md p-1 text-faint hover:text-fg cursor-pointer" title="Collapse"><PanelLeft size={15} /></button>}
           </div>
           <ProjectSwitcher collapsed={collapsed} />
-          <nav className={cn('mt-4 flex-1 overflow-y-auto', collapsed ? 'space-y-2' : 'space-y-4')}>
+          <RolePicker collapsed={collapsed} />
+          <nav className={cn('mt-3 flex-1 overflow-y-auto', collapsed ? 'space-y-2' : 'space-y-4')}>
             {!guideHandled && <GetStartedNav active={page === 'get-started'} collapsed={collapsed} href={'#' + pageHref(project.id, 'get-started', route.params)} />}
             {frequent.length > 0 && (
               <div>
