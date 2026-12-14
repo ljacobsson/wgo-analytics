@@ -10,7 +10,7 @@ export interface WireBatch {
   k: string;
   a: string;
   sentAt: number;
-  ctx?: { sdk?: string; ua?: string; lang?: string; sw?: number; sh?: number; tz?: string; release?: string; env?: string; [k: string]: unknown };
+  ctx?: { sdk?: string; ua?: string; lang?: string; sw?: number; sh?: number; tz?: string; release?: string; env?: string; syn?: boolean; /** sent by the SDK in cookieless mode: lib/cookieless.ts joins its page loads into visits */ ck?: boolean; [k: string]: unknown };
   e: WireEvent[];
 }
 export interface WireEvent {
@@ -150,7 +150,7 @@ export function normalizeBatch(projectId: string, batch: WireBatch, receivedAt =
   const ctxExtras: Record<string, unknown> = {};
   for (const k of ['lang', 'sw', 'sh', 'tz', 'release', 'env', 'sdk'] as const) if (batch.ctx?.[k] !== undefined) ctxExtras[k] = batch.ctx[k];
   // one verdict per batch: it all comes from the same browser, location and time zone
-  const bot = botReason({ uaIsBot: ua.browser === 'Bot', webdriver: batch.ctx?.wd, tz: batch.ctx?.tz, country: geo.country, at: new Date(receivedAt) });
+  const bot = botReason({ uaIsBot: ua.browser === 'Bot', webdriver: batch.ctx?.wd, synthetic: batch.ctx?.syn, tz: batch.ctx?.tz, country: geo.country, at: new Date(receivedAt) });
 
   const rows: EventRow[] = [];
   for (const e of batch.e.slice(0, MAX_EVENTS_PER_BATCH)) {

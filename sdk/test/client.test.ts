@@ -19,6 +19,14 @@ afterEach(() => {
 })
 
 describe('wire format', () => {
+  it('labels the batches of a simulated visitor synthetic', async () => {
+    const f = mockFetch()
+    A.init(cfg({ autocapture: { ...NO_AUTO, pageviews: true } }))
+    A.setContext({ syn: true })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(batchOf(ingestCalls(f)[0]).ctx.syn).toBe(true)
+  })
+
   it('produces the documented batch and event shapes', async () => {
     const f = mockFetch()
     A.init(cfg({ release: '1.2.3', environment: 'prod', autocapture: { ...NO_AUTO, pageviews: true } }))
@@ -401,6 +409,22 @@ describe('cookieless', () => {
     const [x, y] = ingestCalls(f).map(batchOf)
     expect(x.a).not.toBe(y.a)
     expect(x.e[0].s).not.toBe(y.e[0].s)
+  })
+
+  it('says so in its batches, so the backend can join page loads into visits; setContext can\'t change that', async () => {
+    const f = mockFetch()
+    A.init(cfg({ cookieless: true }))
+    A.setContext({ ck: false, plan: 'pro' })
+    A.track('a')
+    await A.flush()
+    A.shutdown()
+    A.init(cfg())
+    A.setContext({ ck: true })
+    A.track('b')
+    await A.flush()
+    const [x, y] = ingestCalls(f).map(batchOf)
+    expect(x.ctx).toMatchObject({ ck: true, plan: 'pro' })
+    expect(y.ctx.ck).toBeUndefined()
   })
 })
 

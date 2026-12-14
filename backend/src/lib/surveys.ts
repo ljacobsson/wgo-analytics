@@ -5,6 +5,7 @@ import type {
   SurveyResults, SurveyStatus, SurveyTargeting,
 } from '../contract';
 import { parseRange } from './analytics';
+import { visitIds } from './cookieless';
 import { execute, query } from './db';
 import { parseFilters } from './filters';
 import { HttpError } from './http';
@@ -371,11 +372,13 @@ export async function respond(body: unknown): Promise<{ ok: boolean }> {
   if (!s || s.status === 'draft') return { ok: false };
   const answers = validateAnswers(j(s.questions), b.ans);
   if (!Object.keys(answers).length) bad('The response has no answers');
+  // from a cookieless page load: the ids of the visit it was joined into (lib/cookieless.ts)
+  const visit = await visitIds(pid, cut(b.s, 64));
   await query(
     `INSERT INTO survey_responses (project_id, survey_id, id, created_at, anon_id, user_id, session_id, path, answers)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb) ON CONFLICT (project_id, survey_id, id) DO NOTHING`,
     // a millisecond time from here, not now(): the responses cursor round-trips it through an ISO string
-    [pid, id, rid, new Date(), cut(b.a, 64), cut(b.u, 256), cut(b.s, 64), cut(b.path, 1024), JSON.stringify(answers)],
+    [pid, id, rid, new Date(), visit?.anon ?? cut(b.a, 64), cut(b.u, 256), visit?.session ?? cut(b.s, 64), cut(b.path, 1024), JSON.stringify(answers)],
   );
   return { ok: true };
 }

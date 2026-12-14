@@ -1266,4 +1266,34 @@ export const SCHEMA_STATEMENTS: string[] = [
      updated_by text,
      updated_at timestamptz NOT NULL DEFAULT now()
    )`,
+  // cookieless visits (lib/cookieless.ts): page loads of a cookieless SDK joined into one visit. A random salt per UTC
+  // day keys the browser fingerprints; salts, mappings and visits are deleted after two days (maintenance).
+  `CREATE TABLE IF NOT EXISTS cookieless_salts (
+     day text PRIMARY KEY,
+     salt text NOT NULL,
+     created_at timestamptz NOT NULL DEFAULT now()
+   )`,
+  // a fingerprint's latest visit: its ids, the page load that last joined it (raw_anon) and its latest page paths
+  `CREATE TABLE IF NOT EXISTS cookieless_visitors (
+     project_id uuid NOT NULL,
+     fingerprint text NOT NULL,
+     anon_id text NOT NULL,
+     session_id text NOT NULL,
+     raw_anon text,
+     pages jsonb,
+     last_seen timestamptz NOT NULL,
+     PRIMARY KEY (project_id, fingerprint)
+   )`,
+  `CREATE INDEX ASYNC IF NOT EXISTS cookieless_visitors_seen_idx ON cookieless_visitors (last_seen)`,
+  // what each page load (the SDK's session id, raw_session) became: the ids of its visit
+  `CREATE TABLE IF NOT EXISTS cookieless_sessions (
+     project_id uuid NOT NULL,
+     raw_session text NOT NULL,
+     anon_id text NOT NULL,
+     session_id text NOT NULL,
+     fingerprint text NOT NULL,
+     created_at timestamptz NOT NULL,
+     PRIMARY KEY (project_id, raw_session)
+   )`,
+  `CREATE INDEX ASYNC IF NOT EXISTS cookieless_sessions_created_idx ON cookieless_sessions (created_at)`,
 ];

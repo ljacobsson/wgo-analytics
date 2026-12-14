@@ -23,6 +23,8 @@ const BULK_TABLES: Array<[table: string, key: string]> = [
   ['error_stacks', 'fingerprint'],
   ['identities', 'anon_id'],
   ['recordings', 'session_id'],
+  ['cookieless_visitors', 'fingerprint'],
+  ['cookieless_sessions', 'raw_session'],
   ['rollups', 'dim, hour, key'],
   ['rollup_sketches', 'hour'],
   ['releases', 'kind, service, version'],

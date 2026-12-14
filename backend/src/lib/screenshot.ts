@@ -87,8 +87,11 @@ export function isPublicIp(address: string): boolean {
   const a = address.toLowerCase();
   const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(a);
   if (mapped) return isPublicHost(mapped[1]);
-  // unspecified, loopback, unique local (fc00::/7), link-local (fe80::/10), other mapped/compat forms
-  return !(a === '::' || a === '::1' || /^f[cd]/.test(a) || /^fe[89ab]/.test(a) || a.startsWith('::ffff:') || /^::\d/.test(a));
+  // unspecified, loopback, unique local (fc00::/7), link-local (fe80::/10), multicast (ff00::/8), other mapped/compat
+  // forms, and the forms that carry an IPv4 address a gateway would connect to: NAT64 (64:ff9b::/96, 64:ff9b:1::/48)
+  // and 6to4 (2002::/16); also documentation (2001:db8::/32) and discard (100::/64)
+  return !(a === '::' || a === '::1' || /^f[cdf]/.test(a) || /^fe[89ab]/.test(a) || a.startsWith('::ffff:') || /^::\d/.test(a) ||
+    /^64:ff9b:/.test(a) || /^2002:/.test(a) || /^2001:0?db8:/.test(a) || /^100::/.test(a) || /^100:0:0:0:/.test(a));
 }
 
 /** Whether a host name and every address it resolves to are public (cached per page or crawl in `cache`). */
@@ -122,11 +125,17 @@ export async function fromLayer<T>(name: string): Promise<T> {
   return (mod.default ?? mod) as T;
 }
 
-export async function launchBrowser(viewport: Viewport): Promise<{ browser: Browser; ua: string }> {
+/**
+ * `args` are added to Chromium's flags; `env` replaces the environment Chromium starts with (the Instant Demo
+ * gives it one without the function's credentials, lib/demo/browser.ts).
+ */
+export async function launchBrowser(viewport: Viewport, opts: { args?: string[]; env?: Record<string, string> } = {}): Promise<{ browser: Browser; ua: string }> {
   const puppeteer = await fromLayer<Puppeteer>('puppeteer-core');
+  const extra = opts.args ?? [];
+  const env = opts.env ? { env: opts.env } : {};
   let browser: Browser;
   if (process.env.CHROME_PATH) {
-    browser = await puppeteer.launch({ executablePath: process.env.CHROME_PATH, headless: 'shell', args: ['--no-sandbox'], defaultViewport: viewport });
+    browser = await puppeteer.launch({ executablePath: process.env.CHROME_PATH, headless: 'shell', args: ['--no-sandbox', ...extra], defaultViewport: viewport, ...env });
   } else {
     // @sparticuz/chromium unpacks its Amazon Linux 2023 libraries (libnss3, libnspr4, ...) into /tmp and puts them on
     // LD_LIBRARY_PATH only for runtimes it recognises, and its list (AWS_EXECUTION_ENV / AWS_LAMBDA_JS_RUNTIME) stops at
@@ -134,16 +143,21 @@ export async function launchBrowser(viewport: Viewport): Promise<{ browser: Brow
     if (process.env.AWS_EXECUTION_ENV?.startsWith('AWS_Lambda_nodejs')) process.env.AWS_LAMBDA_JS_RUNTIME ??= 'nodejs24.x';
     const cr = await fromLayer<Chromium>('@sparticuz/chromium');
     cr.setGraphicsMode = false;
+    const executablePath = await cr.executablePath(); // unpacks Chromium and sets its library paths first
     browser = await puppeteer.launch({
-      args: await puppeteer.defaultArgs({ args: cr.args, headless: 'shell' }),
-      executablePath: await cr.executablePath(),
+      args: await puppeteer.defaultArgs({ args: [...cr.args, ...extra], headless: 'shell' }),
+      executablePath,
       headless: 'shell',
       defaultViewport: viewport,
+      // read after executablePath(), which is what puts the library paths into process.env
+      ...(opts.env ? { env: { ...opts.env, ...pick(process.env, ['LD_LIBRARY_PATH', 'FONTCONFIG_PATH']) } } : {}),
     });
   }
   const ua = (await browser.userAgent()).replace('HeadlessChrome', 'Chrome');
   return { browser, ua };
 }
+
+const pick = (e: NodeJS.ProcessEnv, keys: string[]) => Object.fromEntries(keys.filter((k) => e[k] !== undefined).map((k) => [k, e[k] as string]));
 
 /**
  * Checks every request the page makes before it goes out: data/blob URLs and http(s) to public hosts only (no

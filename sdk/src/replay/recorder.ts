@@ -408,8 +408,9 @@ export function start(h: ReplayHost): () => void {
     if (g.__wgo) g.__wgo.rs = start(h)
   }
 
-  // automated browsers (crawlers, test runs) are flagged as bots by the backend: don't spend recordings on them
-  if (navigator.webdriver) { log('automated browser: not recording'); return () => {} }
+  // automated browsers (crawlers, test runs) are flagged as bots by the backend: don't spend recordings on them.
+  // A simulated visitor that says so (setContext({ syn: true }), see Ctx.syn) is the exception: recording it is the point.
+  if (navigator.webdriver && !h.ctx.syn) { log('automated browser: not recording'); return () => {} }
   // decide: already granted on an earlier page, sampled in (ask now), or wait for a trigger
   const granted = store.get(key()) === '1'
   const sampled = unit(sid) < (h.c.rate ?? 0)

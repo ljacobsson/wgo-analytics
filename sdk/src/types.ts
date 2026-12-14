@@ -24,6 +24,17 @@ export interface Ctx {
   tz?: string
   release?: string
   env?: string
+  /**
+   * A simulated visitor, not a person: set with `WGO.setContext({ syn: true })` (WGO's Instant Demo does). The
+   * backend labels its events bot = 'synthetic', and it is recorded although `navigator.webdriver` is set: an
+   * automated browser that says what it is.
+   */
+  syn?: boolean
+  /**
+   * Sent in cookieless mode: every page load has new ids, and the backend joins the page loads of one visit
+   * (backend/src/lib/cookieless.ts). Always set from the config; `setContext` can't change it.
+   */
+  ck?: boolean
   [k: string]: unknown
 }
 

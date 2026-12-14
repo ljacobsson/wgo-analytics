@@ -665,9 +665,7 @@ forward cookies to the backend either, so cookies your own site sets on the same
 **Storing nothing: cookieless mode.** Add `data-cookieless` to the script tag (or `cookieless: true` with npm)
 and the SDK keeps everything above in memory, so it writes nothing to `localStorage`, `sessionStorage` or
 cookies. The trade-offs:
-- Every page load is a new visitor and a new session, so visitor and session counts go up and multi-page
-  journeys (funnels, paths) break at each full page load. Single-page apps keep one session while the tab
-  stays open.
+- Every page load starts with new ids in the browser. The backend joins the page loads of one visit again: a page reached by a link from a page of the same visit, within 30 minutes, gets that visit's visitor and session ids. It tells browsers apart by a fingerprint of what every batch carries anyway (user agent, language, screen size, time zone and the visitor's city), hashed with a random salt that changes daily and is deleted after two days; no IP address is used. A visit that starts any other way (a search result, a bookmark, a new tab) counts as a new visitor, so visitor counts still run higher than with stored ids, and two identical browsers in one city on the same pages can now and then be taken for one.
 - Events that couldn't be sent before the page closed (e.g. offline) are lost.
 - Logged-in users must be identified again on every page load: call `WGO.identify()` each time, or use
   `data-auto-identify`.

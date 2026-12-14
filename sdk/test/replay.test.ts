@@ -330,6 +330,19 @@ describe('recorder', () => {
     }
   })
 
+  it('records an automated browser that says it is a simulated visitor', async () => {
+    Object.defineProperty(navigator, 'webdriver', { value: true, configurable: true })
+    try {
+      const f = mockFetch((url) => (url.endsWith('/replay/start') ? { ok: true, status: 200, json: async () => ({ ok: true }) } : { ok: true, status: 200 }))
+      const stop = start(host({ ctx: { sdk: 'wgo-js/0.1.0', syn: true } }))
+      await vi.advanceTimersByTimeAsync(MIN_SESSION_MS + 100)
+      expect(f.mock.calls.some((c) => String(c[0]).endsWith('/replay/start'))).toBe(true)
+      stop()
+    } finally {
+      Object.defineProperty(navigator, 'webdriver', { value: false, configurable: true })
+    }
+  })
+
   it('sends nothing for a visitor who leaves within 3 seconds', async () => {
     const f = mockFetch()
     const stop = start(host())

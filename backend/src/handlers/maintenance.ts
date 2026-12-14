@@ -1,5 +1,6 @@
 import type { Context } from 'aws-lambda';
 import { checkBudgets } from '../lib/budgets';
+import { cleanupCookieless } from '../lib/cookieless';
 import { runErasures } from '../lib/erasures';
 import { reportCluster } from '../lib/cluster';
 import { purgeDeletedProjects } from '../lib/purge';
@@ -62,7 +63,12 @@ export async function handler(_event: unknown, context: Context): Promise<object
   });
   // raw events are only deleted after they are rolled up (and turned into visitor_days); retention waits until rollups have caught up
   const retention = rollups.caughtUp ? await runRetention(deadline, rollups.until, Date.now(), visitors?.until, signals.until) : { done: false, deleted: {} };
-  const result = { legacy, purge, compaction, erasures, rollups, signals, rerolls, budgets, visitors, sites, lighthouse, search, cluster, retention };
+  // cookieless visits (lib/cookieless.ts): salts, page-load mappings and visits older than two days
+  const cookieless = await cleanupCookieless(Math.min(deadline, Date.now() + 60_000)).catch((err) => {
+    console.warn('cookieless cleanup failed', err);
+    return null;
+  });
+  const result = { legacy, purge, compaction, erasures, rollups, signals, rerolls, budgets, visitors, sites, lighthouse, search, cookieless, cluster, retention };
   console.log(JSON.stringify(result));
   return result;
 }

@@ -117,8 +117,7 @@ or `init({ …, cookieless: true })`. The SDK sets no cookies in any mode. With 
 nothing to `localStorage` or `sessionStorage`: the anonymous id, session and user id live in memory, and unsent
 events aren't saved (`persist` is forced off). The cost:
 
-* Every page load is a new visitor and session, so visitor and session counts go up and funnels and paths
-  break at full page loads. A single-page app keeps one session while the tab is open.
+* Every page load starts with new ids. The batches say they come from cookieless mode (`ctx.ck`), and the backend joins the page loads of one visit again: a page reached by a link from a page of the same visit, within 30 minutes, gets that visit's visitor and session ids. It tells browsers apart by a fingerprint of what every batch carries anyway (user agent, language, screen size, time zone and the visitor's city), hashed with a random salt that changes daily and is deleted after two days; no IP address is used. A visit that starts any other way (a search result, a bookmark, a new tab) counts as a new visitor, so visitor counts still run higher than with stored ids, and two identical browsers in one city on the same pages can now and then be taken for one.
 * Events still queued when the page closes while offline are lost.
 * Identified users are forgotten on reload: call `identify()` on every page load.
 
@@ -140,7 +139,7 @@ Only `writeKey` and `endpoint` are required.
 | `maxBatchBytes` | `60000` | Max serialized batch size; ~80% queued flushes |
 | `maxQueueSize` | `1000` | Queue cap; oldest events are dropped first |
 | `maxRetries` | `6` | Retries before a batch is dropped (backoff 1s, 2s, 4s ... capped at 60s, with jitter) |
-| `cookieless` | `false` | Keep the anonymous id, session and user id in memory and never touch `localStorage`. Every page load is a new visitor and session; call `identify()` on each load. Forces `persist: false` |
+| `cookieless` | `false` | Keep the anonymous id, session and user id in memory and never touch `localStorage`. Every page load gets new ids (the backend joins the page loads of a visit, see Cookieless mode); call `identify()` on each load. Forces `persist: false` |
 | `persist` | `true` | Mirror the unsent queue to `localStorage` (`wgo:q:<writeKey>`) |
 | `sessionTimeout` | `1800000` | Inactivity (ms) after which a new session starts |
 | `sampleRate` | `1` | 0..1, decided once per session |

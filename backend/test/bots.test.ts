@@ -41,6 +41,8 @@ describe('time zone vs location', () => {
 
 describe('bot reason', () => {
   it('prefers the strongest signal', () => {
+    expect(botReason({ uaIsBot: true, webdriver: true, synthetic: true, tz: 'Asia/Shanghai', country: 'DE' })).toBe('synthetic');
+    expect(botReason({ uaIsBot: false, synthetic: 'yes', tz: 'Europe/Berlin', country: 'DE' })).toBeNull();
     expect(botReason({ uaIsBot: true, webdriver: true, tz: 'Asia/Shanghai', country: 'DE' })).toBe('user-agent');
     expect(botReason({ uaIsBot: false, webdriver: true, tz: 'Europe/Berlin', country: 'DE' })).toBe('automation');
     expect(botReason({ uaIsBot: false, tz: 'Asia/Shanghai', country: 'DE' })).toBe('timezone-mismatch');
@@ -62,6 +64,8 @@ describe('bot reason', () => {
     expect(normalizeBatch('p', batch({ ua: iphone, tz: 'Europe/Berlin' }), now, undefined, de).map((r) => r.bot)).toEqual([null, null]);
     expect(normalizeBatch('p', batch({ ua: iphone, tz: 'Europe/Berlin', wd: true }), now, undefined, de)[0].bot).toBe('automation');
     expect(normalizeBatch('p', batch({ ua: 'Mozilla/5.0 HeadlessChrome/131.0', tz: 'Europe/Berlin' }), now, undefined, de)[0].bot).toBe('user-agent');
+    // a simulated visitor (the SDK's synthetic option, WGO's Instant Demo) is labelled as such, whatever else it looks like
+    expect(normalizeBatch('p', batch({ ua: iphone, tz: 'UTC', wd: true, syn: true }), now, undefined, de).map((r) => r.bot)).toEqual(['synthetic', 'synthetic']);
     // no location (e.g. sent to the API URL directly): time zone alone decides nothing
     expect(normalizeBatch('p', batch({ ua: iphone, tz: 'Asia/Shanghai' }), now, undefined, NO_GEO)[0].bot).toBeNull();
   });

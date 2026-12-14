@@ -268,6 +268,34 @@ async function markActive(pid: string, sids: string[]): Promise<void> {
   if (activeKnown.size > 20_000) activeKnown.delete(activeKnown.values().next().value!);
 }
 
+/** page loads whose recording was already moved to their visit, per container */
+const movedKnown = new Set<string>();
+
+/**
+ * Cookieless page loads joined into a visit (lib/cookieless.ts): the recording slot each got under its own session id
+ * moves to the visit's session, so the recording plays with the visit's events. Only page loads with replay chunks
+ * in `batch` are looked at: they asked for their slot before sending any.
+ */
+export async function moveRecordings(pid: string, moved: Array<{ from: string; to: string; anon: string }>, batch: WireBatch): Promise<void> {
+  const chunks = new Set(normalizeReplays(pid, batch).map((r) => r.session_id));
+  const ask = moved.filter((m) => chunks.has(m.to) && !movedKnown.has(grantKey(pid, m.from)));
+  if (!ask.length) return;
+  const rows = await query<RecordingRow>(`SELECT ${RECORDING_COLUMNS} FROM recordings WHERE project_id = $1 AND session_id = ANY($2::text[])`, [pid, ask.map((m) => m.from)]);
+  for (const r of rows) {
+    const m = ask.find((x) => x.from === r.session_id)!;
+    await query(
+      `INSERT INTO recordings (project_id, session_id, started_at, anon_id, reason, active) VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (project_id, session_id) DO UPDATE SET started_at = LEAST(recordings.started_at, EXCLUDED.started_at),
+         active = (COALESCE(recordings.active, false) OR COALESCE(EXCLUDED.active, false))`,
+      [pid, m.to, r.started_at, m.anon, r.reason, r.active ?? false],
+    );
+    await query('DELETE FROM recordings WHERE project_id = $1 AND session_id = $2', [pid, r.session_id]);
+    remember(pid, m.to);
+    movedKnown.add(grantKey(pid, m.from));
+    if (movedKnown.size > 20_000) movedKnown.delete(movedKnown.values().next().value!);
+  }
+}
+
 /**
  * Replay rows of a batch worth storing: the project records and the session holds a slot. Recordings whose chunks
  * show the visitor interacting are marked active on the way.

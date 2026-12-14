@@ -1,4 +1,5 @@
 import type { APIGatewayProxyEventV2, APIGatewayProxyResultV2, SQSBatchResponse, SQSEvent, SQSRecord } from 'aws-lambda';
+import { joinVisits } from '../lib/cookieless';
 import { fillMissingIds, normalizeBatch, toApiEvent, type WireBatch } from '../lib/events';
 import { gunzipIfNeeded, handleError, header, json, jsonBody, metaFields } from '../lib/http';
 import { storeErrorStacks } from '../lib/errorStacks';
@@ -9,7 +10,7 @@ import { devHostsOf } from '../lib/devTraffic';
 import { geoFromHeaders, type Geo } from '../lib/geo';
 import { fanOut } from '../lib/live';
 import { projectIdForWriteKey } from '../lib/projects';
-import { replayRows } from '../lib/recordings';
+import { moveRecordings, replayRows } from '../lib/recordings';
 import { storeEvents, storeReplays } from '../lib/store/queue';
 import { evaluateTriggers } from '../lib/triggers';
 
@@ -23,6 +24,9 @@ import { evaluateTriggers } from '../lib/triggers';
 async function ingestBatch(projectId: string, batch: WireBatch, receivedAt: number, userAgent: string | undefined, geo: Geo): Promise<number> {
   // a cost budget stopped collection for this project (lib/budgets.ts): drop everything, recordings included
   if (await collectionPaused(projectId)) return 0;
+  // a cookieless SDK's page loads get the ids of their visit (lib/cookieless.ts); recording slots move with them
+  const moved = await joinVisits(projectId, batch, receivedAt, userAgent, geo);
+  await moveRecordings(projectId, moved, batch);
   // session recording chunks (their own table; only for sessions holding a recording slot, see lib/recordings.ts)
   const replays = await replayRows(projectId, batch, receivedAt);
   await storeReplays(replays);

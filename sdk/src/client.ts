@@ -90,6 +90,7 @@ export class Client {
     } catch { /* partial ctx is fine */ }
     if (cfg.release) this.ctx.release = cfg.release
     if (cfg.environment) this.ctx.env = cfg.environment
+    if (cfg.cookieless) this.ctx.ck = true // the backend joins its page loads into visits (the recorder sends this ctx too)
 
     this.transport = new Transport({
       ...cfg,
@@ -272,7 +273,7 @@ export class Client {
   }
   page(): void { this.emit('pageview', undefined, { ref: document.referrer ? this.clean(document.referrer) : undefined }) }
   captureException(error: unknown, extra?: object): void { try { this.errors.manual(error, extra) } catch { /* ignore */ } }
-  setContext(obj: Record<string, unknown>): void { Object.assign(this.ctx, obj, { sdk: SDK }) }
+  setContext(obj: Record<string, unknown>): void { Object.assign(this.ctx, obj, { sdk: SDK, ck: this.cfg.cookieless || undefined }) }
   flush(): Promise<void> { return this.transport.flush() }
   get queued(): number { return this.transport.length }
 

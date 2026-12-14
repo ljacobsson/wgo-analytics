@@ -4,6 +4,8 @@ import { COUNTRY_ZONES } from './countryZones';
  * Bot classification at ingest. Events are kept but flagged (events.bot = the reason), and analytics leave them
  * out unless asked (bots=1), like Google Analytics and PostHog do.
  *
+ * - synthetic:         a simulated visitor that says so (the SDK's `synthetic` option, ctx.syn): WGO's Instant Demo.
+ *   Not a guess like the others: the browser declares it, so it wins over them
  * - user-agent:        a crawler or headless browser says so in its user agent
  * - automation:        the browser reports it's driven by automation (navigator.webdriver)
  * - timezone-mismatch: the browser's UTC offset matches none of the time zones of the country CloudFront
@@ -11,6 +13,9 @@ import { COUNTRY_ZONES } from './countryZones';
  *   on servers). Real visitors' clocks match where they are; travellers and VPNs exiting in another time zone
  *   are the exception (rare, and still visible with "Show bots").
  */
+
+/** The `bot` reason of simulated visitors (the SDK's `synthetic` option). */
+export const SYNTHETIC_REASON = 'synthetic';
 
 /** The `bot` reason of development traffic (lib/devTraffic.ts): your own pages, left out like bots. */
 export const DEV_REASON = 'development';
@@ -68,7 +73,8 @@ export function timezoneMismatch(tz: string | null | undefined, country: string 
   return !zones.some((z) => offsetMinutes(z, at) === browser);
 }
 
-export function botReason(s: { uaIsBot: boolean; webdriver?: unknown; tz?: unknown; country?: string | null; at?: Date }): string | null {
+export function botReason(s: { uaIsBot: boolean; webdriver?: unknown; synthetic?: unknown; tz?: unknown; country?: string | null; at?: Date }): string | null {
+  if (s.synthetic === true) return SYNTHETIC_REASON;
   if (s.uaIsBot) return 'user-agent';
   if (s.webdriver === true) return 'automation';
   if (typeof s.tz === 'string' && timezoneMismatch(s.tz, s.country, s.at)) return 'timezone-mismatch';
