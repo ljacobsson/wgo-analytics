@@ -201,6 +201,29 @@ tie a question to the visits it led to. Visits from AI assistants are on the sam
 
 ---
 
+## Company context: what WGO's writing knows about you
+
+Keep who you are, what you offer and how you sound in a GitHub repository of Markdown files, and everything WGO
+writes for you takes the relevant parts into account: suggested social posts and their pictures, AI search
+questions, site reviews and the copy the GitHub Agent puts on your site.
+
+- 🗂️ A simple format: `company.md`, `positioning.md`, `claims.md` (the facts and numbers you stand behind, with
+  their sources, and the claims never to make), `glossary.md`, a brand book in `brand/` (tone of voice, colours and
+  fonts), and one file per audience, product, competitor and campaign. Frontmatter ties a file to pages
+  (`pages: [/pricing]`) and keywords, and gives campaigns start and end dates.
+- 🎯 Every piece gets the core files and live campaigns, plus the products, audiences and notes that are about its
+  pages or topic. Competitors' files say how you differ, and their names never end up in a post.
+- 🎨 The brand book's colours and fonts style the cards and drawings outreach makes for posts.
+- 🔎 Site reviews check the site against it: a price that differs from your claims, a product name spelled
+  differently from your glossary, copy far from your voice.
+- 🧱 Start from starter files filled in with what WGO already knows, edit files in the dashboard or on GitHub.
+- 🤖 Tell Claude "add to our company context that we never call customers users" and it writes the file over MCP.
+  Owners' changes are committed (or opened as pull requests, if you prefer); members' are always pull requests.
+
+It's read and written through the GitHub Agent's GitHub App, so that has to be set up for the project first.
+
+---
+
 ## See what it costs
 
 WGO runs in your AWS account, so the bill is yours, and so is the view of it.

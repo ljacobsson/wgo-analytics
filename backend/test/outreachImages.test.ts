@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { dimensions, MAX_SVG, sniff, svgText, vetImage, vetSvg } from '../src/lib/outreachImages';
+import { dimensions, MAX_SVG, sniff, svgText, vetImage, vetSvg, withBrand } from '../src/lib/outreachImages';
 
 const ok = (t: string) => !/https?:\/\/|Rivalco/i.test(t);
 
@@ -57,5 +57,18 @@ describe('outreach images: uploads', () => {
     expect(dimensions(gif, 'image/gif')).toEqual({ width: 320, height: 240 });
     expect(dimensions(jpeg, 'image/jpeg')).toEqual({ width: 1200, height: 675 });
     expect(dimensions(new Uint8Array([0xff, 0xd8]), 'image/jpeg')).toBeNull();
+  });
+});
+
+describe('outreach images: the brand book', () => {
+  const site = { headingFont: 'Georgia, serif', headingWeight: 700, bodyFont: 'system-ui', bg: [255, 255, 255], text: [20, 20, 20], accent: [37, 99, 235], siteName: 'Acme' };
+  it('puts the company context’s colours and fonts over what the page uses, the page’s fonts as the fallback', () => {
+    expect(withBrand(site, { accent: '#0f62fe', bg: '#fafafa', text: '#111', headingFont: 'Söhne', bodyFont: 'Inter' })).toEqual({
+      ...site, accent: [15, 98, 254], bg: [250, 250, 250], text: [17, 17, 17], headingFont: '"Söhne", Georgia, serif', bodyFont: '"Inter", system-ui',
+    });
+  });
+  it('ignores what isn’t a colour or a font name, and works without a brand book', () => {
+    expect(withBrand(site, { accent: 'red', headingFont: 'x; } body { display: none' })).toEqual(site);
+    expect(withBrand(site, null)).toBe(site);
   });
 });

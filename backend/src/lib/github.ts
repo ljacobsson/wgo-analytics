@@ -353,14 +353,48 @@ export class Repo {
     return commit.sha;
   }
 
-  /** Open a draft pull request; repositories without drafts (private ones on free plans) get a regular one. */
-  async openPr(p: { title: string; body: string; head: string; base: string }): Promise<{ number: number; url: string }> {
+  /**
+   * Commit `changes` on top of `branch` and move the branch to it (fast-forward only). GitHub refuses with 422 when
+   * the branch moved meanwhile or is protected; the caller decides what to do then.
+   */
+  async commitTo(branch: string, message: string, changes: Array<{ path: string; content: string | null }>): Promise<string> {
+    const base = await this.head(branch);
+    const tree = await Promise.all(changes.map(async (c) => {
+      if (c.content === null) return { path: c.path, mode: '100644', type: 'blob', sha: null };
+      const blob = await this.api<{ sha: string }>('/git/blobs', { method: 'POST', body: { content: c.content, encoding: 'utf-8' } });
+      return { path: c.path, mode: '100644', type: 'blob', sha: blob.sha };
+    }));
+    const t = await this.api<{ sha: string }>('/git/trees', { method: 'POST', body: { base_tree: base.tree, tree } });
+    const commit = await this.api<{ sha: string }>('/git/commits', { method: 'POST', body: { message, tree: t.sha, parents: [base.sha] } });
+    await this.api(`/git/refs/heads/${branch.split('/').map(encodeURIComponent).join('/')}`, { method: 'PATCH', body: { sha: commit.sha, force: false } });
+    return commit.sha;
+  }
+
+  /** The files (blobs) of a tree, all the way down, with their sizes. `truncated`: GitHub left some out (huge trees). */
+  async tree(sha: string): Promise<{ files: Array<{ path: string; sha: string; size: number }>; truncated: boolean }> {
+    const t = await this.api<{ tree: Array<{ path: string; type: string; sha: string; size?: number }>; truncated: boolean }>(`/git/trees/${sha}?recursive=1`);
+    return { files: t.tree.filter((e) => e.type === 'blob').map((e) => ({ path: e.path, sha: e.sha, size: e.size ?? 0 })), truncated: t.truncated };
+  }
+
+  /** A blob's content as UTF-8 text. */
+  async blob(sha: string): Promise<string> {
+    const b = await this.api<{ content: string; encoding: string }>(`/git/blobs/${sha}`);
+    return b.encoding === 'base64' ? Buffer.from(b.content, 'base64').toString('utf8') : b.content;
+  }
+
+  /** Create one file with the contents API: the only way to make the first commit of an empty repository. */
+  async putFile(path: string, content: string, message: string): Promise<void> {
+    await this.api(`/contents/${path.split('/').map(encodeURIComponent).join('/')}`, { method: 'PUT', body: { message, content: Buffer.from(content).toString('base64') } });
+  }
+
+  /** Open a draft pull request; repositories without drafts (private ones on free plans) get a regular one. `draft: false` opens a regular one. */
+  async openPr(p: { title: string; body: string; head: string; base: string }, draft = true): Promise<{ number: number; url: string }> {
     const open = (draft: boolean) => this.api<{ number: number; html_url: string }>('/pulls', { method: 'POST', body: { ...p, draft, maintainer_can_modify: true } });
     let pr: { number: number; html_url: string };
     try {
-      pr = await open(true);
+      pr = await open(draft);
     } catch (err) {
-      if (!(err instanceof GithubError) || err.ghStatus !== 422 || !/draft/i.test(err.message)) throw err;
+      if (!draft || !(err instanceof GithubError) || err.ghStatus !== 422 || !/draft/i.test(err.message)) throw err;
       pr = await open(false);
     }
     return { number: pr.number, url: pr.html_url };

@@ -80,6 +80,10 @@ export const MCP_TOOLS: Array<{ group: string; tools: Array<[string, string]> }>
     ],
   },
   {
+    group: 'Company context',
+    tools: [['get_company_context', 'What the business says about itself'], ['write_company_context', 'Add a fact, insight or file']],
+  },
+  {
     group: 'Personal data',
     tools: [['erase_user', 'Delete or de-identify a person'], ['list_erasure_requests', 'Erasure requests and status']],
   },

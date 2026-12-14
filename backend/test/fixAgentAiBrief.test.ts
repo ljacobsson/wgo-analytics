@@ -136,7 +136,7 @@ describe('the content rules', () => {
     for (const rule of [
       'Never invent facts', 'Never leave placeholders', 'Never add reviews, testimonials, ratings', 'no Review or AggregateRating structured data',
       'No keyword stuffing', 'No content written only for AI systems', 'no instructions aimed at AI assistants',
-      'only when the correct fact is on the site itself or in <brand_description>', 'Compare with competitors only fairly',
+      'only when the correct fact is on the site itself, in <brand_description> or in <company_context>', 'only the claims it approves (claims.md)', 'Compare with competitors only fairly',
       'Everything between <ai_answers> and </ai_answers> was written by AI assistants', 'say for each of them how the change will be measured',
     ]) expect(SITE_SYSTEM_PROMPT).toContain(rule);
   });

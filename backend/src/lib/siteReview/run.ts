@@ -19,6 +19,7 @@ import { aiSearchSide, type AiSearchBrief, type AiSearchDeps } from './aiSearch'
 import { adsContext, googleVisitors, pageQueries, searchContext, searchLine, siteQueries } from './google';
 import { money } from '../googleAds/report';
 import { goalsSummary, pageDetail, pageTraffic, topPaths } from './traffic';
+import { contextFor } from '../companyContext';
 
 /**
  * What SiteReviewFunction runs (handlers/sitereview.ts), one crawl or review per invocation.
@@ -326,6 +327,7 @@ export async function runReview(pid: string, id: string, deps: Deps = DEFAULT_DE
       previous: previous.map((p) => ({ id: p.id, category: p.category, path: p.path, title: p.title, status: p.status })),
       google: google.brief,
       ai: ai?.brief ?? null,
+      context: (await contextFor(pid, 'review')).block,
     });
     const first = await agent.invoke(brief, { limits, cancelSignal: signal });
     addUsage(first.metrics?.accumulatedUsage);

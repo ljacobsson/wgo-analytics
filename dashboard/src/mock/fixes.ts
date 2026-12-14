@@ -260,6 +260,8 @@ export function installApi(method: string, sub: string | undefined, body: unknow
 }
 
 /** Whether a project's GitHub Agent is set up (for Site review's "Fix with GitHub Agent"). */
+/** The GitHub App is installed for the project (the company context needs it too). */
+export const fixInstalled = (pid: string): boolean => !!load(pid).installed;
 export const fixEnabled = (pid: string): boolean => !!load(pid).settings?.enabled && (load(pid).settings?.repos.length ?? 0) > 0;
 /** A run's status as findings show it. */
 export function runSummary(pid: string, runId: string): FixSummary | null {

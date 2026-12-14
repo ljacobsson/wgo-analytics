@@ -3645,3 +3645,98 @@ export interface OutreachAngle { id: string; title: string; hook: string; why: s
 // POST /api/projects/{pid}/outreach/angles  OutreachBrief -> OutreachBatch       (any member)
 // POST /api/projects/{pid}/outreach/compose OutreachBrief -> OutreachBatch       (any member; 400 without an angle or notes)
 // GET  /api/projects/{pid}/outreach/batches/{id}       -> OutreachBatch         (any member)
+
+// ---------------------------------------------------------------- Company context
+// What the business wants content to know about it, as Markdown files in a GitHub repository, read and written
+// through the GitHub Agent's GitHub App (lib/companyContext/). Outreach, AI search suggestions, site reviews and the
+// GitHub Agent's site runs take the relevant files into account. The format: lib/companyContext/format.ts.
+export type CompanyContextKind = 'company' | 'positioning' | 'claims' | 'glossary' | 'voice' | 'visual' | 'brand' | 'audience' | 'product' | 'competitor' | 'campaign' | 'note' | 'other';
+/** How changes from WGO land: committed to the branch, or as a pull request someone merges. */
+export type CompanyContextWriteMode = 'commit' | 'pr';
+export interface CompanyContextFile {
+  path: string; // in the repository
+  rel: string; // in the context's folder
+  kind: CompanyContextKind;
+  title: string;
+  summary: string | null;
+  pages: string[]; // paths or globs it's about
+  keywords: string[];
+  always: boolean; // in every prompt that writes text
+  starts: string | null; // YYYY-MM-DD
+  ends: string | null;
+  status: 'active' | 'draft' | 'archived';
+  empty: boolean; // nothing but headings and comments: not filled in yet
+  used: boolean; // filled in, active and within its dates
+  chars: number;
+  truncated: boolean; // too long: only the start is kept
+  issues: string[]; // frontmatter WGO couldn't read
+}
+export interface CompanyContextSource {
+  repo: string; // owner/name
+  branch: string | null; // null: the repository's default branch
+  rootPath: string | null; // the folder the context is in ("context/"); null: the whole repository
+  writeMode: CompanyContextWriteMode;
+  updatedBy: string | null;
+  updatedAt: string | null;
+}
+/** What has to be in place first: the GitHub Agent's app, installed for this project. */
+export interface CompanyContextGithub {
+  agentOn: boolean; // the install has the GitHub Agent (admins turn it on)
+  appReady: boolean; // an admin created WGO's GitHub App
+  installed: boolean; // a project owner installed it for this project
+  account: string | null; // the GitHub account it's installed on
+}
+export interface CompanyContextState {
+  canManage: boolean; // project owners
+  github: CompanyContextGithub;
+  source: CompanyContextSource | null; // null: no repository chosen yet
+  sync: {
+    branch: string | null; // the branch read
+    sha: string | null; // the commit read last
+    syncedAt: string | null; // when the files were last read
+    checkedAt: string | null; // when GitHub was last asked whether they changed
+    error: string | null;
+    truncated: boolean; // more files than WGO reads (150) or more text than it keeps
+  } | null;
+  files: CompanyContextFile[];
+  missing: Array<{ rel: string; kind: CompanyContextKind; why: string }>; // recommended files that aren't there
+  brand: { accent?: string; bg?: string; text?: string; headingFont?: string; bodyFont?: string } | null; // brand/visual.md's tokens
+  repoUrl: string | null;
+  guide: string; // the format, as the starter README has it
+}
+export interface CompanyContextFileContent { path: string; rel: string; content: string; url: string }
+export interface CompanyContextWriteInput {
+  path: string; // in the context's folder, ending in .md, e.g. "products/pro-plan.md"
+  content: string;
+  message?: string; // the commit message
+  append?: boolean; // add to the end of the file (created when missing) instead of replacing it
+}
+export interface CompanyContextWriteResult {
+  mode: CompanyContextWriteMode; // what happened: committed, or a pull request opened
+  paths: string[];
+  commitSha: string;
+  url: string; // the commit or the pull request
+  prNumber: number | null;
+  reason: string | null; // why it's a pull request when the settings say commit (a member, a protected branch)
+  state: CompanyContextState;
+}
+// GET    /api/projects/{pid}/company-context[?refresh=1]       -> CompanyContextState (any member; refresh reads GitHub now)
+// PATCH  /api/projects/{pid}/company-context  {repo, branch, rootPath, writeMode} | {repo: null} -> CompanyContextState (owners)
+// GET    /api/projects/{pid}/company-context/file?path=rel      -> CompanyContextFileContent (any member)
+// PUT    /api/projects/{pid}/company-context/file CompanyContextWriteInput -> CompanyContextWriteResult (members: always a pull request)
+// POST   /api/projects/{pid}/company-context/starter            -> CompanyContextWriteResult (owners; the recommended files that are missing)
+
+// ---------------------------------------------------------------- the menu's indicators
+
+/** Pages whose menu item counts what arrived since the caller last opened the page (kept per browser). */
+export type NavBadgePage = 'site-review' | 'surveys' | 'outreach' | 'google-ads' | 'ai-search';
+export interface NavBadges {
+  /**
+   * site-review: reviews finished; surveys: responses; outreach: posts waiting for review; google-ads: proposed changes
+   * of plans finished; ai-search: competitor suggestions waiting for a decision. Each stops at 100.
+   */
+  new: Record<NavBadgePage, number>;
+  uptimeDown: number; // enabled uptime checks that are down now
+}
+// GET /api/projects/{pid}/nav-badges?site-review=ISO&surveys=ISO&outreach=ISO&google-ads=ISO&ai-search=ISO -> NavBadges
+//     (any member; each page counts since its time, a week ago when it's missing)

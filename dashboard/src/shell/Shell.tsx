@@ -5,10 +5,12 @@ import { LogoLockup, LogoMark } from '../ui/Logo';
 import { NAV_GROUPS, PAGES, useProject } from '../lib/project';
 import { navigate, pageHref, useRoute } from '../lib/router';
 import { resolveRange, TimeCtx, type TimeRange } from '../lib/time';
-import { prefetchPage, useCollection, useMe } from '../api/hooks';
+import { prefetchPage, useCollection, useMe, useNavBadges } from '../api/hooks';
 import { CollectionPausedBanner } from '../pages/Budgets';
 import { PageIcon } from './icons';
 import { PullRequestCount } from '../pages/PullRequests';
+import { NavBadge } from './NavBadge';
+import { isNavBadgePage, markSeen, useSeenParams } from '../lib/navSeen';
 import { TimePicker } from './TimePicker';
 import { CommandPalette } from './CommandPalette';
 import { UpdateNotice } from './UpdateNotice';
@@ -19,6 +21,7 @@ import { ShowOnKioskButton } from '../kiosk/ShowOnKiosk';
 import { signOut } from '../auth/cognito';
 import { Kbd, Switch } from '../ui/kit';
 import { cn } from '../lib/format';
+import type { NavBadgePage } from '../api/contract';
 import { useLive } from '../live/store';
 import { recordVisit, useFrequentPages } from '../lib/frequentPages';
 import { useGuideState } from '../lib/getStarted';
@@ -151,6 +154,24 @@ export function Shell({ page, children }: { page: string; children: ReactNode })
   // Get started sits on top of the menu, highlighted, until every step is done or skipped; then next to Settings
   const guideHandled = useGuideState(project.id).handled;
 
+  // The menu's indicators: what's new on a page since it was last opened (opening it and leaving it mark it seen;
+  // the open page shows none), and uptime checks that are down now.
+  const badges = useNavBadges(project.id, useSeenParams(project.id)).data;
+  useEffect(() => {
+    if (!isNavBadgePage(page)) return;
+    const pid = project.id;
+    markSeen(pid, page);
+    return () => markSeen(pid, page);
+  }, [page, project.id]);
+  const badgeFor = (id: string): { n: number; label: string; tone?: 'bad' } | null => {
+    if (!badges) return null;
+    if (id === 'uptime') return { n: badges.uptimeDown, label: plural(badges.uptimeDown, 'uptime check', 'down'), tone: 'bad' };
+    if (!isNavBadgePage(id) || id === page) return null;
+    const n = badges.new[id];
+    return { n, label: plural(n, NEW_LABELS[id][0], NEW_LABELS[id][1]) };
+  };
+  const anyBadge = menuItems.some(([id]) => (badgeFor(id)?.n ?? 0) > 0);
+
   const navItem = (id: string, label: string) => (
     <a key={id} href={'#' + pageHref(project.id, id, route.params)} title={collapsed ? label : undefined}
       onMouseEnter={() => prefetchPage(qc, project.id, id, range)}
@@ -160,6 +181,7 @@ export function Shell({ page, children }: { page: string; children: ReactNode })
       {!collapsed && <span>{label}</span>}
       {!collapsed && id === 'live' && <LiveDot />}
       {id === 'pull-requests' && <PullRequestCount collapsed={collapsed} />}
+      {(() => { const b = badgeFor(id); return b && <NavBadge n={b.n} label={b.label} tone={b.tone === 'bad' ? 'bad' : 'new'} collapsed={collapsed} />; })()}
     </a>
   );
 
@@ -215,7 +237,7 @@ export function Shell({ page, children }: { page: string; children: ReactNode })
         <div className="flex min-w-0 flex-1 flex-col">
           <header className="relative z-30 flex h-14 shrink-0 items-center justify-between gap-2 border-b border-line bg-[color-mix(in_srgb,var(--bg)_70%,transparent)] px-3 backdrop-blur-xl sm:gap-4 md:px-6">
             <div className="flex min-w-0 items-center gap-1.5">
-              {mobile && <button onClick={() => setNavOpen(true)} title="Menu" className="-ml-1 grid h-9 w-9 shrink-0 place-items-center rounded-lg text-muted hover:text-fg cursor-pointer"><Menu size={19} /></button>}
+              {mobile && <button onClick={() => setNavOpen(true)} title="Menu" className="relative -ml-1 grid h-9 w-9 shrink-0 place-items-center rounded-lg text-muted hover:text-fg cursor-pointer"><Menu size={19} />{anyBadge && <i className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-accent" aria-label="Something new in the menu" />}</button>}
               <h1 className="truncate text-[16px] font-semibold tracking-tight md:text-[17px]">{title}</h1>
             </div>
             <div className="flex shrink-0 items-center gap-2 md:gap-2.5">
@@ -241,7 +263,17 @@ export function Shell({ page, children }: { page: string; children: ReactNode })
   );
 }
 
-const NO_HISTORY_PAGES = new Set(['settings', 'widget', 'live', 'mcp', 'retention', 'get-started']);
+/** Each indicator's words: "3 new survey responses", "1 post to review". */
+const NEW_LABELS: Record<NavBadgePage, [string, string]> = {
+  'site-review': ['new site review report', ''],
+  surveys: ['new survey response', ''],
+  outreach: ['new post', 'to review'],
+  'google-ads': ['proposed Google Ads change', 'to review'],
+  'ai-search': ['new competitor suggestion', 'to review'],
+};
+const plural = (n: number, noun: string, after: string) => `${n > 99 ? '99+' : n} ${noun}${n === 1 ? '' : 's'}${after ? ' ' + after : ''}`;
+
+const NO_HISTORY_PAGES = new Set(['settings', 'widget', 'live', 'mcp', 'retention', 'get-started', 'company-context']);
 
 /** Shown when the range reaches back past the project's raw data. */
 function RetentionNote({ page, range }: { page: string; range: TimeRange }) {

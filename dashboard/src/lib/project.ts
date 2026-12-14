@@ -21,6 +21,7 @@ export const PAGES: PageDef[] = [
   { id: 'google-ads', label: 'Google Ads', group: 'Conversion', key: 'i', icon: 'google-ads' },
   { id: 'ai-search', label: 'AI search', group: 'Conversion', key: 'j', icon: 'ai-search' },
   { id: 'outreach', label: 'Outreach', group: 'Conversion', key: '', icon: 'outreach' }, // every letter is taken: no g-shortcut
+  { id: 'company-context', label: 'Company context', group: 'Conversion', key: '', icon: 'company-context' },
   { id: 'retention', label: 'Retention', group: 'Conversion', key: 'b', icon: 'retention' },
   { id: 'surveys', label: 'Surveys', group: 'Conversion', key: 'y', icon: 'surveys' },
   { id: 'site-review', label: 'Site review', group: 'Conversion', key: 'w', icon: 'site-review' },

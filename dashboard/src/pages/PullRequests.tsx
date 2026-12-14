@@ -7,6 +7,7 @@ import { lastSeen, markSeen, openedAt, useLastSeen } from '../lib/prSeen';
 import { useProject } from '../lib/project';
 import { Card, EmptyState, ErrorState, Segmented, Skeleton } from '../ui/kit';
 import { runHref } from './FixAgent';
+import { NavBadge } from '../shell/NavBadge';
 
 /** The pull requests the GitHub Agent opened in this project. Opening the page marks them as seen. */
 
@@ -28,10 +29,7 @@ export function PullRequestCount({ collapsed }: { collapsed: boolean }) {
   const prs = usePullRequests(project.id, on);
   const seen = useLastSeen(project.id);
   const n = (prs.data ?? []).filter((r) => !seen || openedAt(r) > seen).length;
-  if (!n) return null;
-  const label = `${n} new pull request${n === 1 ? '' : 's'}`;
-  if (collapsed) return <i className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-accent" aria-label={label} title={label} />;
-  return <span className="ml-auto min-w-[18px] rounded-full bg-accent px-1.5 text-center text-[10.5px] font-semibold leading-[18px] text-white tnum" title={label}>{n > 99 ? '99+' : n}</span>;
+  return <NavBadge n={n} label={`${n} new pull request${n === 1 ? '' : 's'}`} collapsed={collapsed} />;
 }
 
 export function PullRequestsPage() {

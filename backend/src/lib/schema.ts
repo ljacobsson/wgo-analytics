@@ -1247,4 +1247,23 @@ export const SCHEMA_STATEMENTS: string[] = [
   // what a sent post's link brought to the site (lib/outreachStats.ts), the highest counts seen, so they outlive raw
   // retention: {visits, bounced, goals: {goalId: sessions}}
   `ALTER TABLE outreach_posts ADD COLUMN IF NOT EXISTS site jsonb`,
+  // company context (lib/companyContext/): the repository a project keeps it in (read and written through the GitHub
+  // Agent's app), and its files as last read: docs (ContextDoc[]) of commit head_sha. checked_at: when GitHub was last
+  // asked whether the branch moved (at most every few minutes, before content is written). write_mode 'commit' | 'pr'
+  `CREATE TABLE IF NOT EXISTS company_context (
+     project_id uuid PRIMARY KEY,
+     repo text NOT NULL,
+     branch text,
+     root_path text,
+     write_mode text NOT NULL,
+     read_branch text,
+     head_sha text,
+     docs jsonb,
+     truncated boolean NOT NULL DEFAULT false,
+     synced_at timestamptz,
+     checked_at timestamptz,
+     error text,
+     updated_by text,
+     updated_at timestamptz NOT NULL DEFAULT now()
+   )`,
 ];

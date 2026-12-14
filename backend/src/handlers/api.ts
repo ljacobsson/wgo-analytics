@@ -7,6 +7,7 @@ import { isAdmin, requireAdmin } from '../lib/admins';
 import * as DST from '../lib/destinations';
 import * as ER from '../lib/erasures';
 import * as B from '../lib/budgets';
+import { navBadges } from '../lib/navBadges';
 import * as C from '../lib/costs';
 import * as U from '../lib/uptime';
 import * as LH from '../lib/lighthouse';
@@ -26,6 +27,7 @@ import * as AICS from '../lib/aiSearch/competitorScan';
 import * as AIAF from '../lib/aiSearch/autofill';
 import * as AICC from '../lib/aiSearch/competitorCrawl';
 import * as GH from '../lib/github';
+import * as CTX from '../lib/companyContext';
 import * as DB from '../lib/dashboards';
 import * as G from '../lib/goals';
 import * as GF from '../lib/funnel';
@@ -303,6 +305,12 @@ async function route(method: string, parts: string[], q: Q, email: string, event
     return { paused: await B.collectionPaused(pid) };
   }
 
+  // the menu's indicators: what's new on each page since the caller last opened it, and uptime checks that are down
+  if (sub === 'nav-badges' && method === 'GET') {
+    await P.getProject(email, pid);
+    return navBadges(pid, q);
+  }
+
   if (sub === 'error-suppressions') {
     await P.getProject(email, pid); // authorization: caller must be a member
     const [id] = rest;
@@ -464,6 +472,19 @@ async function route(method: string, parts: string[], q: Q, email: string, event
     if (what === 'repos' && method === 'GET') return FX.repos(pid);
     throw new HttpError(405, 'Method not allowed');
   }
+  // Company context (lib/companyContext/): any member reads it and proposes changes (pull requests); owners choose
+  // the repository, add the starter files and commit directly
+  if (sub === 'company-context') {
+    const project = await P.getProject(email, pid); // authorization: caller must be a member
+    const [what] = rest;
+    if (!what && method === 'GET') return CTX.getState(project, q.refresh === '1');
+    if (what === 'file' && method === 'GET') return CTX.readFile(pid, q.path);
+    if (what === 'file' && method === 'PUT') return CTX.writeFile(project, jsonBody(event), 'dashboard');
+    if (project.role !== 'owner') throw new HttpError(403, 'Only project owners can do that');
+    if (!what && method === 'PATCH') return CTX.saveSource(project, email, jsonBody(event));
+    if (what === 'starter' && method === 'POST') return CTX.addStarter(project);
+    throw new HttpError(405, 'Method not allowed');
+  }
   if (sub === 'fixes') {
     await P.getProject(email, pid); // authorization: caller must be a member
     const [id, action] = rest;
@@ -574,7 +595,7 @@ export async function handler(event: APIGatewayProxyEventV2WithJWTAuthorizer): P
     const result = await route(event.requestContext.http.method, parts, event.queryStringParameters ?? {}, email, event);
     // reads may be reused by the browser for 5 s; these pages refetch right after a change (or show runs as they
     // go), and a cached copy would show the state from before it
-    const live = parts[1] === 'projects' && ['site-review', 'google-ads', 'lighthouse', 'ai-search', 'outreach'].includes(parts[3]);
+    const live = parts[1] === 'projects' && ['site-review', 'google-ads', 'lighthouse', 'ai-search', 'outreach', 'company-context'].includes(parts[3]);
     return json(200, result, { 'cache-control': live ? 'no-store' : 'private, max-age=5' });
   } catch (err) {
     return handleError(err);

@@ -15,6 +15,7 @@ import { firstMessage, LIGHTHOUSE_SYSTEM_PROMPT, SITE_SYSTEM_PROMPT, SYSTEM_PROM
 import { listFindings } from '../siteReviews';
 import { fixTools, stepSummary, type SubmittedResult } from './tools';
 import { Workspace } from './workspace';
+import { contextFor } from '../companyContext';
 
 /**
  * One GitHub Agent run (invoked asynchronously by lib/fixes.ts startRun): download the repository, give the error to a
@@ -184,8 +185,11 @@ export async function runFixAgent(pid: string, runId: string, deps: Deps = DEFAU
         const ai = findings.some((f) => f.category === 'ai_visibility')
           ? await siteBriefAi(pid, deps.aiAnswers && ((ids) => deps.aiAnswers!(pid, ids))) : undefined;
         const aiOnly = findings.every((f) => f.category === 'ai_visibility');
+        // the copy it writes goes out under the business's name: its facts, names and voice
+        const company = await contextFor(pid, 'write', { paths: findings.map((f) => f.path), text: findings.map((f) => `${f.title} ${f.suggestion ?? ''}`) });
         subject = {
-          brief: await buildSiteBrief(findings, ws, ai), message: run.message ?? 'Site review findings',
+          brief: [await buildSiteBrief(findings, ws, ai), company.block ? `The business's company context, from its own repository:\n${company.block}` : ''].filter(Boolean).join('\n\n'),
+          message: run.message ?? 'Site review findings',
           detail: findings.map((f) => `${f.title} (${f.path})`).join('; ').slice(0, 1500),
           linkPath: aiOnly ? 'ai-search?tab=opportunities' : 'site-review',
         };

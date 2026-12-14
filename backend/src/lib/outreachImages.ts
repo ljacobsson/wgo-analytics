@@ -9,6 +9,7 @@ import { isUuid } from './projects';
 import { guardPage, launchBrowser, publicAddress, type Browser, type Page } from './screenshot';
 import { isWgoRequest, sameSite } from './siteReview/browser';
 import { siteOrigin } from './siteReviews';
+import { brandStyleFor } from './companyContext';
 import { location } from './store/files';
 
 /**
@@ -40,7 +41,8 @@ export const MAX_SVG = 20_000;
 /** svg: a drawing's markup; ask: what an owner asked to be drawn (the model writes svg from it before rendering). */
 export interface ImageSpec { kind: 'card' | 'screenshot' | 'drawing'; headline: string; subline: string; focus: string; alt: string; svg?: string; ask?: string }
 export interface Rendered { bytes: Uint8Array; mime: string; width: number; height: number }
-export interface CardBrand { name: string; domain: string; icon: string | null }
+/** style: the brand book's colours (#rrggbb) and fonts (company context, brand/visual.md), over what the page uses. */
+export interface CardBrand { name: string; domain: string; icon: string | null; style?: { accent?: string; bg?: string; text?: string; headingFont?: string; bodyFont?: string } | null }
 export interface Renderer { render(url: string, spec: ImageSpec, brand: CardBrand): Promise<Rendered>; close(): Promise<void> }
 
 // ---------------------------------------------------------------- what the model asks for
@@ -162,6 +164,23 @@ const STYLE = `(() => {
   };
 })()`;
 interface SiteStyle { headingFont: string; headingWeight: number; bodyFont: string; bg: number[]; text: number[]; accent: number[]; siteName: string | null }
+
+const rgbOf = (hex: string | undefined): number[] | null => {
+  const m = hex?.trim().match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+  if (!m) return null;
+  const h = m[1].length === 3 ? [...m[1]].map((c) => c + c).join('') : m[1];
+  return [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16));
+};
+/** A font name for CSS, quoted, before the page's own font (the fallback when the page didn't load it). */
+const fontFirst = (name: string | undefined, fallback: string) => (name && /^[\p{L}\p{N}\s'-]{1,60}$/u.test(name) ? `"${name.replace(/["']/g, '')}", ${fallback}` : fallback);
+/** The page's look with the brand book's colours and fonts over it. */
+export function withBrand(s: SiteStyle, b: CardBrand['style']): SiteStyle {
+  if (!b) return s;
+  return {
+    ...s, accent: rgbOf(b.accent) ?? s.accent, bg: rgbOf(b.bg) ?? s.bg, text: rgbOf(b.text) ?? s.text,
+    headingFont: fontFirst(b.headingFont, s.headingFont), bodyFont: fontFirst(b.bodyFont, s.bodyFont),
+  };
+}
 
 /** Draws the card over the page (in a fixed layer on top, so the site's fonts stay loaded) and hides the rest. */
 const cardScript = (d: object) => `(async (d) => {
@@ -315,13 +334,13 @@ async function renderOne(browser: Browser, ua: string, dns: Map<string, Promise<
     if (spec.kind === 'screenshot') return done(await page.screenshot({ type: 'jpeg', quality: 85 }));
     if (spec.kind === 'drawing') {
       if (!spec.svg) throw new Error('nothing was drawn');
-      const style = await page.evaluate<SiteStyle>(STYLE);
+      const style = withBrand(await page.evaluate<SiteStyle>(STYLE), brand.style);
       await page.evaluate(drawingScript({ W, H, style, svg: spec.svg, icon: brand.icon, name: brand.name || style.siteName || brand.domain, domain: brand.domain }));
       await new Promise((r) => setTimeout(r, 200));
       return done(await page.screenshot({ type: 'jpeg', quality: 92 }));
     }
     const shot = await page.screenshot({ type: 'jpeg', quality: 70 });
-    const style = await page.evaluate<SiteStyle>(STYLE);
+    const style = withBrand(await page.evaluate<SiteStyle>(STYLE), brand.style);
     await page.evaluate(cardScript({
       W, H, style, shot: `data:image/jpeg;base64,${Buffer.from(shot).toString('base64')}`, icon: brand.icon,
       name: brand.name || style.siteName || brand.domain, domain: brand.domain, headline: spec.headline, subline: spec.subline,
@@ -367,11 +386,12 @@ const toImage = (key: string, kind: OutreachImageKind, r: Pick<Rendered, 'mime' 
 });
 
 async function brandOf(pid: string, origin: string): Promise<CardBrand> {
-  const [s, [site], [project]] = await Promise.all([
+  const [s, [site], [project], style] = await Promise.all([
     aiSettings(pid), query<{ icon: string | null }>('SELECT icon FROM project_sites WHERE project_id = $1', [pid]),
     query<{ name: string }>('SELECT name FROM projects WHERE id = $1', [pid]),
+    brandStyleFor(pid),
   ]);
-  return { name: s.brand || project?.name || '', domain: new URL(origin).hostname.replace(/^www\./, ''), icon: site?.icon ?? null };
+  return { name: s.brand || project?.name || '', domain: new URL(origin).hostname.replace(/^www\./, ''), icon: site?.icon ?? null, ...(style ? { style } : {}) };
 }
 
 /**

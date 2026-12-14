@@ -26,6 +26,7 @@ import * as SV from './surveys';
 import * as GSC from './search';
 import * as ADS from './googleAds';
 import * as OUT from './outreach';
+import * as CCTX from './companyContext';
 import * as LH from './lighthouse';
 import { aiTraffic } from './aiTraffic';
 import * as AIS from './aiSearchInstall';
@@ -355,6 +356,14 @@ export function handleApi(method: string, url: URL, body: unknown, email: string
         throw e;
       }
     }
+    case 'company-context': {
+      try {
+        return CCTX.contextApi(method, pid, parts.slice(3), url, body, email, project.role === 'owner', !new URLSearchParams(location.search).has('mock_nonadmin'));
+      } catch (e) {
+        if (e instanceof CCTX.ContextMockError) throw new MockHttpError(e.status, e.message);
+        throw e;
+      }
+    }
     case 'outreach': {
       try {
         return OUT.outreachApi(method, pid, parts.slice(3), url, body, email, project.role === 'owner');
@@ -367,6 +376,22 @@ export function handleApi(method: string, url: URL, body: unknown, email: string
     case 'collection': {
       const scoped = (db.budgets ?? []).filter((b) => b.scope === 'install' || b.projectId === pid);
       return { paused: scoped.some((b) => b.status.paused) };
+    }
+    case 'nav-badges': {
+      // the demo's arrivals, hours ago: what each page counts since ?page (a week ago when it's missing)
+      const demo: Record<string, number[]> = pid === 'prj_demo'
+        ? { 'site-review': [3, 100], surveys: [0.5, 2, 5, 9, 20, 30, 50, 80], outreach: [1, 26, 70], 'google-ads': [], 'ai-search': [6] }
+        : {};
+      const count = (page: string) => {
+        const t = Date.parse(url.searchParams.get(page) ?? '');
+        const since = Number.isFinite(t) ? t : now - 7 * 86400e3;
+        return (demo[page] ?? []).filter((h) => now - h * 3600e3 > since).length;
+      };
+      const checks = db.uptime?.[pid] ?? (pid === 'prj_demo' ? UP.seedChecks(now) : []);
+      return {
+        new: { 'site-review': count('site-review'), surveys: count('surveys'), outreach: count('outreach'), 'google-ads': count('google-ads'), 'ai-search': count('ai-search') },
+        uptimeDown: checks.filter((c) => c.enabled && c.state === 'down').length,
+      };
     }
     case 'error-suppressions': {
       const list = ((db.suppressions ??= {})[pid] ??= []);

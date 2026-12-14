@@ -15,6 +15,7 @@ import type {
 import type { SqlExport, SqlExportRequest, SqlRequest, SqlResult, SqlSchema } from './contract';
 import type { Survey, SurveyInput, SurveyResponse, SurveyResponsesPage, SurveyResults } from './contract';
 import type { DevTrafficSettings } from './contract';
+import type { NavBadges } from './contract';
 import type { LighthouseFormFactor, LighthouseOverview, LighthousePage, LighthousePageDetail, LighthouseSettings, LighthouseSettingsInput } from './contract';
 import type { ErasureInput, ErasureRequest, ServerKey } from './contract';
 import type { GoogleAppSettings, SearchQueryRow, SearchReport, SearchSetup, SearchSite } from './contract';
@@ -758,6 +759,13 @@ export function useResumeBudget() {
 /** Whether a cost budget stopped collecting this project's data. */
 export const useCollection = (pid: string) =>
   useQuery({ queryKey: ['collection', pid] as const, queryFn: () => api<{ paused: boolean }>(`${base(pid)}/collection`), staleTime: 60_000, retry: false });
+/** The menu's indicators: what's new on each page since `seen` (lib/navSeen.ts), checked every minute. */
+export const useNavBadges = (pid: string, seen: Record<string, string>) =>
+  useQuery({
+    queryKey: ['nav-badges', pid, seen] as const, queryFn: () => api<NavBadges>(`${base(pid)}/nav-badges`, { params: seen }),
+    staleTime: 30_000, refetchInterval: 60_000, retry: false,
+    placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[1] === pid ? prev : undefined), // keep the counts while a page is marked seen
+  });
 
 // ---------- the project's public website (All projects page) ----------
 export const useSite = (pid: string) =>
