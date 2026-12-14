@@ -193,7 +193,7 @@ d('Outreach post builder (PostgreSQL)', async () => {
     expect(st.latest).toMatchObject({ kind: 'compose', status: 'done', posts: 1, dropped: 1 });
     expect(st.posts).toHaveLength(1);
     expect(st.posts[0]).toMatchObject({ channelId: 'li1', finding: null, angle: 'Light for long reads', status: 'open',
-      link: 'https://lamps.test/lamps/reading?utm_source=linkedin&utm_medium=social&utm_campaign=wgo-outreach' });
+      link: `https://lamps.test/lamps/reading?utm_source=linkedin&utm_medium=social&utm_campaign=wgo-outreach&utm_content=${st.posts[0].id.slice(0, 8)}` }); // the post's own tag
   });
 
   it('writes from notes alone, and the page shows when it was last promoted', async () => {

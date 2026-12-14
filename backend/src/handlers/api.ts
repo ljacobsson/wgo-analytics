@@ -49,6 +49,7 @@ import * as OUT from '../lib/outreach';
 import * as OUTB from '../lib/outreachBuilder';
 import * as OUTI from '../lib/outreachImages';
 import * as OUTP from '../lib/outreachPosts';
+import * as OUTS from '../lib/outreachStats';
 import * as ADP from '../lib/googleAds/plans';
 import * as ADR from '../lib/googleAds/report';
 
@@ -413,6 +414,7 @@ async function route(method: string, parts: string[], q: Q, email: string, event
     if (!what && method === 'GET') return OUT.setup(project);
     if (what === 'channels' && method === 'GET') return OUT.channels(pid, q.refresh === '1');
     if (what === 'posts' && !id && method === 'GET') return OUTP.getState(pid);
+    if (what === 'performance' && !id && method === 'GET') return OUTS.performance(pid);
     if (what === 'posts' && id === 'suggest' && method === 'POST') return OUTP.startBatch(pid, email);
     if (what === 'pages' && method === 'GET') return OUTB.pagesOverview(pid);
     if (what === 'angles' && method === 'POST') return OUTB.startAngles(pid, email, jsonBody(event));

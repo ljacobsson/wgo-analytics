@@ -153,7 +153,7 @@ export function Builder({ setup, onPosts }: { setup: OutreachSetup; onPosts: () 
           <div>
             <p className="mb-1 text-[11.5px] font-medium text-muted">Channels</p>
             {channels.isPending ? <SkeletonRows n={1} h="h-6" />
-              : usable.length === 0 ? <p className="text-[12.5px] text-muted">No channel that takes text posts is chosen. Pick channels in Settings.</p>
+              : usable.length === 0 ? <p className="text-[12.5px] text-muted">No channel outreach writes for is chosen. Pick channels in Settings.</p>
                 : (
                   <div className="flex flex-wrap gap-x-5 gap-y-1.5 text-[13px]">
                     {usable.map((c) => (

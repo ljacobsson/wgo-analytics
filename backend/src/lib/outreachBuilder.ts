@@ -9,7 +9,7 @@ import { HttpError } from './http';
 import { chosenChannels, getSettings as outreachSettings, languageName, TONE_RULE, toneBlock, validLanguage } from './outreach';
 import { IMAGE_PROMPT, vetImage, type ImageSpec } from './outreachImages';
 import {
-  askModel, checkLimits, cleanPost, ImageSchema, insertBatch, insertPosts, network, NO_TOPIC, oneLine, postOk, rivalPattern, startInsertedBatch, textChannels, textOk, withUtm,
+  askModel, checkLimits, cleanPost, ImageSchema, insertBatch, insertPosts, linkLength, network, NO_TOPIC, oneLine, postLink, postOk, rivalPattern, startInsertedBatch, textChannels, textOk,
   type BatchRow, type Deps,
 } from './outreachPosts';
 import { SIGN_IN_PATH } from './siteReview/crawl';
@@ -151,10 +151,10 @@ async function validBrief(pid: string, body: Record<string, unknown>, needs: 'an
   const asked = Array.isArray(body.channelIds) ? (body.channelIds as unknown[]).filter((x): x is string => typeof x === 'string') : [];
   if (asked.length) {
     const unknown = asked.filter((id) => !usable.some((c) => c.id === id));
-    if (unknown.length) throw new HttpError(400, 'One of those channels isn’t chosen for outreach, or doesn’t take text posts');
+    if (unknown.length) throw new HttpError(400, 'One of those channels isn’t chosen for outreach, or outreach doesn’t write for it');
     usable = usable.filter((c) => asked.includes(c.id));
   }
-  if (!usable.length) throw new HttpError(409, 'Choose at least one channel that takes text posts (X, LinkedIn, Bluesky, Threads, Mastodon, Facebook or Google Business Profile) in Settings');
+  if (!usable.length) throw new HttpError(409, 'Choose at least one channel outreach writes for (X, LinkedIn, Bluesky, Threads, Mastodon, Facebook, Instagram or Google Business Profile) in Settings');
   let angle: OutreachBrief['angle'] = null;
   if (needs === 'compose') {
     const a = body.angle as { title?: unknown; hook?: unknown } | null | undefined;
@@ -232,7 +232,7 @@ export async function buildContext(pid: string, row: BatchRow, now = Date.now())
     }),
     channels: row.channels.flatMap((c) => {
       const n = network(c.service);
-      return n ? [{ id: c.id, network: n.label, name: c.name, maxChars: n.max - (origin ? 2 + (n.fixedLink ?? withUtm(origin, brief.paths[0], c.service).length) : 0) - 10, style: n.style }] : [];
+      return n ? [{ id: c.id, network: n.label, name: c.name, maxChars: n.max - linkLength(c.service, postLink(origin, brief.paths[0], c.service)) - 10, style: n.style }] : [];
     }),
     origin,
   };
@@ -331,7 +331,7 @@ export function vetCompose(raw: RawCompose[], c: BuilderContext, channels: Array
     for (const p of Array.isArray(idea.posts) ? idea.posts : []) {
       const ch = byId.get(p.channelId);
       const text = cleanPost(p.text);
-      const link = c.origin && ch ? withUtm(c.origin, path, ch.service) : null;
+      const link = ch ? postLink(c.origin, path, ch.service) : null;
       if (!ch || done.has(`${path}|${ch.id}`) || !postOk(ch.service, text, link, rival)) { dropped++; continue; }
       done.add(`${path}|${ch.id}`);
       posts.push({ suggestionId, angle, rationale, path, image, channelId: ch.id, channelName: ch.name, service: ch.service, text, link });

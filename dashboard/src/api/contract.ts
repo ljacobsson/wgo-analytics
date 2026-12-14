@@ -3503,7 +3503,7 @@ export interface OutreachSettingsInput { organizationId?: string; channelIds?: s
 // (coverage gaps, missing page types, converting pages answers don't cite), one per chosen channel, in a background
 // batch. WGO keeps a post only when it fits the network's length, has no URL of its own and names no competitor. An
 // owner edits, dismisses or sends each one; sending saves it in Buffer as a draft or adds it to the queue (the post
-// mode). The link to the site (with utm_source=<network>, utm_medium=social, utm_campaign=wgo-outreach) is added after
+// mode). The link to the site (with utm_source=<network>, utm_medium=social, utm_campaign=wgo-outreach, utm_content=<the post's tag>) is added after
 // the text when it's sent.
 export type OutreachBatchStatus = 'queued' | 'running' | 'done' | 'failed';
 // findings: posts from AI search findings; angles: the post builder's suggested angles; compose: the builder's posts
@@ -3589,6 +3589,22 @@ export interface OutreachPostsState {
   model: string;
   estimateUsd: number | null;
 }
+// How sent posts did, from WGO's own data (lib/outreachStats.ts): each post's link carries its own tag
+// (utm_content: the first 8 characters of its id), which ties the visits it brought back to it. Posts sent before
+// links had the tag are matched by network and landing page, to the latest such post sent before the visit. Counts
+// are the highest seen, so they outlive the project's raw data retention. Nothing is asked of Buffer.
+export interface OutreachPostPerformance {
+  post: OutreachPost;
+  visits: number; // visits that came through the post's link
+  bounced: number; // …of them, those that saw only one page
+  goals: Array<{ id: string; name: string; sessions: number }>; // per conversion goal, the visits that reached it
+  matched: 'link' | 'page' | null; // link: by the post's tag; page: by network and page (sent before the tag); null: no link (Instagram)
+}
+export interface OutreachPerformance {
+  posts: OutreachPostPerformance[]; // sent in the last 90 days, newest first
+  goals: number; // the project's conversion goals
+}
+// GET  /api/projects/{pid}/outreach/performance          -> OutreachPerformance (any member)
 // GET  /api/projects/{pid}/outreach/posts                -> OutreachPostsState (any member)
 // POST /api/projects/{pid}/outreach/posts/suggest        -> OutreachBatch      (any member; 409 without Buffer, channels or topics, or while one runs; 429 over 10 a day)
 // PATCH /api/projects/{pid}/outreach/posts/{id} {text}   -> OutreachPost       (owner; open posts)

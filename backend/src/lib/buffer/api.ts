@@ -34,11 +34,25 @@ export interface BufferChannelRow {
   isQueuePaused: boolean;
 }
 
+/**
+ * What some networks need besides the text (PostInputMetaData, developers.buffer.com/types): Facebook and Instagram a
+ * post type (a feed post, not a story or reel; Instagram's shared to the feed), Google Business Profile its post type
+ * (an update: whats_new). Buffer refuses their posts without it.
+ */
+export const POST_METADATA: Record<string, string> = {
+  facebook: 'facebook: { type: post }',
+  instagram: 'instagram: { type: post, shouldShareToFeed: true }',
+  googlebusiness: 'google: { type: whats_new }',
+};
+
 export interface BufferApi {
   account(): Promise<BufferAccount>;
   channels(organizationId: string): Promise<BufferChannelRow[]>;
-  /** A post: a draft (draft: true) or added to the channel's queue, with images uploaded by uploadImage. */
-  createPost(input: { channelId: string; text: string; draft: boolean; images?: Array<{ id: string; altText: string }> }): Promise<{ id: string }>;
+  /**
+   * A post: a draft (draft: true) or added to the channel's queue, with images uploaded by uploadImage. service: the
+   * channel's, for the metadata some networks need (POST_METADATA).
+   */
+  createPost(input: { channelId: string; service?: string; text: string; draft: boolean; images?: Array<{ id: string; altText: string }> }): Promise<{ id: string }>;
   /**
    * Uploads an image to Buffer (media has to live on Buffer's servers) and waits until it can be attached. Needs the
    * key's assets:write and assets:read scopes.
@@ -108,14 +122,15 @@ export function bufferApi(apiKey: string, fetchFn: typeof fetch = fetch): Buffer
         isDisconnected: !!c.isDisconnected, isLocked: !!c.isLocked, isQueuePaused: !!c.isQueuePaused,
       }));
     },
-    async createPost({ channelId, text, draft, images = [] }) {
+    async createPost({ channelId, service = '', text, draft, images = [] }) {
+      const meta = POST_METADATA[service.toLowerCase()];
       // the assets are written into the mutation (JSON strings are valid GraphQL strings), so no input type names are needed
       const assets = images.length
         ? `, assets: [${images.map((i) => `{ image: { id: ${JSON.stringify(i.id)}, metadata: { altText: ${JSON.stringify(i.altText || ' ')} } } }`).join(', ')}]`
         : '';
       const d = await gql<{ createPost: { post?: { id: string } | null; message?: string } | null }>(
         `mutation WgoCreatePost($channelId: ChannelId!, $text: String!, $draft: Boolean) {
-           createPost(input: { channelId: $channelId, text: $text, schedulingType: automatic, mode: addToQueue, saveToDraft: $draft${assets} }) {
+           createPost(input: { channelId: $channelId, text: $text, schedulingType: automatic, mode: addToQueue, saveToDraft: $draft${assets}${meta ? `, metadata: { ${meta} }` : ''} }) {
              ... on PostActionSuccess { post { id } }
              ... on MutationError { message }
            }

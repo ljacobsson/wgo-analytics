@@ -193,11 +193,11 @@ describe('MCP bearer auth', () => {
     expect(writes.map((t: { name: string }) => t.name).sort()).toEqual([
       'add_dashboard_tile', 'create_dashboard', 'create_destination', 'create_goal', 'create_outreach_post', 'create_project', 'create_survey', 'create_trigger', 'decide_competitor_suggestion', 'delete_dashboard', 'delete_destination',
       'delete_goal', 'delete_survey', 'delete_trigger', 'dismiss_outreach_post', 'edit_outreach_post', 'erase_user', 'pin_lighthouse_url', 'run_lighthouse', 'send_outreach_post', 'set_click_alias', 'set_outreach_post_image', 'start_ai_visibility_check',
-      'start_competitor_crawl', 'start_fix_run', 'start_google_ads_plan', 'start_site_review', 'suggest_outreach_angles', 'suggest_outreach_posts', 'test_trigger', 'update_dashboard', 'update_goal',
-      'update_site_findings', 'update_survey', 'update_trigger', 'upload_sourcemaps', 'write_outreach_posts',
+      'start_competitor_crawl', 'start_fix_run', 'start_google_ads_plan', 'start_site_review', 'suggest_outreach_posts', 'test_trigger', 'update_dashboard', 'update_goal',
+      'update_site_findings', 'update_survey', 'update_trigger', 'upload_sourcemaps',
     ]);
     expect(names).toEqual(expect.arrayContaining(['get_topology', 'list_competitor_crawls']));
-    expect(msg.result.tools).toHaveLength(90);
+    expect(msg.result.tools).toHaveLength(89);
     const hints = (name: string) => writes.find((t: { name: string }) => t.name === name).annotations;
     expect(hints('set_click_alias')).toMatchObject({ destructiveHint: false, idempotentHint: true });
     expect(hints('erase_user')).toMatchObject({ destructiveHint: true, idempotentHint: true });

@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from './client';
-import type { BufferChannel, OutreachBatch, OutreachBrief, OutreachImageRequest, OutreachPagesResponse, OutreachPost, OutreachPostsState, OutreachSettingsInput, OutreachSetup } from './contract';
+import type { BufferChannel, OutreachBatch, OutreachBrief, OutreachImageRequest, OutreachPagesResponse, OutreachPerformance, OutreachPost, OutreachPostsState, OutreachSettingsInput, OutreachSetup } from './contract';
 
 // ---------- Outreach (Buffer) ----------
 const outBase = (pid: string) => `/api/projects/${pid}/outreach`;
@@ -53,6 +53,14 @@ export const useOutreachPosts = (pid: string) =>
       const d = q.state.data;
       return d && ((d.latest && ['queued', 'running'].includes(d.latest.status)) || d.posts.some((p) => p.imageStatus === 'rendering')) ? 3000 : false;
     },
+  });
+
+/** How sent posts did: the visits each post's link brought and the goals they reached (WGO's own data). */
+export const useOutreachPerformance = (pid: string) =>
+  useQuery({
+    queryKey: ['outreach-performance', pid] as const,
+    queryFn: ({ signal }) => api<OutreachPerformance>(`${outBase(pid)}/performance`, { signal }),
+    staleTime: 60_000,
   });
 
 export function useSuggestPosts(pid: string) {

@@ -43,6 +43,7 @@ import * as OUT from '../outreach';
 import * as OUTB from '../outreachBuilder';
 import * as OUTI from '../outreachImages';
 import * as OUTP from '../outreachPosts';
+import * as OUTS from '../outreachStats';
 import { randomUUID } from 'node:crypto';
 import { normalizeMapFile, normalizeRelease, UPLOAD_URL_TTL_SECONDS, uploadUrl } from '../sourcemaps';
 
@@ -137,15 +138,16 @@ weak, not converting, too little data), and this month's spend against the owner
 has an agent propose budget changes within that budget (it costs model tokens; only when asked); get_google_ads_plan
 shows them. Only project owners apply changes to Google Ads, in the dashboard: never claim a change was made.
 Outreach (when a project owner connected Buffer in the dashboard): social posts about the site, published through
-Buffer. suggest_outreach_posts has the model write posts from open AI search findings, rising Google Search queries and
-Google Ads campaigns that convert or run out of budget; list_outreach_posts shows them. To promote chosen pages,
-list_outreach_pages shows the pages with their numbers, suggest_outreach_angles proposes angles and write_outreach_posts
-writes posts for one (or from the user's notes) with WGO's model; both cost model tokens, so only when asked. When the
-user asks you to write or draft a post, write it yourself and save it with create_outreach_post: it waits for review
-(channel ids and limits are in list_outreach_posts). set_outreach_post_image gives a post its picture: a photo from a
-URL, a card or screenshot of the site, or a drawing (describe it, or write the SVG yourself). Owners edit, dismiss and
+Buffer. When the user asks you to write or draft a post, write it yourself and save it with create_outreach_post: WGO
+stores it, uses no model of its own, and it waits for review (channel ids and limits are in list_outreach_posts;
+list_outreach_pages shows the site's pages with their numbers, to pick one to link to). set_outreach_post_image gives a
+post its picture: a photo from a URL, a card or screenshot of the site, or a drawing you write as SVG.
+suggest_outreach_posts is different: WGO's model writes posts from its own findings (open AI search findings, rising
+Google Search queries, Google Ads campaigns that convert or run out of budget). It costs model tokens: only when the
+user asks WGO for suggestions from its findings, never to write a post you were asked for. Owners edit, dismiss and
 send posts (send_outreach_post): Buffer saves a draft or, when the project publishes to the queue, posts it on the
-social account. Show the user the post and get their go-ahead before sending.
+social account. Show the user the post and get their go-ahead before sending. get_outreach_performance says how sent
+posts did: the visits each post's link brought to the site and the goals they reached (WGO's own data, per post).
 GDPR requests (project owners only): erase_user deletes one person's data (mode "delete") or de-identifies it (mode
 "deidentify": events kept under a pseudonym, without location; pseudonymised, not anonymous). Always ask which mode the
 user wants; never pick one. The maintenance job carries it out within about 15 minutes; list_erasure_requests shows status.`;
@@ -467,6 +469,7 @@ export function buildMcpServer(email: string, origin?: string, ingestOrigin?: st
     server.registerTool(name, { title, description, inputSchema, annotations: { title, ...hints } }, (async (args: { projectId: string }) => {
       try {
         const project = await P.getProject(email, args.projectId); // 404 unless the user is a member
+        console.log(JSON.stringify({ msg: 'mcp tool', tool: name, projectId: project.id })); // which tools clients call (no arguments: they can hold user text)
         return ok(await run(project.id, args as unknown as z.infer<z.ZodObject<S>>));
       } catch (err) {
         return fail(err);
@@ -1033,9 +1036,9 @@ export function buildMcpServer(email: string, origin?: string, ingestOrigin?: st
   projectTool(
     'list_outreach_posts',
     'Outreach posts',
-    `The project's outreach: whether Buffer is connected, the language posts are written in (a language tag; null: automatic, the pages' and the brand's market's), the tone of voice owners set for them (null: none), the post mode (draft: Buffer saves drafts someone schedules there; queue: posts go out on the social account), automatic outreach (off; review: posts are written after each AI search check and wait; buffer: they're also sent, at most perWeek per channel), the posts waiting for review and those sent or dismissed in the last 30 days (newest first; \`from\` is the topic a post was written from: an AI search finding, a Google Search or Google Ads topic, or null for the post builder and posts written with an assistant; \`image\` is the picture sent with it: a card drawn in the site's style, a screenshot of the page, a drawing, or an upload (source: the URL it came from), and imageStatus says when one is still being made or failed), the chosen channels a post can go to (id, network, name, and maxChars: what fits besides the link), the latest batch, and how many topics a new batch can write about per source. With batchId: that batch (status, and its angles once a suggest_outreach_angles batch is done). ${OUTREACH_UNTRUSTED}`,
+    `The project's outreach: whether Buffer is connected, the language posts are written in (a language tag; null: automatic, the pages' and the brand's market's), the tone of voice owners set for them (null: none), the post mode (draft: Buffer saves drafts someone schedules there; queue: posts go out on the social account), automatic outreach (off; review: posts are written after each AI search check and wait; buffer: they're also sent, at most perWeek per channel), the posts waiting for review and those sent or dismissed in the last 30 days (newest first; \`from\` is the topic a post was written from: an AI search finding, a Google Search or Google Ads topic, or null for the post builder and posts written with an assistant; \`image\` is the picture sent with it: a card drawn in the site's style, a screenshot of the page, a drawing, or an upload (source: the URL it came from), and imageStatus says when one is still being made or failed), the chosen channels a post can go to (id, network, name, and maxChars: what fits besides the link), the latest batch, and how many topics a new batch can write about per source. With batchId: that batch (status, and its angles when it suggested angles). ${OUTREACH_UNTRUSTED}`,
     {
-      batchId: z.string().uuid().optional().describe('A batch id (from suggest_outreach_posts, suggest_outreach_angles or write_outreach_posts)'),
+      batchId: z.string().uuid().optional().describe('A batch id (from suggest_outreach_posts)'),
       status: z.enum(['open', 'sent', 'dismissed']).optional().describe('Only posts with this status'),
     },
     async (pid, a) => {
@@ -1051,9 +1054,26 @@ export function buildMcpServer(email: string, origin?: string, ingestOrigin?: st
   );
 
   projectTool(
+    'get_outreach_performance',
+    'How outreach posts did',
+    `How the posts sent in the last 90 days did on the site (newest first), from WGO's own data: per post the visits its link brought, those that saw only one page (bounced), and per conversion goal the visits that reached it. Each post's link carries its own tag (utm_content), so its visits are its own (matched "link"); posts sent before links had the tag are matched by network and landing page ("page"); Instagram captions have no link (null). Counts are the highest seen, so they outlive raw data retention. WGO doesn't know likes, reach or comments: those are in Buffer and on the network. goals: how many conversion goals the project has (none: suggest making one with create_goal). ${OUTREACH_UNTRUSTED}`,
+    {},
+    async (pid) => {
+      const r = await OUTS.performance(pid);
+      return {
+        goals: r.goals,
+        posts: r.posts.map((x) => ({
+          id: x.post.id, channel: x.post.channelName, service: x.post.service, text: x.post.text, link: x.post.link, angle: x.post.angle,
+          sentAs: x.post.sentAs, sentBy: x.post.sentBy, sentAt: x.post.sentAt, visits: x.visits, bounced: x.bounced, goals: x.goals, matched: x.matched,
+        })),
+      };
+    },
+  );
+
+  projectTool(
     'suggest_outreach_posts',
     'Write suggested outreach posts',
-    'Has the model write social posts, one per chosen Buffer channel that takes text, about up to 6 topics: open AI search findings, rising Google Search queries and queries the site nearly ranks on top for, and Google Ads campaigns that convert or miss searches for lack of budget (a topic with a post in the last 30 days waits). It takes a minute or so; list_outreach_posts with the batchId shows when it\'s done, and the posts then wait for review. Nothing is sent. Fails without Buffer, a text channel or a topic, or while a batch runs; at most 10 a day. Costs model tokens, so only start one when asked to.',
+    'Has the model write social posts, one per chosen Buffer channel that takes text, about up to 6 topics: open AI search findings, rising Google Search queries and queries the site nearly ranks on top for, and Google Ads campaigns that convert or miss searches for lack of budget (a topic with a post in the last 30 days waits). It takes a minute or so; list_outreach_posts with the batchId shows when it\'s done, and the posts then wait for review. Nothing is sent. Fails without Buffer, a text channel or a topic, or while a batch runs; at most 10 a day. Costs model tokens: only when the user asks WGO for suggestions from its findings. Never use it to write a post the user asked you for: write that yourself and save it with create_outreach_post.',
     {},
     async (pid) => OUTP.startBatch(pid, email),
     CREATE,
@@ -1062,7 +1082,7 @@ export function buildMcpServer(email: string, origin?: string, ingestOrigin?: st
   projectTool(
     'list_outreach_pages',
     'Pages to promote',
-    `The site's most viewed pages and those Google Search shows most (up to 80), for the post builder: per page its title, pageviews over the last 28 days and the 28 before (\`daily\`: per day, oldest first), Google Search clicks, impressions and average position (same windows), the queries that bring the most clicks, open AI search findings about it, and when outreach last promoted it. Pick up to 5 paths for suggest_outreach_angles or write_outreach_posts. ${OUTREACH_UNTRUSTED}`,
+    `The site's most viewed pages and those Google Search shows most (up to 80), for the post builder: per page its title, pageviews over the last 28 days and the 28 before (\`daily\`: per day, oldest first), Google Search clicks, impressions and average position (same windows), the queries that bring the most clicks, open AI search findings about it, and when outreach last promoted it. Pick the path a post links to (create_outreach_post). ${OUTREACH_UNTRUSTED}`,
     { path: z.string().max(500).optional().describe('Only pages whose path contains this') },
     async (pid, a) => {
       const r = await OUTB.pagesOverview(pid);
@@ -1070,40 +1090,13 @@ export function buildMcpServer(email: string, origin?: string, ingestOrigin?: st
     },
   );
 
-  const brief = {
-    paths: z.array(z.string().startsWith('/').max(500)).min(1).max(5).describe('1 to 5 page paths from list_outreach_pages'),
-    goal: z.enum(['visits', 'teach', 'announce', 'compare', 'conversation']).default('visits')
-      .describe('visits: a reason to open the page now; teach: a tip or fact worth reading on its own; announce: new or worth a fresh look; compare: why choose the business (never naming a competitor); conversation: a question for followers'),
-    notes: z.string().max(2000).default('').describe('The user\'s notes: what to say, stress or avoid, or a draft to polish'),
-    channelIds: z.array(z.string()).max(20).default([]).describe('Buffer channel ids to write for; default every chosen text channel'),
-    language: z.string().max(35).nullable().optional().describe('The language to write in, a language tag like "sv" or "en-GB"; null: automatic (the pages\' language); left out: the project\'s outreach language (list_outreach_posts)'),
-  };
-
-  projectTool(
-    'suggest_outreach_angles',
-    'Suggest angles for promoting pages',
-    'Has the model suggest 3 to 5 angles (title, hook, why) for promoting the given pages, from their content, their numbers and trends, the goal and the user\'s notes. Takes under a minute; list_outreach_posts with the batchId returns them. Costs model tokens (at most 30 a day), so only when asked to.',
-    brief,
-    async (pid, a) => OUTB.startAngles(pid, email, a),
-    CREATE,
-  );
-
-  projectTool(
-    'write_outreach_posts',
-    'Write posts promoting pages',
-    'Has WGO\'s model write one post per channel promoting the given pages, for the angle given (title and hook, e.g. one from suggest_outreach_angles) or from the notes alone. Takes a minute or so; the posts then wait for review in list_outreach_posts. Nothing is sent. Costs model tokens (counts toward the 10 batches a day), so only when asked to. When the user asks you to write or draft a post, write it yourself and save it with create_outreach_post instead.',
-    { ...brief, angle: z.object({ title: z.string().max(200), hook: z.string().max(500).default('') }).optional().describe('The angle to write; leave out to write from the notes') },
-    async (pid, a) => OUTB.startCompose(pid, email, a),
-    CREATE,
-  );
-
   projectTool(
     'create_outreach_post',
     'Save a post you wrote',
-    `Saves a social post you wrote, as one idea waiting for review in WGO (project owners only), one text per channel; nothing is sent. Use it whenever the user asks you to write or draft a post: you write it, WGO stores it. Use the project's language and tone of voice (list_outreach_posts). No model is used, but the post rules apply and are checked: at least 20 characters, within the channel's maxChars, no links or web addresses in the text (WGO adds the link to path after it, with UTM tags), no email addresses or phone numbers, never WGO or a competitor's name. Hashtags are fine. Then set_outreach_post_image can give it a picture, and send_outreach_post sends it once the user agrees.`,
+    `Saves a social post you wrote, as one idea waiting for review in WGO (project owners only), one text per channel; nothing is sent. Use it whenever the user asks you to write or draft a post: you write it, WGO stores it. Use the project's language and tone of voice (list_outreach_posts). No model is used, but the post rules apply and are checked: at least 20 characters, within the channel's maxChars, no links or web addresses in the text (WGO adds the link to path after it, with UTM tags), no email addresses or phone numbers, never WGO or a competitor's name. Hashtags are fine. Instagram: the text is the caption, no link is added (captions can't have one, so never mention a link or "link in bio"), and it needs a picture before it can be sent. Then set_outreach_post_image can give it a picture, and send_outreach_post sends it once the user agrees.`,
     {
       posts: z.array(z.object({
-        channel: z.string().min(1).max(100).describe('A channel id from list_outreach_posts (channels), or its network when there is one of it: "linkedin", "x", "bluesky", "threads", "mastodon", "facebook"'),
+        channel: z.string().min(1).max(100).describe('A channel id from list_outreach_posts (channels), or its network when there is one of it: "linkedin", "x", "bluesky", "threads", "mastodon", "facebook", "instagram", "googlebusiness"'),
         text: z.string().min(1).max(5000).describe('The post, without any link'),
       })).min(1).max(10).describe('One post per channel'),
       path: z.string().max(500).default('/').describe('The page of the site the post links to, e.g. "/" or "/pricing"'),
@@ -1124,7 +1117,7 @@ export function buildMcpServer(email: string, origin?: string, ingestOrigin?: st
 - url: a PNG, JPEG, GIF or WebP from a public http(s) URL, at most 4 MB (for Wikimedia Commons, a thumbnail URL such as …/1600px-…). Only images the business may use: its own, or ones whose license allows it, credited as the license asks; tell the user where the image is from and its license.
 - card: a headline (3 to 70 characters) and an optional subline drawn in the site's fonts and colours next to a picture of the page the post links to.
 - screenshot: the page the post links to, at the top or scrolled to a heading (focus: its exact text).
-- drawing: an illustration or diagram in the site's colours and fonts. Either ask (what to draw: WGO's model draws it, which costs model tokens) or svg (you write it: <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 675">, plain shapes and text only, colours as style="fill: var(--accent)" with --accent, --accent-soft, --ink, --muted, --surface, --line, --bg, text class "heading" or "body" at least 26 px, the bottom 90 px left empty for the brand; no scripts, styles, images, links or url() other than to your own ids).
+- drawing: an illustration or diagram in the site's colours and fonts, as svg you write (<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 675">, plain shapes and text only, colours as style="fill: var(--accent)" with --accent, --accent-soft, --ink, --muted, --surface, --line, --bg, text class "heading" or "body" at least 26 px, the bottom 90 px left empty for the brand; no scripts, styles, images, links or url() other than to your own ids).
 - none: no picture; the post goes out as text.
 url and none are done at once; card, screenshot and drawing are made in the background (imageStatus 'rendering', under a minute; list_outreach_posts shows when they're done or why they failed). Posts of one idea each have their own picture: call once per post.`,
     {
@@ -1134,7 +1127,6 @@ url and none are done at once; card, screenshot and drawing are made in the back
       headline: z.string().max(70).optional().describe('card: the big text'),
       subline: z.string().max(110).optional().describe('card: an optional second line'),
       focus: z.string().max(120).optional().describe('screenshot: the exact text of a heading to scroll to; leave out for the top'),
-      ask: z.string().max(400).optional().describe('drawing: what to draw, when WGO\'s model should draw it'),
       svg: z.string().max(OUTI.MAX_SVG).optional().describe('drawing: the SVG you wrote'),
       alt: z.string().max(250).optional().describe('What the picture shows, for people using screen readers (recommended)'),
     },
@@ -1144,7 +1136,11 @@ url and none are done at once; card, screenshot and drawing are made in the back
       else if (a.kind === 'url') {
         if (!a.url) throw new HttpError(400, 'Give the image\'s url');
         await OUTI.uploadImage(pid, a.postId, { url: a.url, alt: a.alt });
-      } else await OUTI.requestImage(pid, a.postId, { kind: a.kind, headline: a.headline, subline: a.subline, focus: a.focus, ask: a.ask, svg: a.svg, alt: a.alt });
+      } else {
+        // Drawings come as SVG the assistant wrote: through the MCP, WGO's model never draws (the assistant is the model)
+        if (a.kind === 'drawing' && !a.svg) throw new HttpError(400, 'Give the drawing as svg: write it yourself');
+        await OUTI.requestImage(pid, a.postId, { kind: a.kind, headline: a.headline, subline: a.subline, focus: a.focus, svg: a.svg, alt: a.alt });
+      }
       return toPost(await OUTP.getPost(pid, a.postId));
     },
     { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },

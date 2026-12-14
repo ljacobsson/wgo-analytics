@@ -1,4 +1,4 @@
-import type { BufferChannel, BufferConnection, OutreachAngle, OutreachBatch, OutreachBrief, OutreachImage, OutreachImageRequest, OutreachPageInfo, OutreachPost, OutreachPostsState, OutreachSettings, OutreachSetup, OutreachTopicSource } from '../api/contract';
+import type { BufferChannel, BufferConnection, OutreachAngle, OutreachBatch, OutreachBrief, OutreachImage, OutreachImageRequest, OutreachPageInfo, OutreachPerformance, OutreachPost, OutreachPostsState, OutreachSettings, OutreachSetup, OutreachTopicSource } from '../api/contract';
 
 /**
  * Outreach in mock mode: the demo project starts unconnected (?mock_outreach_connected: connected to "Acme Social").
@@ -69,6 +69,7 @@ export function outreachApi(method: string, pid: string, rest: string[], url: UR
   if (what === 'pages' && method === 'GET') return { pages: PAGES(), origin: 'https://acme.example', days: 28 };
   if ((what === 'angles' || what === 'compose') && method === 'POST') return startBuilt(s, pid, what, body, email, settings(), s.conns[pid] ?? null);
   if (what === 'batches' && method === 'GET') return builtBatch(s, pid, rest[1]);
+  if (what === 'performance' && method === 'GET') return performanceMock(s, pid, email);
   if (what === 'posts') return postsApi(s, method, pid, rest.slice(1), body, email, owner, settings(), s.conns[pid] ?? null);
   if (!owner) throw new OutreachMockError(403, 'Only project owners can do that');
   const b = (body ?? {}) as Record<string, unknown>;
@@ -131,11 +132,12 @@ export function outreachApi(method: string, pid: string, rest: string[], url: UR
 // ---------------------------------------------------------------- suggested posts
 
 const WRITE_MS = 5000;
-const LIMITS: Record<string, { max: number; fixed?: number; label: string }> = {
+const LIMITS: Record<string, { max: number; fixed?: number; label: string; noLink?: boolean; needsImage?: boolean }> = {
   twitter: { max: 280, fixed: 23, label: 'X' }, bluesky: { max: 300, label: 'Bluesky' }, threads: { max: 500, label: 'Threads' },
   mastodon: { max: 500, fixed: 23, label: 'Mastodon' }, linkedin: { max: 3000, label: 'LinkedIn' }, facebook: { max: 2000, label: 'Facebook' },
-  googlebusiness: { max: 1500, label: 'Google Business Profile' },
+  googlebusiness: { max: 1500, label: 'Google Business Profile' }, instagram: { max: 2200, label: 'Instagram', noLink: true, needsImage: true },
 };
+const mockLink = (service: string, path: string) => (LIMITS[service]?.noLink ? null : `https://acme.example${path}?utm_source=${service}&utm_medium=social&utm_campaign=wgo-outreach`);
 const linkLen = (service: string, link: string | null) => (link ? 2 + (LIMITS[service]?.fixed ?? link.length) : 0);
 const FINDINGS: Array<{ id: string; source: OutreachTopicSource; title: string; path: string; angle: string; rationale: string; text: Record<string, string> }> = [
   { id: 'f_cov_lamps', source: 'ai_search', title: 'AI answers about “reading lamps” name Lumina, not Acme Storefront', path: '/lamps/reading',
@@ -188,7 +190,7 @@ function postsApi(s: State, method: string, pid: string, rest: string[], body: u
         : { kind: 'card', headline: f.angle, subline: f.title, alt: `A card reading “${f.angle}” next to the ${f.path} page` };
       for (const r of chosen) {
         const t = f.text[r.service] ?? f.text.linkedin;
-        const link = `https://acme.example${f.path}?utm_source=${r.service}&utm_medium=social&utm_campaign=wgo-outreach`;
+        const link = mockLink(r.service, f.path);
         const post: OutreachPost = {
           id: 'op_' + Math.random().toString(36).slice(2, 10), suggestionId: sid, batchId: b.id, finding: { id: f.id, title: f.title, path: f.path, source: f.source },
           angle: f.angle, rationale: f.rationale, channelId: r.id, channelName: r.displayName ?? r.name, service: r.service, text: t, link,
@@ -214,7 +216,7 @@ function postsApi(s: State, method: string, pid: string, rest: string[], body: u
   }
   if (id === 'suggest' && method === 'POST') {
     if (!c) throw new OutreachMockError(409, 'Connect Buffer first (Outreach page, Settings)');
-    if (!chosen.length) throw new OutreachMockError(409, 'Choose at least one channel that takes text posts in Settings');
+    if (!chosen.length) throw new OutreachMockError(409, 'Choose at least one channel outreach writes for in Settings');
     if (b && (b.status === 'queued' || b.status === 'running')) throw new OutreachMockError(409, 'Posts are being written already');
     if (!findingsLeft) throw new OutreachMockError(409, 'Nothing to write about right now');
     batches[pid] = { id: 'ob_' + Date.now(), kind: 'findings', brief: null, angles: null, status: 'queued', trigger: 'manual', requestedBy: email, model: 'Claude Sonnet 5.5', findings: findingsLeft, posts: 0, dropped: 0, costUsd: null, error: null, createdAt: new Date().toISOString(), finishedAt: null };
@@ -268,6 +270,7 @@ function postsApi(s: State, method: string, pid: string, rest: string[], body: u
   } else if (action === 'send' && method === 'POST') {
     if (p.imageStatus === 'rendering') throw new OutreachMockError(409, 'The image is still being made: send the post when it’s done');
     if (!settings.channelIds.includes(p.channelId)) throw new OutreachMockError(409, 'That channel isn’t chosen for outreach any more (Settings)');
+    if (LIMITS[p.service]?.needsImage && !p.image) throw new OutreachMockError(409, `${LIMITS[p.service].label} takes no posts without a picture: add one (a card, a screenshot, a drawing or your own) first`);
     Object.assign(p, { status: 'sent', bufferPostId: 'bp_' + Date.now(), sentAs: settings.postMode, sentBy: email, sentAt: new Date().toISOString(), error: null });
   } else if (action === 'dismiss' && method === 'POST') {
     Object.assign(p, { status: 'dismissed', sentBy: email });
@@ -312,7 +315,7 @@ function startBuilt(s: State, pid: string, kind: 'angles' | 'compose', body: unk
   if (!Array.isArray(b.paths) || !b.paths.length || b.paths.length > 5) throw new OutreachMockError(400, 'Pick 1 to 5 pages');
   const chosen = (CHANNELS[c.organizationId ?? ''] ?? []).filter((r) => settings.channelIds.includes(r.id) && LIMITS[r.service] && !r.locked && !r.disconnected);
   const ids = b.channelIds?.length ? chosen.filter((r) => b.channelIds!.includes(r.id)).map((r) => r.id) : chosen.map((r) => r.id);
-  if (!ids.length) throw new OutreachMockError(409, 'Choose at least one channel that takes text posts in Settings');
+  if (!ids.length) throw new OutreachMockError(409, 'Choose at least one channel outreach writes for in Settings');
   if (kind === 'compose' && !b.angle && !b.notes?.trim()) throw new OutreachMockError(400, 'Pick an angle, or write notes for the posts');
   const batch: OutreachBatch = {
     id: 'ob_' + Date.now(), kind, status: 'queued', trigger: 'manual', requestedBy: email, model: 'Claude Sonnet 5.5', findings: 0, posts: 0, dropped: 0, costUsd: null, error: null,
@@ -352,7 +355,7 @@ function builtBatch(s: State, pid: string, id: string): OutreachBatch {
         const text = r.service === 'twitter'
           ? `${hook} Our ${name} make it easy.`.slice(0, 230)
           : `${hook}\n\nOur ${name} are made for exactly this: warm light where you need it, built to last. Have a look at the range and find the one that fits your home.`;
-        const link = `https://acme.example${first}?utm_source=${r.service}&utm_medium=social&utm_campaign=wgo-outreach`;
+        const link = mockLink(r.service, first);
         const post: OutreachPost = {
           id: 'op_' + Math.random().toString(36).slice(2, 10), suggestionId: sid, batchId: b.id, finding: null, angle, rationale: `Written in the post builder for ${titleOf(first)}.`,
           channelId: r.id, channelName: r.displayName ?? r.name, service: r.service, text, link, linkLength: linkLen(r.service, link), maxLength: LIMITS[r.service].max,
@@ -485,4 +488,37 @@ function pngSize(data: string): [number, number] | null {
     const n = (i: number) => (b.charCodeAt(i) << 24 | b.charCodeAt(i + 1) << 16 | b.charCodeAt(i + 2) << 8 | b.charCodeAt(i + 3)) >>> 0;
     return [n(16), n(20)];
   } catch { return null; }
+}
+
+// ---------------------------------------------------------------- how sent posts did
+
+const MOCK_GOALS = [{ id: 'g_newsletter', name: 'Newsletter signup' }, { id: 'g_purchase', name: 'Purchase' }];
+/** A number from 0 to n-1 that stays the same for a post. */
+const spread = (id: string, n: number) => [...id].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % n;
+
+/** The mock's sent posts, plus a few sent earlier, with visits and goals made up from their ids. */
+function performanceMock(s: State, pid: string, email: string): OutreachPerformance {
+  const sent = ((s.posts ??= {})[pid] ?? []).filter((p) => p.status === 'sent');
+  const earlier: OutreachPost[] = FINDINGS.slice(0, 3).flatMap((f, i) => (['linkedin', 'twitter'] as const).map((service, j) => {
+    const at = new Date(Date.now() - (3 + i * 9 + j) * DAY).toISOString();
+    const link = mockLink(service, f.path);
+    return {
+      id: `op_earlier_${i}_${service}`, suggestionId: `sg_earlier_${i}`, batchId: 'b_earlier', finding: { id: f.id, title: f.title, path: f.path, source: f.source },
+      angle: f.angle, rationale: f.rationale, channelId: service === 'linkedin' ? 'ch_li' : 'ch_x', channelName: service === 'linkedin' ? 'Acme Home' : 'acmehome',
+      service, text: f.text[service] ?? f.text.linkedin, link, linkLength: linkLen(service, link), maxLength: LIMITS[service].max, status: 'sent', error: null,
+      bufferPostId: `bp_earlier_${i}_${j}`, sentAs: 'queue', sentBy: email, sentAt: at, editedBy: null, createdAt: at, image: null, imageStatus: null, imageError: null,
+    } satisfies OutreachPost;
+  }));
+  const posts = [...sent, ...earlier].sort((a, b) => Date.parse(b.sentAt!) - Date.parse(a.sentAt!));
+  return {
+    goals: MOCK_GOALS.length,
+    posts: posts.map((post, i) => {
+      const visits = post.link ? (post.id.startsWith('op_earlier') ? 4 + spread(post.id, 60) : spread(post.id, 6)) : 0;
+      return {
+        post, visits, bounced: Math.round(visits * (0.3 + spread(post.id + 'b', 40) / 100)),
+        goals: MOCK_GOALS.map((g, k) => ({ ...g, sessions: Math.floor(visits * (k ? 0.04 : 0.12) * (spread(post.id + g.id, 10) / 5)) })),
+        matched: !post.link ? null : i % 4 === 3 ? 'page' : 'link',
+      };
+    }),
+  };
 }

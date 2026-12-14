@@ -8,12 +8,14 @@ import { useProject } from '../lib/project';
 import { pageHref, useRoute, useSetParams } from '../lib/router';
 import { Button, Card, CardHeader, Dialog, ErrorState, Field, Segmented, Skeleton, SkeletonRows, Switch, useToast } from '../ui/kit';
 import { Builder } from './OutreachBuilder';
-import { Posts, serviceName, TEXT_SERVICES } from './OutreachPosts';
+import { Performance } from './OutreachPerformance';
+import { NEEDS_IMAGE, Posts, serviceName, TEXT_SERVICES } from './OutreachPosts';
 
 /**
  * Outreach: suggested posts (OutreachPosts.tsx) and the settings: the project's Buffer connection, which social channels
  * outreach may post to, and whether posts are saved as drafts or queued. Buffer posts to the channels; they're
- * connected in Buffer, which has no API for that. ?tab=posts|settings; without it, Posts once Buffer is connected.
+ * connected in Buffer, which has no API for that. How sent posts did is on Performance (OutreachPerformance.tsx).
+ * ?tab=posts|performance|builder|settings; without it, Posts once Buffer is connected.
  */
 export function OutreachPage() {
   const { project } = useProject();
@@ -23,8 +25,8 @@ export function OutreachPage() {
   if (setup.isError) return <ErrorState error={setup.error} retry={() => void setup.refetch()} />;
   if (!setup.data) return <div className="mx-auto max-w-[920px] space-y-4"><Skeleton className="h-40" /><Skeleton className="h-56" /></div>;
   const s = setup.data;
-  const tab = tabParam === 'posts' || tabParam === 'builder' || tabParam === 'settings' ? tabParam : s.connection ? 'posts' : 'settings';
-  const go = (t: 'posts' | 'builder' | 'settings') => setParams({ tab: t });
+  const tab = tabParam === 'posts' || tabParam === 'performance' || tabParam === 'builder' || tabParam === 'settings' ? tabParam : s.connection ? 'posts' : 'settings';
+  const go = (t: 'posts' | 'performance' | 'builder' | 'settings') => setParams({ tab: t });
   return (
     <div className="mx-auto max-w-[920px] space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -32,9 +34,10 @@ export function OutreachPage() {
           Outreach writes social posts about your pages and what AI search, Google Search and Google Ads show, and publishes them through{' '}
           <a className="text-accent hover:underline" href="https://buffer.com" target="_blank" rel="noreferrer">Buffer</a>, which posts to the social accounts you connect there.
         </p>
-        <Segmented value={tab} onChange={go} options={[{ value: 'posts', label: 'Posts' }, { value: 'builder', label: 'Post builder' }, { value: 'settings', label: 'Settings' }]} />
+        <Segmented value={tab} onChange={go} options={[{ value: 'posts', label: 'Posts' }, { value: 'performance', label: 'Performance' }, { value: 'builder', label: 'Post builder' }, { value: 'settings', label: 'Settings' }]} />
       </div>
-      {tab === 'posts' ? <Posts setup={s} onSettings={() => go('settings')} onBuilder={() => go('builder')} /> : tab === 'builder' ? <Builder setup={s} onPosts={() => go('posts')} /> : (
+      {tab === 'posts' ? <Posts setup={s} onSettings={() => go('settings')} onBuilder={() => go('builder')} onPerformance={() => go('performance')} />
+        : tab === 'performance' ? <Performance onPosts={() => go('posts')} /> : tab === 'builder' ? <Builder setup={s} onPosts={() => go('posts')} /> : (
         <>
           <Connection setup={s} />
           {s.connection && <Channels setup={s} />}
@@ -176,6 +179,7 @@ function channelState(ch: BufferChannel): { text: string; bad: boolean } | null 
   if (ch.locked) return { text: 'Locked: over your Buffer plan’s channel limit', bad: true };
   if (!TEXT_SERVICES.has(ch.service.toLowerCase())) return { text: 'Needs an image or video: outreach doesn’t write for it yet', bad: false };
   if (ch.queuePaused) return { text: 'Queue paused in Buffer', bad: false };
+  if (NEEDS_IMAGE.has(ch.service.toLowerCase())) return { text: 'Needs a picture with each post, and captions can’t have links', bad: false };
   return null;
 }
 
@@ -378,7 +382,7 @@ function Images({ setup }: { setup: OutreachSetup }) {
           onSuccess: () => toast({ title: v ? 'New posts will get an image' : 'New posts will be text only', tone: 'good' }),
           onError: (e) => toast({ title: 'Couldn’t save', body: (e as Error).message, tone: 'bad' }),
         })} />}
-        sub="Each new idea gets a picture the AI chooses from the post: a card with a headline in your site’s fonts and colours next to a view of the page, a screenshot of the part of the page the post is about, or a drawing (a diagram or simple illustration) for what no page shows. You can make another, ask for a drawing in your own words, upload your own or remove it before sending." />
+        sub="Each new idea gets a picture the AI chooses from the post: a card with a headline in your site’s fonts and colours next to a view of the page, a screenshot of the part of the page the post is about, or a drawing (a diagram or simple illustration) for what no page shows. You can make another, ask for a drawing in your own words, upload your own or remove it before sending. Instagram takes no post without one." />
       <p className="px-4 pb-4 text-[12px] text-faint">
         Buffer needs to accept the image: the Buffer API key must include the assets:write and assets:read permissions. Without them, sending a post with an image says so, and you can remove the image and send the text.
       </p>

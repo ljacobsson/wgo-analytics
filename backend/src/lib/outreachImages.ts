@@ -98,7 +98,7 @@ export const IMAGE_PROMPT = `Each idea gets one image, shared by its posts (imag
 - card: a designed image in the brand's look with a short headline (at most 60 characters) and an optional second line (subline, at most 100), next to a picture of the page. Good for tips, news, offers and questions: the headline is the hook, not the post repeated.
 - screenshot: the page itself, at the top or scrolled to a section (focus: the exact text of a heading on the page). Good when the page shows the product or the answer well.
 - drawing: an illustration or diagram you draw (svg). Good for what no page shows: how something works or connects, a flow, steps, a comparison, an idea, or a drawing the notes ask for. Not for every idea: it costs more to write.
-- none: when no image helps.
+- none: when no image helps. Never for an idea with an Instagram post: Instagram takes no post without a picture.
 The image's text follows the same rules as the posts and is in their language. alt describes what the image shows, for people using screen readers.
 ${DRAWING_RULES}`;
 

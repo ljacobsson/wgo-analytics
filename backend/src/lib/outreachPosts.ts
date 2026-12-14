@@ -50,7 +50,8 @@ const KINDS: Array<{ prefix: string; kind: 'coverage_gap' | 'missing_page_type' 
 ];
 
 /** Networks outreach writes for: text posts. The limit includes the link; X and Mastodon count any link as 23. */
-export const NETWORKS: Record<string, { label: string; max: number; fixedLink?: number; style: string }> = {
+/** noLink: links in the text don't work there, so posts carry none; needsImage: it takes no post without a picture. */
+export const NETWORKS: Record<string, { label: string; max: number; fixedLink?: number; noLink?: boolean; needsImage?: boolean; style: string }> = {
   twitter: { label: 'X', max: 280, fixedLink: 23, style: 'short and direct, one idea, at most one hashtag' },
   bluesky: { label: 'Bluesky', max: 300, style: 'short and conversational, no hashtags' },
   threads: { label: 'Threads', max: 500, style: 'conversational, a question or a tip, at most one hashtag' },
@@ -58,16 +59,41 @@ export const NETWORKS: Record<string, { label: string; max: number; fixedLink?: 
   linkedin: { label: 'LinkedIn', max: 3000, style: 'professional, two to four short paragraphs (300 to 900 characters), no more than three hashtags at the end' },
   facebook: { label: 'Facebook', max: 2000, style: 'friendly, two or three short paragraphs, no hashtags' },
   googlebusiness: { label: 'Google Business Profile', max: 1500, style: 'a plain business update, one or two short paragraphs, no hashtags' },
+  instagram: {
+    label: 'Instagram', max: 2200, noLink: true, needsImage: true,
+    style: 'a caption for the picture: a hook in the first line, two or three short paragraphs, three to five relevant hashtags at the end. Links don’t work in Instagram captions, so never mention a link or “link in bio”',
+  },
 };
 export const network = (service: string) => NETWORKS[service.toLowerCase()] ?? null;
 export const linkLength = (service: string, link: string | null) => (link ? 2 + (network(service)?.fixedLink ?? [...link].length) : 0);
 export const postLength = (service: string, text: string, link: string | null) => [...text].length + linkLength(service, link);
 
-export function withUtm(origin: string, path: string, service: string): string {
+/** The link a post carries after its text: the page with UTM tags, or none (no site address, or a network without links). */
+export const postLink = (origin: string | null | undefined, path: string, service: string) =>
+  (origin && !network(service)?.noLink ? withUtm(origin, path, service) : null);
+
+/**
+ * A post's own tag, utm_content: the first 8 characters of its id, which ties the visits its link brings back to it
+ * (lib/outreachStats.ts). Until the post exists its link has a placeholder of the same length, so lengths checked
+ * before then stay right.
+ */
+export const TAG_PLACEHOLDER = '00000000';
+export const postTag = (postId: string) => postId.slice(0, TAG_PLACEHOLDER.length);
+
+export function withUtm(origin: string, path: string, service: string, tag = TAG_PLACEHOLDER): string {
   const u = new URL(path, origin);
   u.searchParams.set('utm_source', service.toLowerCase());
   u.searchParams.set('utm_medium', 'social');
   u.searchParams.set('utm_campaign', 'wgo-outreach');
+  u.searchParams.set('utm_content', tag);
+  return u.toString();
+}
+
+/** The link with the post's own tag in place of the placeholder. */
+export function tagLink(link: string | null, postId: string): string | null {
+  if (!link) return null;
+  const u = new URL(link);
+  u.searchParams.set('utm_content', postTag(postId));
   return u.toString();
 }
 
@@ -138,7 +164,7 @@ export async function buildPostContext(pid: string, findingIds: string[], channe
     pages: ctx.pages.slice(0, MAX_PAGES).map((p) => ({ path: p.path, title: p.title, description: p.description })),
     channels: channels.flatMap((c) => {
       const n = network(c.service);
-      return n ? [{ id: c.id, network: n.label, name: c.name, maxChars: n.max - linkLength(c.service, origin ? withUtm(origin, '/', c.service) : null) - 20, style: n.style }] : [];
+      return n ? [{ id: c.id, network: n.label, name: c.name, maxChars: n.max - linkLength(c.service, postLink(origin, '/', c.service)) - 20, style: n.style }] : [];
     }),
     origin,
     language: settings.language ? languageName(settings.language) : null,
@@ -240,7 +266,7 @@ export function vet(raw: RawIdea[], c: PostContext, channels: Array<{ id: string
     for (const p of posts) {
       const ch = byId.get(p.channelId);
       const text = cleanPost(p.text);
-      const link = c.origin && ch ? withUtm(c.origin, path, ch.service) : null;
+      const link = ch ? postLink(c.origin, path, ch.service) : null;
       const ok = ch && !done.has(`${f.id}|${ch.id}`) && postOk(ch.service, text, link, rival);
       if (!ok) { dropped++; continue; }
       done.add(`${f.id}|${ch.id}`);
@@ -290,7 +316,7 @@ export const textChannels = (rows: BufferChannelRow[]) => rows.filter((r) => net
 export async function startBatch(pid: string, email: string, now = Date.now()): Promise<OutreachBatch> {
   const { channels } = await chosenChannels(pid);
   const usable = textChannels(channels);
-  if (!usable.length) throw new HttpError(409, 'Choose at least one channel that takes text posts (X, LinkedIn, Bluesky, Threads, Mastodon, Facebook or Google Business Profile) in Settings');
+  if (!usable.length) throw new HttpError(409, 'Choose at least one channel outreach writes for (X, LinkedIn, Bluesky, Threads, Mastodon, Facebook, Instagram or Google Business Profile) in Settings');
   await checkLimits(pid, 'findings', now);
   const e = await eligible(pid, now);
   if (!e.findingIds.length && !e.topics.length) throw new HttpError(409, NOTHING);
@@ -459,10 +485,11 @@ export async function insertPosts(pid: string, batchId: string, posts: Array<Omi
   if (!posts.length) return;
   for (const p of posts) {
     const t = p.topic;
+    const id = randomUUID();
     await execute(
       `INSERT INTO outreach_posts (project_id, id, batch_id, suggestion_id, finding_id, finding_title, finding_path, angle, rationale, channel_id, channel_name, service, text, link, status, topic_key, topic_source)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'open', $15, $16)`,
-      [pid, randomUUID(), batchId, p.suggestionId, t.findingId, t.title, t.path, p.angle, p.rationale, p.channelId, p.channelName, p.service, p.text, p.link, t.topicKey, t.source]);
+      [pid, id, batchId, p.suggestionId, t.findingId, t.title, t.path, p.angle, p.rationale, p.channelId, p.channelName, p.service, p.text, tagLink(p.link, id), t.topicKey, t.source]);
   }
   // one image per idea, shared by its posts
   const ideas = new Map<string, { suggestionId: string; path: string; spec: ImageSpec | null }>();
@@ -521,7 +548,7 @@ export async function postChannels(pid: string): Promise<Array<{ id: string; nam
   const [{ channels }, origin] = await Promise.all([chosenChannels(pid), siteOrigin(pid)]);
   return textChannels(channels).map((c) => {
     const n = network(c.service)!;
-    return { id: c.id, name: c.displayName ?? c.name, network: n.label, maxChars: n.max - linkLength(c.service, origin ? withUtm(origin, '/', c.service) : null) };
+    return { id: c.id, name: c.displayName ?? c.name, network: n.label, maxChars: n.max - linkLength(c.service, postLink(origin, '/', c.service)) };
   });
 }
 
@@ -567,7 +594,7 @@ export async function writeOwnPosts(pid: string, email: string, body: { posts: A
     if (seen.has(ch.id)) throw new HttpError(400, `Two posts for ${ch.displayName ?? ch.name}: one per channel`);
     seen.add(ch.id);
     const text = cleanPost(p.text);
-    const link = origin ? withUtm(origin, path, ch.service) : null;
+    const link = postLink(origin, path, ch.service);
     const problem = postProblem(ch.service, text, link, rival);
     if (problem) throw new HttpError(400, `${network(ch.service)!.label}: ${problem}`);
     return { suggestionId, angle, rationale, path, image: null, channelId: ch.id, channelName: ch.displayName ?? ch.name, service: ch.service, text, link, topic: NO_TOPIC };
@@ -628,7 +655,7 @@ export async function writeDrawing(pid: string, id: string, ask: string, deps: D
 
 // ---------------------------------------------------------------- posts
 
-interface PostRow {
+export interface PostRow {
   id: string; batch_id: string; suggestion_id: string; finding_id: string | null; finding_title: string | null; finding_path: string | null;
   topic_key: string | null; topic_source: OutreachTopicSource | null;
   angle: string; rationale: string; channel_id: string; channel_name: string; service: string; text: string; link: string | null;
@@ -637,7 +664,7 @@ interface PostRow {
   image: OutreachImage | null; image_status: 'rendering' | 'failed' | null; image_error: string | null;
 }
 
-const toPost = (r: PostRow): OutreachPost => ({
+export const toPost = (r: PostRow): OutreachPost => ({
   id: r.id, suggestionId: r.suggestion_id, batchId: r.batch_id,
   finding: r.finding_id || r.topic_key
     ? { id: r.finding_id ?? r.topic_key!, title: r.finding_title ?? '', path: r.finding_path ?? '/', source: r.topic_source ?? 'ai_search' } : null,
@@ -707,6 +734,7 @@ export async function sendPost(pid: string, id: string, email: string | null): P
   if (r.image_status === 'rendering') throw new HttpError(409, 'Its image is still being made: wait a moment, or remove the image');
   if (!ch) throw new HttpError(409, 'That channel isn’t chosen for outreach any more (Settings)');
   if (ch.isDisconnected || ch.isLocked) throw new HttpError(409, `${ch.displayName ?? ch.name} is ${ch.isDisconnected ? 'disconnected' : 'locked'} in Buffer`);
+  if (network(r.service)?.needsImage && !r.image) throw new HttpError(409, `${network(r.service)!.label} takes no posts without a picture: add one (a card, a screenshot, a drawing or your own) first`);
   const claimed = await execute(`UPDATE outreach_posts SET status = 'sending', error = NULL, updated_at = now() WHERE project_id = $1 AND id = $2 AND status = 'open'`, [pid, id]);
   if (!claimed) throw new HttpError(409, 'That post is being sent already');
   const text = r.link ? `${r.text}\n\n${r.link}` : r.text;
@@ -714,7 +742,7 @@ export async function sendPost(pid: string, id: string, email: string | null): P
     const img = await imageBytes(r.image);
     const post = await withProjectBuffer(pid, async (api) => {
       const images = img ? [{ id: (await api.uploadImage({ organizationId, bytes: img.bytes, filename: img.filename, mime: img.mime })).id, altText: img.alt }] : [];
-      return api.createPost({ channelId: r.channel_id, text, draft: settings.postMode === 'draft', images });
+      return api.createPost({ channelId: r.channel_id, service: r.service, text, draft: settings.postMode === 'draft', images });
     });
     await execute(
       `UPDATE outreach_posts SET status = 'sent', buffer_post_id = $3, sent_as = $4, sent_by = $5, sent_at = now(), updated_at = now() WHERE project_id = $1 AND id = $2`,

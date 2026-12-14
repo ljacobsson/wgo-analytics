@@ -78,7 +78,7 @@ d('Outreach suggested posts (PostgreSQL)', async () => {
     uploads: [] as Array<{ organizationId: string; bytes: Uint8Array; filename: string; mime: string }> };
   OUT.seam.api = (): BufferApi => ({
     async account() { return { id: 'acc1', email: 'social@pingis.test', name: 'Pingis', organizations: [{ id: 'org1', name: 'Pingis' }] }; },
-    async channels() { return [ch('li1', 'linkedin'), ch('x1', 'twitter'), ch('ig1', 'instagram')]; },
+    async channels() { return [ch('li1', 'linkedin'), ch('x1', 'twitter'), ch('yt1', 'youtube'), ch('ig1', 'instagram')]; },
     async createPost(input) {
       if (buffer.refuse) throw new HttpError(502, 'Buffer didn’t take the post: Channel posting limit reached');
       buffer.created.push(input);
@@ -131,14 +131,14 @@ d('Outreach suggested posts (PostgreSQL)', async () => {
   });
   afterAll(async () => { await closeDb(); });
 
-  it('needs Buffer and a channel that takes text posts', async () => {
+  it('needs Buffer and a channel outreach writes for', async () => {
     expect((await call('POST', posts('suggest'))).status).toBe(409);
     await call('PUT', `/api/projects/${pid}/outreach/buffer`, { apiKey: 'buf_live_key_1234' });
-    await call('PATCH', `/api/projects/${pid}/outreach`, { channelIds: ['ig1'] });
+    await call('PATCH', `/api/projects/${pid}/outreach`, { channelIds: ['yt1'] });
     const r = await call('POST', posts('suggest'));
     expect(r.status).toBe(409);
-    expect(r.body.error).toMatch(/takes text posts/);
-    await call('PATCH', `/api/projects/${pid}/outreach`, { channelIds: ['li1', 'x1', 'ig1'] });
+    expect(r.body.error).toMatch(/channel outreach writes for/);
+    await call('PATCH', `/api/projects/${pid}/outreach`, { channelIds: ['li1', 'x1', 'yt1'] });
     const st = await call<OutreachPostsState>('GET', posts(), undefined, MEMBER);
     expect(st.body).toMatchObject({ latest: null, posts: [], findings: 2, sources: { ai_search: 2, google_search: 0, google_ads: 0 }, channels: 2 });
   });
@@ -166,7 +166,7 @@ d('Outreach suggested posts (PostgreSQL)', async () => {
                 { channelId: 'li1', text: 'Looking for a table tennis club in Stockholm? Our club finder lists every club with times for beginners.' },
                 { channelId: 'x1', text: 'Where to play table tennis in Stockholm: every club, with beginner times.' },
                 { channelId: 'x1', text: 'A second post for the same channel is dropped.' },
-                { channelId: 'ig1', text: 'Instagram needs an image, so this is dropped.' },
+                { channelId: 'yt1', text: 'YouTube takes videos, so this is dropped.' },
               ],
             },
             {
@@ -190,7 +190,7 @@ d('Outreach suggested posts (PostgreSQL)', async () => {
     expect(sent).not.toContain('robots.txt'); // not a topic
     expect(sent).not.toContain('shoes'); // dismissed
     expect(sent).toMatch(/"network": "LinkedIn"/);
-    expect(sent).not.toMatch(/"network": "Instagram"/);
+    expect(sent).not.toMatch(/"network": "YouTube"/);
 
     const st = (await call<OutreachPostsState>('GET', posts())).body;
     expect(st.latest).toMatchObject({ status: 'done', posts: 2, dropped: 5, findings: 2 });
@@ -199,7 +199,7 @@ d('Outreach suggested posts (PostgreSQL)', async () => {
     expect(st.posts.map((p) => p.channelId).sort()).toEqual(['li1', 'x1']);
     const li = st.posts.find((p) => p.channelId === 'li1')!;
     expect(li).toMatchObject({ status: 'open', service: 'linkedin', angle: 'Where to play in Stockholm', finding: { id: coverage, path: '/', source: 'ai_search' }, maxLength: 3000 });
-    expect(li.link).toBe('https://pingis.test/?utm_source=linkedin&utm_medium=social&utm_campaign=wgo-outreach'); // an unknown path falls back to the finding's
+    expect(li.link).toBe(`https://pingis.test/?utm_source=linkedin&utm_medium=social&utm_campaign=wgo-outreach&utm_content=${li.id.slice(0, 8)}`); // an unknown path falls back to the finding's
     const x = st.posts.find((p) => p.channelId === 'x1')!;
     expect(x.linkLength).toBe(25); // X counts a link as 23, plus the blank line
     expect(x.suggestionId).toBe(li.suggestionId);
@@ -219,7 +219,7 @@ d('Outreach suggested posts (PostgreSQL)', async () => {
     const s1 = await call<OutreachPost>('POST', posts(`${li.id}/send`));
     expect(s1.status, JSON.stringify(s1.body)).toBe(200);
     expect(s1.body).toMatchObject({ status: 'sent', bufferPostId: 'bp_1', sentAs: 'draft', sentBy: OWNER });
-    expect(buffer.created[0]).toEqual({ channelId: 'li1', draft: true, text: `Find a table tennis club in Stockholm, with beginner times.\n\n${li.link}`, images: [] });
+    expect(buffer.created[0]).toEqual({ channelId: 'li1', service: 'linkedin', draft: true, text: `Find a table tennis club in Stockholm, with beginner times.\n\n${li.link}`, images: [] });
     expect((await call('POST', posts(`${li.id}/send`))).status).toBe(409); // once only
     expect((await call('PATCH', posts(li.id), { text: 'Too late' })).status).toBe(409);
 
@@ -280,7 +280,7 @@ d('Outreach suggested posts (PostgreSQL)', async () => {
     const st = (await call<OutreachPostsState>('GET', posts())).body;
     expect(st.latest).toMatchObject({ trigger: 'auto', requestedBy: null, status: 'done', posts: 1 });
     expect(st.posts.find((p) => p.finding?.id === uncited)).toMatchObject({ status: 'sent', sentAs: 'queue', sentBy: null });
-    expect(buffer.created.slice(before)).toEqual([{ channelId: 'li1', draft: false, text: expect.stringContaining('updated every week'), images: [] }]);
+    expect(buffer.created.slice(before)).toEqual([{ channelId: 'li1', service: 'linkedin', draft: false, text: expect.stringContaining('updated every week'), images: [] }]);
     expect(await OUTP.afterAiSearchCheck(pid, { model: script })).toBe('no findings');
   });
 
@@ -464,5 +464,16 @@ d('Outreach suggested posts (PostgreSQL)', async () => {
     await call('POST', posts(`${li.id}/send`));
     expect(buffer.uploads).toHaveLength(before);
     expect(buffer.created.at(-1)).toMatchObject({ channelId: 'li1', images: [] });
+
+    // Instagram: no link (captions can't have one), and no post without a picture
+    await call('PATCH', `/api/projects/${pid}/outreach`, { channelIds: ['li1', 'x1', 'ig1'] });
+    const [ig] = await OUTP.writeOwnPosts(pid, OWNER, { posts: [{ channel: 'instagram', text: 'The rules of table tennis, in five pictures. Which one surprised you? #tabletennis #pingis' }] });
+    expect(ig).toMatchObject({ service: 'instagram', link: null, linkLength: 0, maxLength: 2200 });
+    const bare = await call('POST', posts(`${ig.id}/send`));
+    expect(bare.status).toBe(409);
+    expect(bare.body.error).toMatch(/Instagram takes no posts without a picture/);
+    await call('PUT', posts(`${ig.id}/image`), { data: `data:image/png;base64,${png.toString('base64')}`, alt: 'The rules poster' });
+    expect((await call('POST', posts(`${ig.id}/send`))).status).toBe(200);
+    expect(buffer.created.at(-1)).toMatchObject({ channelId: 'ig1', service: 'instagram', text: expect.not.stringContaining('http'), images: [{ altText: 'The rules poster' }] });
   });
 });

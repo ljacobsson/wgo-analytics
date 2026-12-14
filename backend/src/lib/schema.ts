@@ -1244,4 +1244,7 @@ export const SCHEMA_STATEMENTS: string[] = [
   `ALTER TABLE outreach_posts ADD COLUMN IF NOT EXISTS image_status text`,
   `ALTER TABLE outreach_posts ADD COLUMN IF NOT EXISTS image_error text`,
   `ALTER TABLE outreach_posts ADD COLUMN IF NOT EXISTS image_request jsonb`,
+  // what a sent post's link brought to the site (lib/outreachStats.ts), the highest counts seen, so they outlive raw
+  // retention: {visits, bounced, goals: {goalId: sessions}}
+  `ALTER TABLE outreach_posts ADD COLUMN IF NOT EXISTS site jsonb`,
 ];

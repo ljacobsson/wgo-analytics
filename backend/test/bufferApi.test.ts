@@ -55,6 +55,19 @@ describe('Buffer API', () => {
     expect(query).toContain('assets: [{ image: { id: "as_1", metadata: { altText: "A \\"card\\" with a lamp" } } }]');
   });
 
+  it('gives Facebook, Instagram and Google Business Profile posts the post type Buffer needs; others none', async () => {
+    const queries: string[] = [];
+    const api = bufferApi('k_12345678', async (_url, init) => {
+      queries.push(JSON.parse(String(init!.body)).query);
+      return reply(200, { data: { createPost: { post: { id: 'p' } } } });
+    });
+    for (const service of ['facebook', 'Instagram', 'googlebusiness', 'linkedin']) await api.createPost({ channelId: 'ch1', service, text: 'Hi', draft: false, images: [{ id: 'as_1', altText: 'x' }] });
+    expect(queries[0]).toContain('}], metadata: { facebook: { type: post } } })');
+    expect(queries[1]).toContain('metadata: { instagram: { type: post, shouldShareToFeed: true } }');
+    expect(queries[2]).toContain('metadata: { google: { type: whats_new } }');
+    expect(queries[3]).not.toContain('}], metadata:');
+  });
+
   it('uploads an image with the tus headers, polls while Buffer processes it, and explains a key without the scope', async () => {
     vi.useFakeTimers();
     const calls: Array<{ url: string; init: RequestInit }> = [];

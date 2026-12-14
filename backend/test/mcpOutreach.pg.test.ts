@@ -149,27 +149,19 @@ d('MCP outreach tools (PostgreSQL)', async () => {
     expect(created).toHaveLength(0);
     const sent = await callTool('send_outreach_post', { projectId: pid, postId, confirm: true });
     expect(sent.json).toMatchObject({ status: 'sent', sentAs: 'queue', sentBy: OWNER });
-    expect(created).toEqual([{ channelId: 'li1', draft: false, text: expect.stringContaining('Warm light for reading'), images: [] }]);
+    expect(created).toEqual([{ channelId: 'li1', service: 'linkedin', draft: false, text: expect.stringContaining('Warm light for reading'), images: [] }]);
     expect((await callTool('dismiss_outreach_post', { projectId: pid, postId })).isError).toBe(true); // sent already
+
+    // how it did: WGO's own data, by the link's tag (no visits yet)
+    const perf = await callTool('get_outreach_performance', { projectId: pid }, MEMBER);
+    expect(perf.isError, perf.text).toBe(false);
+    expect(perf.json.posts).toEqual([expect.objectContaining({ id: postId, service: 'linkedin', visits: 0, bounced: 0, matched: 'link', sentAs: 'queue' })]);
   });
 
-  it('the post builder: pages, angles and posts for one, through MCP', async () => {
+  it('pages to link to through MCP; WGO\'s own writer (angles, posts from a brief) isn\'t offered: the assistant writes', async () => {
     const pages = await callTool('list_outreach_pages', { projectId: pid }, MEMBER);
     expect(pages.isError, pages.text).toBe(false);
     expect(pages.json).toMatchObject({ origin: 'https://shop.test', days: 28 });
-
-    expect((await callTool('suggest_outreach_angles', { projectId: pid, paths: ['lamps'] }, MEMBER)).isError).toBe(true); // not a path
-    const a = await callTool('suggest_outreach_angles', { projectId: pid, paths: ['/lamps'], goal: 'teach', language: 'de' }, MEMBER);
-    expect(a.isError, a.text).toBe(false);
-    expect(a.json).toMatchObject({ kind: 'angles', status: 'queued', brief: { paths: ['/lamps'], goal: 'teach', channelIds: ['li1'], language: 'de' } });
-    await OUTP.runBatch(pid, a.json.id, { model: () => new ScriptedModel({ angles: [{ title: 'Light for long evenings', hook: 'Evenings are long. Read in comfort.', why: 'Winter.', paths: ['/lamps'] }] }) });
-    const done = await callTool('list_outreach_posts', { projectId: pid, batchId: a.json.id }, MEMBER);
-    expect(done.json.angles).toEqual([expect.objectContaining({ title: 'Light for long evenings', paths: ['/lamps'] })]);
-
-    const w = await callTool('write_outreach_posts', { projectId: pid, paths: ['/lamps'], angle: { title: 'Light for long evenings', hook: 'Evenings are long.' } }, MEMBER);
-    expect(w.isError, w.text).toBe(false);
-    expect(w.json).toMatchObject({ kind: 'compose', status: 'queued', brief: { language: null } }); // left out: the project's (automatic)
-    expect((await callTool('write_outreach_posts', { projectId: pid, paths: ['/lamps'] }, MEMBER)).isError).toBe(true); // one at a time, and no angle or notes
   });
 
   it('an assistant writes a post itself (owners), and gives it a picture: a photo from a URL, a drawing it wrote, or none', async () => {
@@ -198,7 +190,7 @@ d('MCP outreach tools (PostgreSQL)', async () => {
       expect(c.isError, c.text).toBe(false);
       const [post] = c.json.posts;
       expect(post).toMatchObject({ status: 'open', channel: 'li1', service: 'linkedin', angle: 'Capitals quiz: Ljubljana', from: null, image: null, text: TEXT,
-        link: 'https://shop.test/lamps?utm_source=linkedin&utm_medium=social&utm_campaign=wgo-outreach', rationale: `Written with an AI assistant for ${OWNER}.` });
+        link: `https://shop.test/lamps?utm_source=linkedin&utm_medium=social&utm_campaign=wgo-outreach&utm_content=${post.id.slice(0, 8)}`, rationale: `Written with an AI assistant for ${OWNER}.` });
       const latest = (await callTool('list_outreach_posts', { projectId: pid })).json.latest;
       expect(latest).toMatchObject({ kind: 'compose', status: 'done', posts: 1, model: null, costUsd: 0 }); // no model: not a batch of the day's 10
 
@@ -219,6 +211,7 @@ d('MCP outreach tools (PostgreSQL)', async () => {
 
       // a drawing it wrote: checked, then made in the background
       expect((await img({ kind: 'drawing', svg: '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>' })).text).toMatch(/The SVG can’t be shown/);
+      expect((await img({ kind: 'drawing', ask: 'A map of Europe' })).text).toMatch(/Give the drawing as svg/); // WGO's model never draws for an assistant
       const drawn = await img({ kind: 'drawing', svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 675"><text class="heading" font-size="60" x="80" y="200">Which capital?</text></svg>', alt: 'Which capital?' });
       expect(drawn.json).toMatchObject({ imageStatus: 'rendering', image: { kind: 'upload' } }); // the photo stays until the drawing is done
       await execute(`UPDATE outreach_posts SET image_status = NULL WHERE id = $1`, [post.id]); // (no browser here)
