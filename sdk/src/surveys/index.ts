@@ -1,6 +1,6 @@
 import type { Client } from '../client'
 import type { PublicSurvey, SurveyAnswer, WireEvent } from '../types'
-import { ls, memoryStore, on, uuid } from '../util'
+import { ls, memoryStore, on, pagePath, uuid } from '../util'
 import { matches } from './match'
 import { render } from './render'
 
@@ -51,14 +51,14 @@ export function start(cl: Client): () => void {
   const armed = new Map<string, () => void>()
   /** surveys already shown on the current page (also `always` ones: once per page view) */
   const shownHere = new Set<string>()
-  let lastPath = location.pathname
+  let lastPath = pagePath()
   /** bumped on every navigation, so late timers of the previous page do nothing */
   let page = 0
 
   const track = (name: string, s: PublicSurvey) => cl.track(name, { survey_id: s.id, survey_name: s.name })
 
   const post = (s: PublicSurvey, ans: Record<string, SurveyAnswer>) => {
-    const body = JSON.stringify({ k, id: s.id, r: uuid(), a: cl.session.aid, s: cl.session.peek(), u: cl.session.uid, path: location.pathname, ans })
+    const body = JSON.stringify({ k, id: s.id, r: uuid(), a: cl.session.aid, s: cl.session.peek(), u: cl.session.uid, path: pagePath(), ans })
     // text/plain: no CORS preflight. keepalive: the visitor may navigate away right after submitting.
     const send = (n: number): void => {
       fetch(`${ep}/surveys/respond`, { method: 'POST', body, keepalive: true, headers: { 'content-type': 'text/plain' } })
@@ -109,7 +109,7 @@ export function start(cl: Client): () => void {
     const seen = read()
     const sid = cl.session.peek()
     for (const s of list) {
-      if (shownHere.has(s.id) || armed.has(s.id) || !allowed(s, seen, sid) || !pathMatches(s.targeting.paths, location.pathname)) continue
+      if (shownHere.has(s.id) || armed.has(s.id) || !allowed(s, seen, sid) || !pathMatches(s.targeting.paths, pagePath())) continue
       arm(s)
     }
   }
@@ -149,8 +149,8 @@ export function start(cl: Client): () => void {
 
   /** a new page (SPA navigation): pending surveys start over, floating ones that are open stay */
   const navigate = () => {
-    if (location.pathname === lastPath) return
-    lastPath = location.pathname
+    if (pagePath() === lastPath) return
+    lastPath = pagePath()
     page++
     pending.forEach((f) => f())
     pending = []
@@ -172,7 +172,7 @@ export function start(cl: Client): () => void {
   }
   cl.subs.push(onEvent)
   // events from before this script loaded (same page only)
-  for (const e of cl.ev ?? []) if (e.path === location.pathname) onEvent(e)
+  for (const e of cl.ev ?? []) if (e.path === pagePath()) onEvent(e)
   cl.ev = undefined
   const offPop = on(window, 'popstate', () => setTimeout(navigate, 0))
 

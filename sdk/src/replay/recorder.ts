@@ -2,7 +2,7 @@ import type { ReplayHost, ReplayTrigger, WireEvent } from '../types'
 import { Transport } from '../transport'
 import { selector } from '../selector'
 import { labelOf, TARGET } from '../capture/clicks'
-import { ls, memoryStore, on, uuid } from '../util'
+import { ls, memoryStore, on, pagePath, uuid } from '../util'
 import { serialize, type Snapshot } from './serialize'
 import { unit } from './sample'
 
@@ -147,7 +147,7 @@ export function start(h: ReplayHost): () => void {
 
   const send = (c: Chunk) => {
     const ev = {
-      id: uuid(), t: 'replay', ts: c.ts, s: sid, url: h.clean(location.href), path: location.pathname,
+      id: uuid(), t: 'replay', ts: c.ts, s: sid, url: h.clean(location.href), path: pagePath(),
       d: { p: pageId, q: seq++, dur: c.last, r: c.r },
     } as unknown as WireEvent
     if (c.css) cssOf.set(ev, c.css)
@@ -421,7 +421,7 @@ export function start(h: ReplayHost): () => void {
   if (!granted && sampled) {
     const t = setTimeout(() => void ask('sample'), MIN_SESSION_MS)
     stops.push(() => clearTimeout(t))
-  } else if (!granted) trigger(eventTrigger(trg, { t: 'pageview', path: location.pathname }))
+  } else if (!granted) trigger(eventTrigger(trg, { t: 'pageview', path: pagePath() }))
   log('recording', granted ? 'live' : sampled ? `sampled, asking for a slot in ${MIN_SESSION_MS / 1000} s` : 'buffered until a trigger matches')
   return stop
 }

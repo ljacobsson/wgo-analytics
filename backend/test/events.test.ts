@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Watch } from '../src/contract';
 import { buildInsert } from '../src/lib/db';
-import { errorFingerprint, EVENT_COLUMNS, eventRowValues, normalizeBatch, normalizeRoute, toApiEvent, type WireBatch } from '../src/lib/events';
+import { errorFingerprint, EVENT_COLUMNS, eventRowValues, normalizeBatch, normalizeRoute, pagePath, toApiEvent, type WireBatch } from '../src/lib/events';
 import { chunkBySize, selectForConnection } from '../src/lib/live';
 import { matchesWatch, sanitizeWatches } from '../src/lib/match';
 import { parseUserAgent } from '../src/lib/ua';
@@ -99,6 +99,27 @@ describe('normalizeBatch', () => {
     const api = toApiEvent(row);
     expect(api).toMatchObject({ type: 'click', selector: 'a', elementText: 'Home', sessionId: 'sess-1', ts: new Date(NOW - 1000).toISOString() });
     expect(eventRowValues(row)).toHaveLength(EVENT_COLUMNS.length);
+  });
+});
+
+describe('pagePath', () => {
+  it('adds the URL\'s hash route to a bare pathname (SDKs from before hash routes)', () => {
+    expect(pagePath('/', 'https://app.test/#/pricing')).toBe('/#/pricing');
+    expect(pagePath('/app/', 'https://app.test/app/#/checkout?step=2')).toBe('/app/#/checkout');
+    expect(pagePath(null, 'https://app.test/#/checkout')).toBe('/#/checkout');
+  });
+
+  it('leaves plain anchors, paths with their route and rewritten paths alone', () => {
+    expect(pagePath('/docs', 'https://app.test/docs#install')).toBe('/docs');
+    expect(pagePath('/#/pricing', 'https://app.test/#/pricing')).toBe('/#/pricing');
+    expect(pagePath('/pricing', 'https://app.test/#/pricing')).toBe('/pricing'); // beforeSend chose it
+    expect(pagePath('/cart', 'not a url')).toBe('/cart');
+    expect(pagePath(null, 'not a url')).toBeNull();
+  });
+
+  it('is what normalizeBatch stores', () => {
+    const [r] = normalizeBatch(PID, batch([{ ...base, id: 'p', t: 'pageview', url: 'https://shop.test/#/checkout', path: '/' }]), NOW);
+    expect(r.path).toBe('/#/checkout');
   });
 });
 

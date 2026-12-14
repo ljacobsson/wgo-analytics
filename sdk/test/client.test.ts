@@ -198,8 +198,22 @@ describe('pageviews', () => {
     window.dispatchEvent(new PopStateEvent('popstate'))
     await vi.advanceTimersByTimeAsync(0)
     await A.flush()
-    expect(eventsOf(f).filter((e) => e.t === 'pageview').map((e) => e.path)).toEqual(['/start', '/a', '/a', '/a'])
+    expect(eventsOf(f).filter((e) => e.t === 'pageview').map((e) => e.path)).toEqual(['/start', '/a', '/a', '/a#/route'])
     expect(eventsOf(f).filter((e) => e.t === 'scroll')).toHaveLength(3) // one for each page left
+  })
+
+  it('tells hash-routed pages apart by their route, without its query string', async () => {
+    const f = mockFetch()
+    history.replaceState(null, '', '/#/pricing')
+    A.init(cfg({ autocapture: on }))
+    location.hash = '#/checkout?token=secret'
+    await vi.advanceTimersByTimeAsync(0)
+    A.track('paid')
+    await A.flush()
+    const evs = eventsOf(f)
+    expect(evs.filter((e) => e.t === 'pageview').map((e) => e.path)).toEqual(['/#/pricing', '/#/checkout'])
+    expect(evs.find((e) => e.t === 'custom')!.path).toBe('/#/checkout')
+    expect(JSON.stringify(evs)).not.toContain('secret') // the route's query string is stripped from URLs too
   })
 
   it('sends the campaign of a landing URL, without the rest of its query string', async () => {

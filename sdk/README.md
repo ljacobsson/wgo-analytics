@@ -222,7 +222,7 @@ already makes on each page load (`GET <endpoint>/replay/config`) says so, and th
 * A floating survey can start as a slim bar with just the current question, which the visitor taps to open. By default
   it does on phones (screens up to 640px wide); a survey can set it to always or never. The expanded card has a button
   to shrink it back, and answers given so far are kept.
-* **Targeting**: path globs (`/pricing`, `/docs/*`; none means every page), and any of a delay in seconds, a scroll depth
+* **Targeting**: path globs (`/pricing`, `/docs/*`, `/#/checkout` in a hash-routed app; none means every page), and any of a delay in seconds, a scroll depth
   and an event trigger. All the conditions that are set must be met on the same page. Single-page app navigations
   start over.
 * An **event trigger** is a set of event filters, like the dashboard's filter bar, that one of the SDK's events on the
@@ -292,7 +292,8 @@ interface WireEvent {
   ts: number                // ms epoch when it happened
   s: string                 // session id
   u?: string                // user id, once identified
-  url: string; path: string; title?: string
+  url: string; title?: string
+  path: string              // pathname, plus the hash route without its query in hash-routed apps: /#/pricing
   ref?: string              // pageview only
   d?: Record<string, unknown>
 }
@@ -312,7 +313,7 @@ Per-type `d`:
 
 For SPA navigations `ref` is the previous page URL; for the initial pageview it is `document.referrer`.
 
-With `pageviews` autocapture, each pageview also gets a `scroll` event when the visitor leaves it (SPA navigation) or hides the page, and another on a later hide only if they scrolled further. It carries the pageview's session, user, URL, path and title, and doesn't count as activity, so it never starts a new session. All URLs have their query string stripped unless `captureQueryParams` is on.
+With `pageviews` autocapture, each pageview also gets a `scroll` event when the visitor leaves it (SPA navigation) or hides the page, and another on a later hide only if they scrolled further. It carries the pageview's session, user, URL, path and title, and doesn't count as activity, so it never starts a new session. All URLs have their query string stripped unless `captureQueryParams` is on, a hash route's (`#/checkout?token=…`) too. A hash route (`#/pricing`, `#/checkout`) is a page of its own: navigating to one is a pageview, and its path is `/#/pricing`. A plain `#anchor` stays part of the page it's on.
 
 Types are exported from the package (`WireEvent`, `Batch`, `Ctx`, `Config`, ...).
 

@@ -168,7 +168,7 @@ export function normalizeBatch(projectId: string, batch: WireBatch, receivedAt =
       anon_id: str(batch.a, 64),
       user_id: str(e.u, 256),
       url: str(e.url),
-      path: str(e.path, 1024) ?? safePath(e.url),
+      path: pagePath(str(e.path, 1024), e.url),
       title: str(e.title, 512),
       referrer: e.t === 'pageview' ? str(e.ref) : null,
       selector: null, element_text: null, element_tag: null, track_name: null,
@@ -228,12 +228,21 @@ export function eventTime(ts: unknown, skew: number, receivedAt: number): number
   return t > receivedAt + MAX_FUTURE_SKEW_MS || t < receivedAt - MAX_AGE_MS ? receivedAt : t;
 }
 
-function safePath(url: unknown): string | null {
+/**
+ * The event's path, with the URL's hash route (`/#/pricing`) when the page has one: hash-routed apps keep every
+ * page at the same pathname. SDKs from before hash routes sent the bare pathname, so it's added here when the sent
+ * path is just the URL's pathname; a path rewritten by beforeSend, or one already with its route, stays as it is.
+ */
+export function pagePath(path: string | null, url: unknown): string | null {
+  let u: URL;
   try {
-    return new URL(String(url)).pathname;
+    u = new URL(String(url));
   } catch {
-    return null;
+    return path;
   }
+  const route = u.hash.startsWith('#/') ? u.hash.replace(/\?.*/, '') : '';
+  if (path === null) return (u.pathname + route).slice(0, 1024);
+  return route && path === u.pathname ? (path + route).slice(0, 1024) : path;
 }
 
 /**

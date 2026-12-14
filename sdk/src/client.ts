@@ -9,7 +9,7 @@ import { startHttp } from './capture/http'
 import { startPageviews } from './capture/pageviews'
 import { startVitals } from './capture/vitals'
 import { bearer, findIdentity, jwtIdentity } from './identity'
-import { ls, matchesAny, memoryStore, on, uuid } from './util'
+import { ls, matchesAny, memoryStore, on, pagePath, uuid } from './util'
 import { unit } from './replay/sample'
 import { campaignOf } from './campaign'
 
@@ -195,7 +195,7 @@ export class Client {
 
   /** @internal */
   clean(u: string): string {
-    return this.cfg.captureQueryParams ? u : u.replace(/\?[^#]*/, '')
+    return this.cfg.captureQueryParams ? u : u.replace(/\?[^#]*/g, '') // a hash route's query (#/checkout?token=...) too
   }
 
   emit(t: EventType, d?: object, o: EmitOpts = {}): WireEvent | null {
@@ -205,7 +205,7 @@ export class Client {
       const of = o.of
       const s = of ? { id: of.s, sampled: true } : this.session.touch()
       if (!s.sampled) return null
-      let e: WireEvent = { id: uuid(), t, ts: Date.now(), s: s.id, url: of ? of.url : this.clean(location.href), path: of ? of.path : location.pathname }
+      let e: WireEvent = { id: uuid(), t, ts: Date.now(), s: s.id, url: of ? of.url : this.clean(location.href), path: of ? of.path : pagePath() }
       const u = of ? of.u : this.session.uid
       if (u) e.u = u
       const title = of ? of.title : document.title

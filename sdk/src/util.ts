@@ -52,3 +52,12 @@ export function on(t: EventTarget, type: string, fn: (e: any) => void, capture: 
 export const absUrl = (u: string): string => {
   try { return new URL(u, location.href).href } catch { return u }
 }
+
+/**
+ * A hash route (`#/pricing`, `#/checkout`) without its query string, or '' when the hash is none or a plain
+ * `#anchor`. Hash-routed apps keep every page at the same pathname, so this is what tells their pages apart.
+ */
+export const hashRoute = (hash: string): string => (hash.startsWith('#/') ? hash.replace(/\?.*/, '') : '')
+
+/** The page's path as events carry it: the pathname plus its hash route, e.g. `/#/pricing`. */
+export const pagePath = (): string => location.pathname + hashRoute(location.hash)
