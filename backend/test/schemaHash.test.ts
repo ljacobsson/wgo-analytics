@@ -36,6 +36,7 @@ const RECORDED: Record<string, string> = {
   '2026-12-13-1': '99c2f4bcbcd23df4',
   '2026-12-14-1': 'b974d9138c4d7835',
   '2026-12-14-2': '16a3547aefc6fcd8',
+  '2026-12-14-3': 'ab63146f649e4335',
 };
 
 describe('schema migration', () => {

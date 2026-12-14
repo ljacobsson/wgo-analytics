@@ -1,6 +1,10 @@
 import type { APIGatewayProxyEventV2, APIGatewayProxyResultV2 } from 'aws-lambda';
 import { getDashboard, tileData } from '../lib/dashboards';
+import { demoState } from '../lib/demos';
+import { buildReport } from '../lib/demo/report';
+import { publishedFor } from '../lib/demo/publish';
 import { authenticateKiosk, kioskState } from '../lib/kiosks';
+import { getRecording, listRecordings } from '../lib/recordings';
 import { handleError, header, HttpError, json } from '../lib/http';
 import { READ_ROUTES } from '../lib/readRoutes';
 
@@ -12,6 +16,8 @@ import { READ_ROUTES } from '../lib/readRoutes';
  *   GET /kiosk/v1/{stats|clicks|pages|…}[/…]     same as /api/projects/{pid}/… for the kiosk's project
  *   GET /kiosk/v1/dashboards/{id}                a custom dashboard of the kiosk's project
  *   GET /kiosk/v1/dashboards/{id}/tiles/{tileId}/data   the result of one of its SQL tiles
+ *
+ * An Instant Demo's token (lib/demos.ts) also reads GET /kiosk/v1/demo and the recordings, and synthetic traffic.
  */
 export function kioskToken(event: APIGatewayProxyEventV2): string | undefined {
   return header(event, 'authorization')?.match(/^Bearer\s+(\S+)$/i)?.[1];
@@ -23,10 +29,19 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     const auth = await authenticateKiosk(kioskToken(event));
     const [k, v, resource, ...rest] = event.rawPath.split('/').filter(Boolean);
     if (k !== 'kiosk' || v !== 'v1' || !resource) throw new HttpError(404, 'Not found');
-    const q = event.queryStringParameters ?? {};
+    // an Instant Demo holds only synthetic traffic, which analytics leave out unless asked: always ask
+    const q = auth.demo ? { ...event.queryStringParameters, bots: '1' } : event.queryStringParameters ?? {};
 
     let result: unknown;
-    if (resource === 'state' && !rest.length) result = await kioskState(auth, q);
+    if (auth.demo && resource === 'demo' && !rest.length) result = await demoState(auth.projectId);
+    else if (auth.demo && resource === 'demo' && rest.length === 1 && rest[0] === 'report') {
+      const [report, published] = await Promise.all([buildReport(auth.projectId), publishedFor(auth.projectId)]);
+      result = { ...report, published };
+    }
+    // recordings are never on kiosks (a wall display of real visitors' sessions), but a demo's are its point
+    else if (auth.demo && resource === 'recordings' && !rest.length) result = await listRecordings(auth.projectId, q);
+    else if (auth.demo && resource === 'recordings' && rest.length === 1) result = await getRecording(auth.projectId, rest[0], q);
+    else if (resource === 'state' && !rest.length) result = await kioskState(auth, q);
     else if (resource === 'dashboards' && rest.length === 1) result = await getDashboard(auth.projectId, rest[0]);
     else if (resource === 'dashboards' && rest.length === 4 && rest[1] === 'tiles' && rest[3] === 'data') result = await tileData(auth.projectId, rest[0], rest[2], q);
     else if (Object.hasOwn(READ_ROUTES, resource)) result = await READ_ROUTES[resource](auth.projectId, q, rest);

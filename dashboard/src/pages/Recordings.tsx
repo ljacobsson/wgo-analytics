@@ -12,6 +12,7 @@ import { Button, Card, Dialog, EmptyState, ErrorState, Field, Mono, Skeleton, Sw
 import { fmtClock } from '../replay/Player';
 import { RowsSkeleton, TableHead } from './common';
 import { TrafficMenu } from '../ui/FilterBar';
+import { isDemo } from '../lib/demo';
 
 const TRIGGERS: Record<RecordingTriggerType, { label: string; placeholder: string; hint: string }> = {
   page: { label: 'Visits a page', placeholder: '/checkout*', hint: 'Path; * matches anything' },
@@ -213,7 +214,7 @@ function FilterBar({ params }: { params: Route['params'] }) {
         {toggle(P.rage, 'With rage clicks')}
         {toggle(P.users, 'Logged-in users')}
         <span title="Recordings in which the visitor never clicked, tapped, scrolled, typed or hovered anything: mostly tabs left open">{toggle(P.inactive, 'Include inactive')}</span>
-        <TrafficMenu heading="Include in the list" />
+        {!isDemo() && <TrafficMenu heading="Include in the list" />}
       </div>
       {active && (
         <button onClick={() => set(Object.fromEntries(Object.values(P).map((k) => [k, null])))} className="ml-auto inline-flex items-center gap-1 text-[12px] text-muted hover:text-fg cursor-pointer">
@@ -232,6 +233,7 @@ export function RecordingsPage() {
   const { project } = useProject();
   const { range } = useTime();
   const route = useRoute();
+  const demo = isDemo();
   const settings = useRecordingSettings(project.id);
   const paramsKey = route.params.toString();
   const filters = useMemo(() => filtersFrom(route.params), [paramsKey]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -245,7 +247,8 @@ export function RecordingsPage() {
 
   return (
     <div className="space-y-4">
-      <Card className="flex flex-wrap items-center gap-4 px-4 py-4 sm:px-5">
+      {/* recording settings belong to the project's owner; a demo has none to show */}
+      {!demo && <Card className="flex flex-wrap items-center gap-4 px-4 py-4 sm:px-5">
         <div className="hidden h-10 w-10 shrink-0 sm:grid place-items-center rounded-xl border border-line bg-[var(--raised)] text-accent"><MonitorPlay size={19} /></div>
         <div className="min-w-[220px] flex-1">
           {!s ? <><Skeleton className="h-4 w-72" /><Skeleton className="mt-2 h-3 w-96" /></> : s.settings.enabled ? (<>
@@ -262,7 +265,7 @@ export function RecordingsPage() {
           </>)}
         </div>
         {s && <Button variant={s.settings.enabled ? 'secondary' : 'primary'} onClick={() => setOpen(true)}><Settings2 size={14} />{s.settings.enabled ? 'Settings' : project.role === 'owner' ? 'Set up recording' : 'View settings'}</Button>}
-      </Card>
+      </Card>}
       {s && <SettingsDialog open={open} onClose={() => setOpen(false)} data={s} />}
 
       <Card className="overflow-hidden">
@@ -276,7 +279,7 @@ export function RecordingsPage() {
             <TableHead className={COLS} cols={['Started', ['Length', 'text-right'], 'Visitor', 'Entry page', ['Pages', 'text-right'], ['Clicks', 'text-right'], ['Errors', 'text-right'], 'Device', 'Recorded because']} />
             {list.isLoading ? <RowsSkeleton n={6} /> : list.isError ? <ErrorState error={list.error} retry={() => list.refetch()} /> : !rows.length ? (
               <EmptyState pinned icon={<MonitorPlay size={22} />} title={filtered ? 'No recordings match these filters' : 'No recordings in this time range'}>
-                {filtered ? (list.hasNextPage ? 'None among the newest recordings; load older ones below, or widen the filters.' : 'Try other filters or a longer time range.') : s?.settings.enabled ? 'Recordings show up here within a minute of a recorded session starting. Recordings in which the visitor did nothing are hidden unless you include inactive ones.' : 'Turn on session recording to start collecting them.'}
+                {filtered ? (list.hasNextPage ? 'None among the newest recordings; load older ones below, or widen the filters.' : 'Try other filters or a longer time range.') : s?.settings.enabled || demo ? 'Recordings show up here within a minute of a recorded session starting. Recordings in which the visitor did nothing are hidden unless you include inactive ones.' : 'Turn on session recording to start collecting them.'}
               </EmptyState>
             ) : rows.map((r) => (
               <button key={r.sessionId} onClick={() => watch(r.sessionId)}

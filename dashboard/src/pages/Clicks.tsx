@@ -3,6 +3,7 @@ import { clickLabel, shortSelector } from '../lib/events';
 import { Eye, MousePointerClick, Pencil, Search, Siren } from 'lucide-react';
 import { useClicks, useSetClickAlias } from '../api/hooks';
 import type { ClickRow } from '../api/contract';
+import { isDemo } from '../lib/demo';
 import { useProject } from '../lib/project';
 import { useTime } from '../lib/time';
 import { useLive } from '../live/store';
@@ -102,7 +103,7 @@ function TopClicks() {
         <div className="min-w-[960px]">
           <TableHead className={COLS} cols={['Element', 'Track name', 'Selector', ['Clicks', ''], ['Sessions', 'text-right'], ['Rage', 'text-right'], ['Last seen', 'text-right'], '']} />
           {isPending ? <RowsSkeleton /> : rows.length === 0 ? (
-            <EmptyState pinned icon={<MousePointerClick size={22} />} title={q ? 'No clicks match' : 'No clicks recorded'} action={!q && <Button variant="primary" onClick={() => navigate(pageHref(project.id, 'settings', route.params))}>Install the snippet</Button>}>Clicks are captured automatically once the SDK is on your site.</EmptyState>
+            <EmptyState pinned icon={<MousePointerClick size={22} />} title={q ? 'No clicks match' : 'No clicks recorded'} action={!q && !isDemo() && <Button variant="primary" onClick={() => navigate(pageHref(project.id, 'settings', route.params))}>Install the snippet</Button>}>Clicks are captured automatically once the SDK is on your site.</EmptyState>
           ) : rows.map((r) => (
             <div key={JSON.stringify([r.selector, r.elementText, r.trackName])} className={`group grid ${COLS} items-center gap-4 border-b border-line/60 px-4 py-2.5 text-[13px] transition-colors hover:bg-[var(--hl)]`}>
               <div className="flex min-w-0 items-center gap-1.5">

@@ -220,13 +220,21 @@ export const PROJECT_CONFIG_TABLES = [
  */
 export async function deleteProject(email: string, projectId: string): Promise<void> {
   const p = await requireOwner(email, projectId);
+  await removeProject(projectId, p.writeKey, email);
+}
+
+/**
+ * Deletes a project without an owner's say: what deleteProject does once the owner check passed, and what the
+ * maintenance job does to an Instant Demo project that expired (lib/demos.ts). `by` is recorded with the Buffer key.
+ */
+export async function removeProject(projectId: string, writeKey: string, by: string): Promise<void> {
   await query('INSERT INTO deleted_projects (id) VALUES ($1) ON CONFLICT (id) DO NOTHING', [projectId]);
   await query('DELETE FROM projects WHERE id = $1', [projectId]);
   const [buffer] = await query('SELECT 1 FROM buffer_connections WHERE project_id = $1', [projectId]);
   for (const table of PROJECT_CONFIG_TABLES) await query(`DELETE FROM ${table} WHERE project_id = $1`, [projectId]);
   // the project's Buffer API key (lib/outreach.ts); the project is already gone, so a failure here only leaves the secret
-  if (buffer) await putSecret(`buffer/${projectId}`, null, email).catch((err) => console.warn('deleteProject: could not delete the Buffer key', err));
-  keyCache.delete(p.writeKey);
+  if (buffer) await putSecret(`buffer/${projectId}`, null, by).catch((err) => console.warn('deleteProject: could not delete the Buffer key', err));
+  keyCache.delete(writeKey);
   forgetRetention(projectId);
 }
 

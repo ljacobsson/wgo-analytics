@@ -28,6 +28,8 @@ export interface SimulationOptions {
   /** development: the endpoint is on localhost, which the proxy otherwise refuses */
   trustEndpoint?: boolean;
   seed?: number;
+  /** waits between visits (tests make them instant) */
+  sleep?: (ms: number) => Promise<void>;
   onEvent?: (e: SimulationEvent) => void;
   /** the SDK (dist/wgo.js); by default fetched from the endpoint, so it's the version the endpoint serves */
   sdkSource?: string;
@@ -47,8 +49,12 @@ export interface SimulationResult {
   error: string | null;
 }
 
-const DEFAULT_DURATION_MS = 75_000;
-const DEFAULT_MAX_BYTES = 80 * 1024 * 1024;
+export const DEFAULT_DURATION_MS = 90_000;
+const DEFAULT_MAX_BYTES = 200 * 1024 * 1024;
+/** A slot starts another visit only with this much time left, after a short pause, at most this many times. */
+const NEXT_VISIT_MIN_LEFT_MS = 12_000;
+const NEXT_VISIT_GAP_MS: [number, number] = [2_000, 8_000];
+const MAX_VISITS_PER_SLOT = 12;
 
 /** The start URL as the demo uses it: http(s), no credentials, default ports, no fragment. Null when it isn't one. */
 export function normalizeStartUrl(raw: string): URL | null {
@@ -102,11 +108,25 @@ export async function simulate(o: SimulationOptions): Promise<SimulationResult> 
     const seed = o.seed ?? randomInt(2 ** 31);
     const ids = o.visitors ?? DEFAULT_VISITORS;
     const b = browser;
-    out.visitors = await Promise.all(ids.map((id, i) => runVisitor(b, {
-      profile: PROFILES[id], startUrl: start.href, sdkSource, baseUa: launched.ua, infoUrl: o.infoUrl, allowed, deadline,
-      sdk: { writeKey: o.writeKey, endpoint: endpoint.origin, visitor: id, run: o.run },
-      rng: rng(seed + i * 7919), onEvent: emit,
-    })));
+    // Each profile is a slot that keeps visitors coming for the whole run: when one leaves, the next arrives (a
+    // new browser context, so a new session and user), until time runs out or the site turns it away.
+    const slot = async (id: ProfileId, i: number): Promise<VisitorResult[]> => {
+      const visits: VisitorResult[] = [];
+      for (let n = 0; n < MAX_VISITS_PER_SLOT; n++) {
+        const visitRng = rng(seed + i * 7919 + n * 104_729);
+        if (n > 0) await sleepFor(visitRng.between(...NEXT_VISIT_GAP_MS));
+        const v = await runVisitor(b, {
+          profile: PROFILES[id], startUrl: start.href, sdkSource, baseUa: launched.ua, infoUrl: o.infoUrl, allowed, deadline,
+          sdk: { writeKey: o.writeKey, endpoint: endpoint.origin, visitor: id, run: o.run },
+          rng: visitRng, onEvent: emit, sleep: o.sleep,
+        });
+        visits.push(v);
+        if (!nextVisit(v) || deadline - Date.now() < NEXT_VISIT_MIN_LEFT_MS || proxy.stats().overBudget) break;
+      }
+      return visits;
+    };
+    const sleepFor = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+    out.visitors = (await Promise.all(ids.map(slot))).flat();
     out.network = proxy.stats();
     emit({ type: 'network', bytes: out.network.bytes });
     const reached = out.visitors.some((v) => v.pages.some((p) => p.status > 0));
@@ -118,6 +138,12 @@ export async function simulate(o: SimulationOptions): Promise<SimulationResult> 
     await browser?.close().catch(() => undefined);
     await proxy.close().catch(() => undefined);
   }
+}
+
+/** Whether a slot sends another visitor after this one: only when the site let this one browse normally. */
+export function nextVisit(v: VisitorResult): boolean {
+  const browsed = v.pages.some((p) => p.status >= 200 && p.status < 400);
+  return browsed && (v.reason === 'done' || v.reason === 'slow' || v.reason === 'no-links');
 }
 
 async function fetchSdk(endpoint: URL): Promise<string> {

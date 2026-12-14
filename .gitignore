@@ -7,6 +7,7 @@ samconfig.toml
 .env
 .env.*
 deploy.env
+deploy.*.env
 slack-app-manifest.json
 .wgo-store/
 

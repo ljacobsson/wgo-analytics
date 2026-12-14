@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { ChevronsUpDown, Check, Plus, LayoutGrid, Search, RefreshCw, Sun, Moon, BookOpen, LogOut, PanelLeft, History, Menu, X, UserRound, ChevronDown } from 'lucide-react';
 import { LogoLockup, LogoMark } from '../ui/Logo';
@@ -27,6 +27,7 @@ import { recordVisit, useFrequentPages } from '../lib/frequentPages';
 import { useGuideState } from '../lib/getStarted';
 import { GetStartedNav } from '../pages/GetStarted';
 import { ROLES, pageForRole, setNavRole, useNavRole } from '../lib/navRoles';
+import { DemoCtx, isDemo, isDemoPage } from '../lib/demo';
 
 const DOCS_URL = 'https://wgo-analytics.com/docs/';
 
@@ -68,6 +69,18 @@ function ProjectSwitcher({ collapsed }: { collapsed: boolean }) {
           <button onClick={() => { setOpen(false); navigate('/new'); }} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] text-muted hover:bg-[var(--hl)] hover:text-fg cursor-pointer"><Plus size={14} />New project…</button>
         </div>
       )}
+    </div>
+  );
+}
+
+/** The demo project in the menu: its name and site, nothing to switch to. */
+function DemoProject({ collapsed }: { collapsed: boolean }) {
+  const { project } = useProject();
+  const host = useContext(DemoCtx)?.state?.host;
+  return (
+    <div title={collapsed ? project.name : undefined} className={cn('flex items-center gap-2.5 rounded-xl border border-line bg-[var(--hl)] p-2', collapsed && 'justify-center')}>
+      <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg grad-bg text-[12px] font-bold text-white">{project.name.slice(0, 1).toUpperCase()}</span>
+      {!collapsed && <span className="min-w-0 flex-1"><span className="block truncate text-[13px] font-medium">{project.name}</span><span className="block truncate text-[11px] text-faint">{host ?? 'Demo'}</span></span>}
     </div>
   );
 }
@@ -121,6 +134,8 @@ export function Shell({ page, children }: { page: string; children: ReactNode })
   const route = useRoute();
   const qc = useQueryClient();
   const collection = useCollection(project.id);
+  const demo = isDemo();
+  const demoRun = useContext(DemoCtx);
   const [theme, toggleTheme] = useTheme();
   const [cmdOpen, setCmdOpen] = useState(false);
   const [auto, setAuto] = useState(false);
@@ -149,6 +164,18 @@ export function Shell({ page, children }: { page: string; children: ReactNode })
   const refresh = () => { setTick((x) => x + 1); void qc.invalidateQueries(); };
   const timeCtx = useMemo(() => ({ range, refresh, auto, setAuto }), [range, auto]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // While the demo's visitors browse, the pages refetch every few seconds so their data shows up as it arrives. The
+  // recording being watched is left alone: reloading it would restart the player.
+  const demoActive = !!demoRun?.active;
+  useEffect(() => {
+    if (!demoActive) return;
+    const t = setInterval(() => {
+      setTick((x) => x + 1);
+      void qc.invalidateQueries({ predicate: (q) => q.queryKey[0] !== 'recording' && q.queryKey[0] !== 'demo-state' });
+    }, 5000);
+    return () => clearInterval(t);
+  }, [demoActive, qc]);
+
   // keyboard: cmd+k, g <key>
   useEffect(() => {
     let gAt = 0;
@@ -159,19 +186,19 @@ export function Shell({ page, children }: { page: string; children: ReactNode })
       if (e.key === 'g') { gAt = Date.now(); return; }
       if (gAt && Date.now() - gAt < 1200) {
         gAt = 0;
-        const target = e.key === 's' ? 'settings' : PAGES.find((p) => p.key === e.key)?.id;
-        if (target) navigate(pageHref(project.id, target, route.params));
+        const target = e.key === 's' && !demo ? 'settings' : PAGES.find((p) => p.key === e.key)?.id;
+        if (target && (!demo || isDemoPage(target))) navigate(pageHref(project.id, target, route.params));
       }
     };
     window.addEventListener('keydown', h); return () => window.removeEventListener('keydown', h);
   }, [project.id, paramsKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const title = page === 'settings' ? 'Settings' : page === 'get-started' ? 'Get started' : page === 'widget' ? 'Mobile widget' : page === 'kiosks' ? 'Kiosks' : page === 'costs' ? 'Costs' : page === 'fix-agent' ? 'GitHub Agent' : page === 'pull-requests' ? 'Pull requests' : page === 'agent-activity' ? 'Agent activity' : page === 'mcp' ? 'AI assistants (MCP)' : PAGES.find((p) => p.id === page)?.label ?? '';
+  const title = page === 'report' ? 'Website Experience Report' : page === 'settings' ? 'Settings' : page === 'get-started' ? 'Get started' : page === 'widget' ? 'Mobile widget' : page === 'kiosks' ? 'Kiosks' : page === 'costs' ? 'Costs' : page === 'fix-agent' ? 'GitHub Agent' : page === 'pull-requests' ? 'Pull requests' : page === 'agent-activity' ? 'Agent activity' : page === 'mcp' ? 'AI assistants (MCP)' : PAGES.find((p) => p.id === page)?.label ?? '';
   // Pages outside PAGES that sit in the "Connect" section, after Triggers.
   const connectExtras: [string, string][] = [['mcp', 'AI assistants (MCP)'], ['kiosks', 'Kiosks'], ['widget', 'Mobile widget']];
   // The GitHub Agent's pages, in their own section before Connect: what it did, its pull requests, its configuration
   // (admins see the configuration before it's on, to turn it on).
-  const agentOn = !!me.data?.features?.fixAgent;
+  const agentOn = !!me.data?.features?.fixAgent || demo;
   const agentItems: [string, string][] = [
     ...(agentOn ? [['agent-activity', 'Activity'], ['pull-requests', 'Pull requests']] as Array<[string, string]> : []),
     ...((agentOn || me.data?.admin) ? [['fix-agent', 'Configuration'] as [string, string]] : []),
@@ -180,22 +207,28 @@ export function Shell({ page, children }: { page: string; children: ReactNode })
     ...(g === 'Connect' && agentItems.length ? [{ group: 'Agents', items: agentItems }] : []),
     {
       group: g,
-      items: [...PAGES.filter((p) => p.group === g && (p.id !== 'site-review' || me.data?.features?.siteReview || me.data?.admin) && (p.id !== 'google-ads' || me.data?.features?.googleAds || me.data?.admin)).map((p) => [p.id, p.label] as [string, string]), ...(g === 'Connect' ? connectExtras : [])],
+      items: [...PAGES.filter((p) => p.group === g && (demo || p.id !== 'site-review' || me.data?.features?.siteReview || me.data?.admin) && (demo || p.id !== 'google-ads' || me.data?.features?.googleAds || me.data?.admin)).map((p) => [p.id, p.label] as [string, string]), ...(g === 'Connect' ? connectExtras : [])],
     },
   ]);
+  // a demo's Website Experience Report, right after the overview
+  if (demo) {
+    const home = allSections.find((x) => x.group === 'Home');
+    home?.items.splice(home.items.findIndex(([id]) => id === 'overview') + 1, 0, ['report', 'Experience report']);
+  }
   // The chosen role's pages only; the open page stays in the menu even when the role doesn't use it.
   const role = useNavRole();
   const sections = allSections
-    .map((s) => ({ ...s, items: s.items.filter(([id]) => id === page || pageForRole(id, role)) }))
+    .map((s) => ({ ...s, items: s.items.filter(([id]) => demo || id === page || pageForRole(id, role)) }))
     .filter((s) => s.items.length > 0);
   // The most visited menu items, repeated at the top of the menu (they stay in their own section too). Overview is
   // left out: it's where a project opens, so it would always be on top, and it's already first in the menu.
   useEffect(() => { if (page !== 'overview') recordVisit(page); }, [page]);
   const menuItems = sections.flatMap((s) => s.items);
   const frequentIds = useFrequentPages(menuItems.map(([id]) => id).filter((id) => id !== 'overview'));
-  const frequent = menuItems.filter(([id]) => frequentIds.includes(id));
+  // (not in a demo, where most of the menu is there to show what WGO has)
+  const frequent = demo ? [] : menuItems.filter(([id]) => frequentIds.includes(id));
   // Get started sits on top of the menu, highlighted, until every step is done or skipped; then next to Settings
-  const guideHandled = useGuideState(project.id).handled;
+  const guideHandled = useGuideState(project.id).handled || demo;
 
   // The menu's indicators: what's new on a page since it was last opened (opening it and leaving it mark it seen;
   // the open page shows none), and uptime checks that are down now.
@@ -215,7 +248,25 @@ export function Shell({ page, children }: { page: string; children: ReactNode })
   };
   const anyBadge = menuItems.some(([id]) => (badgeFor(id)?.n ?? 0) > 0);
 
-  const navItem = (id: string, label: string) => (
+  // A demo shows every page in the menu; the ones it doesn't include are greyed out and say so on hover (or tap).
+  const [lockedTip, setLockedTip] = useState<{ top: number; left: number; below: boolean } | null>(null);
+  const tipTimer = useRef<ReturnType<typeof setTimeout>>(undefined); // a tap's tooltip goes away by itself
+  const showLockedTip = (el: HTMLElement) => {
+    const r = el.getBoundingClientRect();
+    // beside the item, or under it when there's no room on the right (the phone menu)
+    const below = r.right + 200 > window.innerWidth;
+    setLockedTip(below ? { top: r.bottom + 4, left: r.left + 10, below } : { top: r.top + r.height / 2, left: r.right + 8, below });
+  };
+  const navItem = (id: string, label: string) => demo && !isDemoPage(id) ? (
+    <span key={id} role="link" aria-disabled="true" tabIndex={0} aria-label={`${label}: not included in the demo`}
+      onPointerEnter={(e) => e.pointerType === 'mouse' && showLockedTip(e.currentTarget)} onPointerLeave={(e) => e.pointerType === 'mouse' && setLockedTip(null)}
+      onFocus={(e) => showLockedTip(e.currentTarget)} onBlur={() => setLockedTip(null)}
+      onClick={(e) => { showLockedTip(e.currentTarget); clearTimeout(tipTimer.current); tipTimer.current = setTimeout(() => setLockedTip(null), 2500); }}
+      className={cn('flex cursor-not-allowed select-none items-center gap-2.5 rounded-lg px-2.5 py-[7px] text-[13px] font-medium text-faint opacity-45', collapsed && 'justify-center px-0')}>
+      <PageIcon id={id} />
+      {!collapsed && <span>{label}</span>}
+    </span>
+  ) : (
     <a key={id} href={'#' + pageHref(project.id, id, route.params)} title={collapsed ? label : undefined}
       onMouseEnter={() => prefetchPage(qc, project.id, id, range)}
       className={cn('group relative flex items-center gap-2.5 rounded-lg px-2.5 py-[7px] text-[13px] font-medium transition-all duration-150', page === id ? 'bg-accent/14 text-fg' : 'text-muted hover:bg-[var(--hl)] hover:text-fg', collapsed && 'justify-center px-0')}>
@@ -236,12 +287,11 @@ export function Shell({ page, children }: { page: string; children: ReactNode })
           mobile ? cn('fixed inset-y-0 left-0 z-50 w-[260px] max-w-[85vw] bg-[var(--raised)] p-3 shadow-2xl transition-transform duration-200', navOpen ? 'translate-x-0' : '-translate-x-full')
             : cn('relative bg-[color-mix(in_srgb,var(--bg)_88%,transparent)] transition-[width] duration-200', collapsed ? 'w-[60px] p-2' : 'w-[232px] p-3'))}>
           <div className={cn('mb-4 flex items-center px-1 pt-1', collapsed ? 'justify-center' : 'justify-between')}>
-            <a href={'#' + projectsHref(route.params)} title="All projects">{collapsed ? <LogoMark /> : <LogoLockup size={32} />}</a>
+            {demo ? <span>{collapsed ? <LogoMark /> : <LogoLockup size={32} />}</span> : <a href={'#' + projectsHref(route.params)} title="All projects">{collapsed ? <LogoMark /> : <LogoLockup size={32} />}</a>}
             {mobile ? <button onClick={() => setNavOpen(false)} className="rounded-md p-1 text-faint hover:text-fg cursor-pointer" title="Close menu"><X size={17} /></button>
               : !collapsed && <button onClick={() => setForceOpen(false)} className="rounded-md p-1 text-faint hover:text-fg cursor-pointer" title="Collapse"><PanelLeft size={15} /></button>}
           </div>
-          <ProjectSwitcher collapsed={collapsed} />
-          <RolePicker collapsed={collapsed} />
+          {demo ? <DemoProject collapsed={collapsed} /> : <><ProjectSwitcher collapsed={collapsed} /><RolePicker collapsed={collapsed} /></>}
           <nav className={cn('mt-3 flex-1 overflow-y-auto', collapsed ? 'space-y-2' : 'space-y-4')}>
             {!guideHandled && <GetStartedNav active={page === 'get-started'} collapsed={collapsed} href={'#' + pageHref(project.id, 'get-started', route.params)} />}
             {frequent.length > 0 && (
@@ -259,7 +309,7 @@ export function Shell({ page, children }: { page: string; children: ReactNode })
               </div>
             ))}
           </nav>
-          <div className="space-y-1 border-t border-line pt-3">
+          {!demo && <div className="space-y-1 border-t border-line pt-3">
             {guideHandled && navItem('get-started', 'Get started')}
             {me.data?.admin && navItem('costs', 'Costs')}
             {navItem('settings', 'Settings')}
@@ -275,7 +325,9 @@ export function Shell({ page, children }: { page: string; children: ReactNode })
               </>)}
             </div>
             {collapsed && <button onClick={() => setForceOpen(true)} className="mx-auto mt-1 block rounded-md p-1 text-faint hover:text-fg cursor-pointer" title="Expand"><PanelLeft size={15} /></button>}
-          </div>
+          </div>}
+          {demo && <div className="space-y-1 border-t border-line pt-3">{navItem('get-started', 'Get started')}{navItem('settings', 'Settings')}</div>}
+          {demo && collapsed && <button onClick={() => setForceOpen(true)} className="mx-auto mt-1 block rounded-md p-1 text-faint hover:text-fg cursor-pointer" title="Expand"><PanelLeft size={15} /></button>}
         </aside>
 
         <div className="flex min-w-0 flex-1 flex-col">
@@ -288,7 +340,7 @@ export function Shell({ page, children }: { page: string; children: ReactNode })
               <button onClick={() => setCmdOpen(true)} className="hidden h-8 items-center gap-2 rounded-lg border border-line bg-[var(--hl)] pl-2.5 pr-1.5 text-[12.5px] text-faint transition-colors hover:border-[var(--line-strong)] hover:text-muted md:flex cursor-pointer">
                 <Search size={14} />Jump to…<span className="ml-4 flex gap-1"><Kbd>⌘</Kbd><Kbd>K</Kbd></span>
               </button>
-              {!mobile && <ShowOnKioskButton page={page} />}
+              {!mobile && !demo && <ShowOnKioskButton page={page} />}
               <TimePicker />
               <div className="flex h-8 items-center gap-2 rounded-lg border border-line bg-[var(--hl)] px-1 sm:pr-2.5">
                 <button onClick={refresh} title="Refresh now" className="rounded-md p-1.5 text-muted hover:text-fg cursor-pointer"><RefreshCw size={14} /></button>
@@ -298,11 +350,17 @@ export function Shell({ page, children }: { page: string; children: ReactNode })
               {!mobile && <a href={DOCS_URL} target="_blank" rel="noopener noreferrer" title="Docs" aria-label="Docs" className="grid h-8 w-8 place-items-center rounded-lg border border-line bg-[var(--hl)] text-muted hover:text-fg"><BookOpen size={15} /></a>}
             </div>
           </header>
-          <main className="min-h-0 flex-1 overflow-y-auto"><div key={page} className="page-in mx-auto w-full max-w-[1680px] p-3 sm:p-4 md:p-6"><InstallNotice admin={!!me.data?.admin} /><RetentionNote page={page} range={range} /><CollectionPausedBanner pid={project.id} paused={!!collection.data?.paused} />{children}</div></main>
+          <main className="min-h-0 flex-1 overflow-y-auto"><div key={page} className="page-in mx-auto w-full max-w-[1680px] p-3 sm:p-4 md:p-6">{!demo && <InstallNotice admin={!!me.data?.admin} />}<RetentionNote page={page} range={range} /><CollectionPausedBanner pid={project.id} paused={!!collection.data?.paused} />{children}</div></main>
         </div>
       </div>
+      {lockedTip && (
+        <div role="tooltip" style={{ top: lockedTip.top, left: lockedTip.left }}
+          className={cn('pointer-events-none fixed z-[60] whitespace-nowrap', !lockedTip.below && '-translate-y-1/2', ' rounded-md border border-line bg-[var(--raised)] px-2.5 py-1.5 text-[12px] text-muted shadow-lg')}>
+          Not included in the demo
+        </div>
+      )}
       <CommandPalette open={cmdOpen} onClose={() => setCmdOpen(false)} toggleTheme={toggleTheme} />
-      <UpdateNotice />
+      {!demo && <UpdateNotice />}
     </TimeCtx.Provider>
   );
 }

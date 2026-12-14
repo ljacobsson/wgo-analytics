@@ -11,6 +11,7 @@ import { PageIcon } from './icons';
 import { signOut } from '../auth/cognito';
 import { cn } from '../lib/format';
 import { projectsHref } from '../pages/Projects';
+import { isDemo, isDemoPage } from '../lib/demo';
 
 interface Cmd { id: string; label: string; group: string; icon: ReactNode; hint?: string; run: () => void }
 
@@ -19,14 +20,15 @@ export function CommandPalette({ open, onClose, toggleTheme }: { open: boolean; 
   const route = useRoute();
   const setParams = useSetParams();
   const { setAuto, auto, refresh } = useTime();
-  const views = useViews(project.id, open);
-  const dashboards = useDashboards(project.id, open);
+  const demo = isDemo(); // a demo jumps between its own pages and changes the range; nothing else
+  const views = useViews(project.id, open && !demo);
+  const dashboards = useDashboards(project.id, open && !demo);
   const [q, setQ] = useState('');
   const [idx, setIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
   useEffect(() => { if (open) { setQ(''); setIdx(0); setTimeout(() => inputRef.current?.focus(), 10); } }, [open]);
 
-  const cmds = useMemo<Cmd[]>(() => [
+  const allCmds = useMemo<Cmd[]>(() => [
     ...PAGES.map((p) => ({ id: 'p-' + p.id, label: `Go to ${p.label}`, group: 'Pages', icon: <PageIcon id={p.id} size={15} />, hint: p.key ? `g ${p.key}` : undefined, run: () => navigate(pageHref(project.id, p.id, route.params)) })),
     { id: 'p-settings', label: 'Go to Settings', group: 'Pages', icon: <PageIcon id="settings" size={15} />, hint: 'g s', run: () => navigate(pageHref(project.id, 'settings', route.params)) },
     { id: 'p-get-started', label: 'Get started: what to set up next', group: 'Pages', icon: <PageIcon id="get-started" size={15} />, run: () => navigate(pageHref(project.id, 'get-started', route.params)) },
@@ -45,6 +47,7 @@ export function CommandPalette({ open, onClose, toggleTheme }: { open: boolean; 
     { id: 'out', label: 'Sign out', group: 'Actions', icon: <LogOut size={15} />, run: () => void signOut() },
   ], [project.id, projects, route.params, auto, views.data, dashboards.data]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const cmds = useMemo(() => (demo ? allCmds.filter((c) => c.group === 'Time range' || c.group === 'Actions' && c.id !== 'out' || c.id.startsWith('p-') && isDemoPage(c.id.slice(2))) : allCmds), [demo, allCmds]);
   const list = useMemo(() => {
     const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
     return cmds.filter((c) => terms.every((t) => (c.label + ' ' + c.group).toLowerCase().includes(t)));

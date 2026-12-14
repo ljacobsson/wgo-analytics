@@ -17,7 +17,10 @@ describe('function map', () => {
       const m = block.match(/^  (\w+):\n    Type: AWS::Serverless::Function\n/);
       if (!m) continue;
       const memory = block.match(/^      MemorySize: (\d+)/m);
-      found[m[1]] = memory ? Number(memory[1]) : globalMemory;
+      // a parameter's default (DemoSimulatorMemory)
+      const param = block.match(/^      MemorySize: !Ref (\w+)/m)?.[1];
+      const paramDefault = param && yaml.match(new RegExp(`^  ${param}:\n(?:    .*\n)*?    Default: (\\d+)`, 'm'))?.[1];
+      found[m[1]] = memory ? Number(memory[1]) : paramDefault ? Number(paramDefault) : globalMemory;
     }
     expect(Object.keys(found).length).toBeGreaterThan(10);
     expect(Object.fromEntries(Object.entries(FUNCTIONS).map(([k, v]) => [k, v.memoryMb]))).toEqual(found);

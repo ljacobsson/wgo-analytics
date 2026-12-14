@@ -1,7 +1,7 @@
 import type { Destination, DestinationInput, DestinationLevel, RecordingFilters, RecordingSettings, TriggerDestination } from '../api/contract';
 import * as FIX from './fixes';
 import * as SR from './siteReview';
-import type { ClickAlias, ClickAliasInput, Device, Goal, GoalInput, Kiosk, KioskConfig, KioskState, Member, Project, SavedView, SavedViewInput, SlackIntegration, Trigger, TriggerInput, UptimeCheckInput } from '../api/contract';
+import type { DemoFeedItem, DemoState, DemoVisitorProgress, ClickAlias, ClickAliasInput, Device, Goal, GoalInput, Kiosk, KioskConfig, KioskState, Member, Project, SavedView, SavedViewInput, SlackIntegration, Trigger, TriggerInput, UptimeCheckInput } from '../api/contract';
 import * as D from './data';
 import { funnel } from './funnel';
 import * as FLOWS from './flows';
@@ -751,9 +751,60 @@ export function handleApi(method: string, url: URL, body: unknown, email: string
 
 const newKioskToken = () => 'ks_' + Array.from(crypto.getRandomValues(new Uint8Array(40)), (b) => 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'[b % 62]).join('');
 
+/**
+ * Instant Demo in mock mode: open #/demo/ks_dddd…dddd. The run advances with the time since the first request:
+ * queued for 4 seconds, browsing for 36, then done. A token of e's is an expired demo (401).
+ */
+export const MOCK_DEMO_TOKEN = 'ks_' + 'd'.repeat(40);
+export const MOCK_DEMO_EXPIRED_TOKEN = 'ks_' + 'e'.repeat(40);
+const QUEUED_MS = 4000, RUN_MS = 36_000;
+const DEMO_VISITORS: Array<{ id: string; label: string; device: 'desktop' | 'mobile'; paths: string[] }> = [
+  { id: 'explorer', label: 'The explorer', device: 'desktop', paths: ['/', '/pricing', '/docs', '/blog', '/about'] },
+  { id: 'mobile', label: 'The mobile visitor', device: 'mobile', paths: ['/', '/pricing', '/contact'] },
+  { id: 'impatient', label: 'The impatient visitor', device: 'desktop', paths: ['/', '/pricing'] },
+  { id: 'customer', label: 'The customer', device: 'desktop', paths: ['/', '/pricing', '/signup', '/docs'] },
+  { id: 'curious', label: 'The curious visitor', device: 'mobile', paths: ['/', '/blog', '/about', '/contact'] },
+];
+function mockDemoState(pid: string, name: string): DemoState {
+  let start = Number(sessionStorage.getItem('wgo.mockDemoStart'));
+  if (!start) { start = Date.now(); sessionStorage.setItem('wgo.mockDemoStart', String(start)); }
+  const t = Date.now() - start;
+  const status = t < QUEUED_MS ? 'queued' : t < QUEUED_MS + RUN_MS ? 'running' : 'done';
+  const p = Math.min(1, Math.max(0, (t - QUEUED_MS) / RUN_MS));
+  const feed: DemoFeedItem[] = [];
+  const visitors: DemoVisitorProgress[] = DEMO_VISITORS.map((v, i) => {
+    const q = Math.min(1, Math.max(0, (p - i * 0.08) / 0.7)); // each visitor starts a little later
+    const pages = status === 'queued' ? 0 : Math.min(v.paths.length, Math.ceil(q * v.paths.length));
+    const left = q >= 1;
+    for (let k = 0; k < pages; k++) feed.push({ at: new Date(start + QUEUED_MS + (i * 0.08 + ((k + 1) / v.paths.length) * 0.7) * RUN_MS).toISOString(), visitor: v.id, kind: 'page', text: v.paths[k] });
+    if (left) feed.push({ at: new Date(start + QUEUED_MS + (i * 0.08 + 0.7) * RUN_MS).toISOString(), visitor: v.id, kind: 'left', text: 'done' });
+    return { id: v.id, label: v.label, device: v.device, visits: pages ? 1 : 0, pages, interactions: pages * 2, path: pages && !left ? v.paths[pages - 1] : null, reason: left ? 'done' : null, state: status === 'queued' || !pages ? 'waiting' : left ? 'left' : 'browsing' };
+  });
+  feed.sort((a, b) => a.at.localeCompare(b.at));
+  const pages = visitors.reduce((n, v) => n + v.pages, 0);
+  return {
+    id: 'demo_mock', project: { id: pid, name }, host: 'shop.example.com', startUrl: 'https://shop.example.com/', status, outcome: status === 'done' ? 'done' : null, error: null,
+    queuePosition: status === 'queued' ? (t < QUEUED_MS / 2 ? 1 : 0) : null, createdAt: new Date(start).toISOString(),
+    startedAt: status === 'queued' ? null : new Date(start + QUEUED_MS).toISOString(), firstDataAt: pages ? new Date(start + QUEUED_MS + 2000).toISOString() : null,
+    finishedAt: status === 'done' ? new Date(start + QUEUED_MS + RUN_MS).toISOString() : null,
+    endsAt: status === 'running' ? new Date(start + QUEUED_MS + RUN_MS).toISOString() : null, expiresAt: new Date(start + 3 * 3600e3).toISOString(),
+    visitors, feed: feed.slice(-40), pages, interactions: pages * 2,
+    links: { realTracking: 'https://wgo-analytics.com/', selfHost: 'https://github.com/ljacobsson/wgo' },
+    published: null,
+  };
+}
+
 /** Kiosk screens: /kiosk/v1/state, or a read route of the kiosk's project (rewritten to /api/projects/{pid}/…). */
 export function handleKiosk(url: URL, token: string): unknown {
   const db = load('demo@wgo.dev');
+  if (token === MOCK_DEMO_TOKEN) {
+    const project = db.projects[0];
+    const rest = url.pathname.replace(/^\/kiosk\/v1\//, '');
+    if (rest === 'demo') return mockDemoState(project.id, project.name);
+    if (/^(kiosks|members|triggers|goals|integrations|slack|rotate-key|upload-key|rotate-upload-key|click-aliases|surveys|recording-settings)(\/|$)/.test(rest)) throw new MockHttpError(404, 'Not found');
+    return handleApi('GET', new URL(`/api/projects/${project.id}/${rest}${url.search}`, url.origin), undefined, 'demo@wgo.dev');
+  }
+  if (token === MOCK_DEMO_EXPIRED_TOKEN) throw new MockHttpError(401, 'This demo has expired.');
   for (const [pid, list] of Object.entries(db.kiosks ?? {})) {
     const k = list.find((x) => x.token === token);
     if (!k) continue;

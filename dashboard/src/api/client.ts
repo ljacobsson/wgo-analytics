@@ -1,6 +1,6 @@
 import { getConfig } from './config';
 import { getIdToken, refreshTokens, signOut } from '../auth/cognito';
-import { KIOSK_TOKEN } from '../lib/kiosk';
+import { KIOSK_API_TOKEN } from '../lib/kiosk';
 
 export class ApiError extends Error {
   status: number;
@@ -15,19 +15,20 @@ type Params = Record<string, string | number | boolean | null | undefined>;
  * page works unchanged.
  */
 function kioskPath(path: string): string {
-  if (path.startsWith('/kiosk/')) return path;
+  // a demo's own routes (publishing its report) take the same token
+  if (path.startsWith('/kiosk/') || path.startsWith('/demo/')) return path;
   const m = path.match(/^\/api\/projects\/[^/]+\/(.+)$/);
   if (!m) throw new ApiError(403, 'Not available on a kiosk screen');
   return `/kiosk/v1/${m[1]}`;
 }
 
 export async function api<T>(path: string, opts: { method?: string; body?: unknown; params?: Params; signal?: AbortSignal } = {}): Promise<T> {
-  const url = new URL(getConfig().apiUrl + (KIOSK_TOKEN ? kioskPath(path) : path), window.location.origin);
+  const url = new URL(getConfig().apiUrl + (KIOSK_API_TOKEN ? kioskPath(path) : path), window.location.origin);
   for (const [k, v] of Object.entries(opts.params ?? {})) {
     if (v !== undefined && v !== null && v !== '' && v !== false) url.searchParams.set(k, v === true ? '1' : String(v));
   }
   const doFetch = async () => {
-    const token = KIOSK_TOKEN ?? (await getIdToken());
+    const token = KIOSK_API_TOKEN ?? (await getIdToken());
     return fetch(url, {
       method: opts.method ?? 'GET',
       signal: opts.signal,
@@ -36,7 +37,7 @@ export async function api<T>(path: string, opts: { method?: string; body?: unkno
     });
   };
   let res = await doFetch();
-  if (!KIOSK_TOKEN) {
+  if (!KIOSK_API_TOKEN) {
     // refreshTokens() ends the session itself when Cognito rejects the refresh token; a failed refresh for any
     // other reason (network, throttling) keeps it. Only a 401 with freshly refreshed tokens means signing out.
     if (res.status === 401 && (await refreshTokens())) {

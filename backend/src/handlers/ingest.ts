@@ -8,6 +8,8 @@ import { dropSuppressed } from '../lib/suppressions';
 import { collectionPaused } from '../lib/budgets';
 import { devHostsOf } from '../lib/devTraffic';
 import { geoFromHeaders, type Geo } from '../lib/geo';
+import { SYNTHETIC_REASON } from '../lib/bots';
+import { isDemoProject, markFirstData } from '../lib/demoProjects';
 import { fanOut } from '../lib/live';
 import { projectIdForWriteKey } from '../lib/projects';
 import { moveRecordings, replayRows } from '../lib/recordings';
@@ -32,13 +34,22 @@ async function ingestBatch(projectId: string, batch: WireBatch, receivedAt: numb
   await storeReplays(replays);
   // errors matching the project's suppression rules are dropped here: never stored, counted, sent live or alerted on
   const rows = await dropSuppressed(projectId, normalizeBatch(projectId, batch, receivedAt, userAgent, geo, await devHostsOf(projectId)));
+  // an Instant Demo (lib/demos.ts) holds simulated visitors only: everything sent to it is synthetic, whatever the
+  // batch says (the site's own scripts can read the demo's write key and send events of their own)
+  const demo = await isDemoProject(projectId);
+  if (demo) {
+    for (const r of rows) r.bot = SYNTHETIC_REASON;
+    if (rows.length || replays.length) await markFirstData(projectId);
+  }
   if (!rows.length) return replays.length;
 
   // Live fan-out runs alongside the write: the dashboard should see a click as soon as we do.
   // A fan-out failure must never fail the batch (a retry would duplicate stored events).
-  // bots and development traffic are stored (flagged) but never light up live watches or fire triggers
+  // bots and development traffic are stored (flagged) but never light up live watches or fire triggers; a demo's
+  // synthetic visitors are what its Live page is for
   const apiEvents = rows.filter((r) => !r.bot).map(toApiEvent);
-  const live = fanOut(projectId, apiEvents).catch((err) => console.warn('fan-out failed', err));
+  const liveEvents = demo ? rows.map(toApiEvent) : apiEvents;
+  const live = fanOut(projectId, liveEvents).catch((err) => console.warn('fan-out failed', err));
   // stacks are stored once per error group (before the events, so a visible error always has one)
   await storeErrorStacks(rows);
   await recordReleases(seenInEvents(rows)); // never throws

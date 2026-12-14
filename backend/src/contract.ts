@@ -1952,6 +1952,126 @@ export interface KioskState {
   version: string; // changes whenever the config, the name or reloadAt does
 }
 
+// ---------- Instant Demo (docs/instant-demo.md; only on stacks deployed with InstantDemo=true) ----------
+//
+// POST /demo/v1/runs  {url}                -> 202 DemoStarted   (public; rate limited per IP, per site and globally)
+//      400 {error} not a public website · 429 {error, retryAfter} too many from this IP or for this site ·
+//      503 {error, retryAfter} busy, or the install's daily or monthly limit is reached
+// A demo is a temporary project with a kiosk token: the dashboard opens it at <dashboard>/#/demo/<token>. The kiosk
+// API then works as for any kiosk, with three differences: synthetic traffic is shown (bots=1 is implied), the
+// recordings are readable, and the token stops working when the demo expires (401).
+// GET /kiosk/v1/demo                        -> DemoState   (demo tokens only; polled while the visitors browse)
+// GET /kiosk/v1/recordings?…                -> RecordingsResponse        (demo tokens only)
+// GET /kiosk/v1/recordings/{sessionId}?…    -> RecordingResponse         (demo tokens only)
+// GET /kiosk/v1/demo/report                -> DemoReport  (demo tokens only)
+// POST /demo/v1/report    (Authorization: Bearer <demo token>) -> DemoPublished   publishes the report's `observed`
+//      part (409 until the report is ready). Idempotent: a published report is returned as it is.
+// DELETE /demo/v1/report  (same)                               -> {ok: true}      unpublishes it
+// GET /r/{id}             public HTML page of a published report (Open Graph card at /r/{id}/card.png)
+export interface DemoStarted {
+  id: string;
+  token: string; // a kiosk token (ks_…), pinned to the demo's project
+  expiresAt: string;
+  dashboardPath: string; // "#/demo/<token>", appended to the dashboard URL
+}
+export type DemoStatus = 'queued' | 'running' | 'done' | 'failed';
+/** How a run ended: done, or why it didn't get far (robots: the site's robots.txt keeps the visitors out). */
+export type DemoOutcome = 'done' | 'invalid-url' | 'unreachable' | 'robots' | 'failed';
+/**
+ * One of the five kinds of visitor. Each is a slot that keeps sending visitors for the whole run: when one leaves,
+ * the next arrives (a new session), so `visits` counts them and `pages`/`interactions` add up all of them.
+ */
+export interface DemoVisitorProgress {
+  id: string; // explorer | mobile | impatient | customer | curious
+  label: string; // "The explorer"
+  device: 'desktop' | 'mobile';
+  state: 'waiting' | 'browsing' | 'left';
+  visits: number;
+  pages: number;
+  interactions: number;
+  path: string | null; // the page it's on (query left out)
+  reason: string | null; // why it left: done | slow | blocked | robots | no-links | error | deadline | http-error
+}
+export interface DemoFeedItem {
+  at: string;
+  visitor: string; // DemoVisitorProgress.id
+  kind: 'page' | 'interaction' | 'left';
+  text: string; // a path, a control's label, or a leave reason
+}
+export interface DemoState {
+  id: string;
+  project: { id: string; name: string };
+  host: string;
+  startUrl: string;
+  status: DemoStatus;
+  outcome: DemoOutcome | null;
+  error: string | null;
+  queuePosition: number | null; // while queued: runs ahead of this one
+  createdAt: string;
+  startedAt: string | null;
+  firstDataAt: string | null; // when WGO received the first event of the demo
+  finishedAt: string | null;
+  endsAt: string | null; // while running: when the visitors stop (the run lasts about 90 seconds)
+  expiresAt: string;
+  visitors: DemoVisitorProgress[];
+  feed: DemoFeedItem[]; // newest last, at most 40
+  pages: number; // pages viewed, all visitors
+  interactions: number;
+  links: { realTracking: string; selfHost: string }; // "Start tracking real visitors": Managed BYOC sign-up, and self-hosting
+  published: DemoPublished | null; // the report's public page, once the token holder published it
+}
+
+/**
+ * The Website Experience Report of a demo (GET /kiosk/v1/demo/report). Two kinds of content, kept apart:
+ * `observed` is what the browsers measured on the site (real data from this run: performance, errors, failed
+ * requests, broken links), `simulated` is what the simulated visitors chose to do, which says nothing about what
+ * real visitors would do. Only the token holder sees it; `public` is exactly what publishing would show.
+ */
+export type DemoRating = 'good' | 'needs-improvement' | 'poor';
+export interface DemoVitals {
+  samples: number;
+  lcp: number | null; fcp: number | null; cls: number | null; inp: number | null; ttfb: number | null; // p75, ms (cls unitless)
+}
+export interface DemoFinding {
+  id: string;
+  severity: 'good' | 'warn' | 'bad';
+  title: string;
+  detail: string;
+}
+export interface DemoPublicReport {
+  host: string;
+  measuredAt: string; // when the run finished
+  sessions: number;
+  pageviews: number;
+  pagesExplored: number; // distinct paths
+  clicks: number;
+  vitals: { all: DemoVitals; desktop: DemoVitals; mobile: DemoVitals };
+  errors: number; // JavaScript errors (count only: messages are never public)
+  failedRequests: { total: number; serverErrors: number; clientErrors: number; network: number };
+  brokenLinks: Array<{ path: string; status: number }>; // paths sanitized: no query, ids masked
+  slowestPages: Array<{ path: string; lcp: number; device: 'desktop' | 'mobile' }>;
+  findings: DemoFinding[];
+  visitors: Array<{ label: string; device: 'desktop' | 'mobile'; pages: number; left: string }>; // simulated
+}
+export interface DemoReport {
+  ready: boolean; // false until the run has finished and its last events are stored
+  host: string;
+  observed: DemoPublicReport;
+  /** private details: error messages, failing requests, recordings worth watching */
+  errors: Array<{ message: string; count: number; sessions: number }>;
+  failedRequests: Array<{ method: string; route: string; status: number; count: number }>;
+  recordings: Array<{ sessionId: string; why: string; device: string; pages: number; durationMs: number }>;
+  simulated: Array<{ id: string; label: string; device: 'desktop' | 'mobile'; pages: string[]; interactions: number; left: string }>;
+  published: DemoPublished | null;
+}
+export interface DemoPublished {
+  id: string;
+  url: string; // the public page: https://<demo install>/r/<id>
+  imageUrl: string; // its 1200x630 card (og:image)
+  createdAt: string;
+  expiresAt: string;
+}
+
 // ---------- session recordings ----------
 
 /**

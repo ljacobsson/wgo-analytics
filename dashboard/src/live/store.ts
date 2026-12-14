@@ -2,7 +2,7 @@ import { useContext, createContext, useSyncExternalStore, useEffect, useId } fro
 import type { LiveEvent, ServerMessage, Watch } from '../api/contract';
 import { getConfig } from '../api/config';
 import { getIdToken } from '../auth/cognito';
-import { KIOSK_TOKEN } from '../lib/kiosk';
+import { KIOSK_API_TOKEN } from '../lib/kiosk';
 
 export type LiveStatus = 'connecting' | 'connected' | 'reconnecting';
 export interface FeedItem { ev: LiveEvent; at: number }
@@ -48,9 +48,9 @@ export class LiveStore {
 
   constructor(pid: string) {
     this.pid = pid;
-    this.recent = KIOSK_TOKEN ? [] : loadRecent(pid);
+    this.recent = KIOSK_API_TOKEN ? [] : loadRecent(pid);
     // a kiosk gets its watches from its configuration (setWatches), not from this browser's storage
-    try { this.watches = KIOSK_TOKEN ? [] : JSON.parse(localStorage.getItem(`wgo.watches.${pid}`) ?? '[]'); } catch { this.watches = []; }
+    try { this.watches = KIOSK_API_TOKEN ? [] : JSON.parse(localStorage.getItem(`wgo.watches.${pid}`) ?? '[]'); } catch { this.watches = []; }
   }
 
   subscribe = (cb: () => void) => { this.listeners.add(cb); return () => this.listeners.delete(cb); };
@@ -96,7 +96,7 @@ export class LiveStore {
     this.stopped = false;
     // read again: the store this one replaces (onboarding's, say) saves its last events when it stops,
     // which happens after this one was created
-    if (!KIOSK_TOKEN && this.eventsSeen === 0) this.recent = loadRecent(this.pid);
+    if (!KIOSK_API_TOKEN && this.eventsSeen === 0) this.recent = loadRecent(this.pid);
     void this.connect();
   }
   stop() {
@@ -108,10 +108,10 @@ export class LiveStore {
   }
   private async connect() {
     if (this.stopped) return;
-    const token = KIOSK_TOKEN ? null : await getIdToken();
-    if (this.stopped || (!token && !KIOSK_TOKEN)) return;
-    const url = KIOSK_TOKEN
-      ? `${getConfig().wsUrl}?kiosk=${encodeURIComponent(KIOSK_TOKEN)}`
+    const token = KIOSK_API_TOKEN ? null : await getIdToken();
+    if (this.stopped || (!token && !KIOSK_API_TOKEN)) return;
+    const url = KIOSK_API_TOKEN
+      ? `${getConfig().wsUrl}?kiosk=${encodeURIComponent(KIOSK_API_TOKEN)}`
       : `${getConfig().wsUrl}?token=${encodeURIComponent(token!)}&projectId=${encodeURIComponent(this.pid)}`;
     let ws: WebSocket;
     try { ws = new WebSocket(url); } catch { this.scheduleReconnect(); return; }
@@ -160,7 +160,7 @@ export class LiveStore {
       const items = events.map((ev) => ({ ev, at: now })).reverse();
       this.feed = [...items, ...this.feed].slice(0, FEED_CAP);
       this.recent = [...items.map((it) => ({ ev: slim(it.ev), at: it.at })), ...this.recent].slice(0, RECENT_CAP);
-      if (!KIOSK_TOKEN) this.persistTimer ??= setTimeout(() => { this.persistTimer = undefined; this.saveRecent(); }, 1000);
+      if (!KIOSK_API_TOKEN) this.persistTimer ??= setTimeout(() => { this.persistTimer = undefined; this.saveRecent(); }, 1000);
     }
     this.bump();
   }

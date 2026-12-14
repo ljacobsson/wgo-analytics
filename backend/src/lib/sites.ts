@@ -38,8 +38,9 @@ export function pickOrigin(rows: Array<{ origin: string | null; n: number }>): s
 /** From the maintenance job: (re)detect the site of projects not checked in the last day, until `deadline`. */
 export async function detectSites(deadline: number, now = Date.now()): Promise<{ checked: number }> {
   const due = await query<{ id: string }>(
+    // not Instant Demo projects (expires_at): their site isn't ours to screenshot, and they're gone within a day
     `SELECT p.id FROM projects p LEFT JOIN project_sites s ON s.project_id = p.id
-      WHERE s.origin_checked_at IS NULL OR s.origin_checked_at < $1 ORDER BY s.origin_checked_at NULLS FIRST`,
+      WHERE p.expires_at IS NULL AND (s.origin_checked_at IS NULL OR s.origin_checked_at < $1) ORDER BY s.origin_checked_at NULLS FIRST`,
     [new Date(now - DETECT_EVERY_MS)],
   );
   let checked = 0;

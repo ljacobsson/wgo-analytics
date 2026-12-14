@@ -175,6 +175,8 @@ export async function deleteKiosk(pid: string, id: string): Promise<void> {
 export interface KioskAuth {
   id: string;
   projectId: string;
+  /** an Instant Demo's token (lib/demos.ts): the project expires, and its token with it */
+  demo: boolean;
 }
 
 // token -> kiosk, cached briefly per container. A deleted kiosk or rotated URL stops working within
@@ -187,9 +189,13 @@ export async function authenticateKiosk(token: string | undefined): Promise<Kios
   if (!token || !TOKEN_RE.test(token)) throw new HttpError(401, 'Missing or malformed kiosk token');
   const hit = tokenCache.get(token);
   if (hit && hit.exp > Date.now()) return hit;
-  const [row] = await query<{ id: string; project_id: string }>('SELECT id, project_id FROM kiosks WHERE token = $1', [token]);
+  const [row] = await query<{ id: string; project_id: string; expires_at: Date | null }>(
+    'SELECT k.id, k.project_id, p.expires_at FROM kiosks k JOIN projects p ON p.id = k.project_id WHERE k.token = $1', [token]);
   if (!row) throw new HttpError(401, 'This kiosk link was removed or replaced. Get the current one from the dashboard.');
-  const entry = { id: row.id, projectId: row.project_id, exp: Date.now() + TOKEN_CACHE_MS };
+  // a demo's token works until the demo expires, to the second, even before the maintenance job deletes it
+  const expires = row.expires_at?.getTime() ?? Infinity;
+  if (expires <= Date.now()) throw new HttpError(401, 'This demo has expired.');
+  const entry = { id: row.id, projectId: row.project_id, demo: row.expires_at !== null, exp: Math.min(Date.now() + TOKEN_CACHE_MS, expires) };
   tokenCache.set(token, entry);
   if (tokenCache.size > 1000) tokenCache.delete(tokenCache.keys().next().value!);
   return entry;

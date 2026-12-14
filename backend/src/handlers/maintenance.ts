@@ -1,5 +1,6 @@
 import type { Context } from 'aws-lambda';
 import { checkBudgets } from '../lib/budgets';
+import { expireDemos } from '../lib/demos';
 import { cleanupCookieless } from '../lib/cookieless';
 import { runErasures } from '../lib/erasures';
 import { reportCluster } from '../lib/cluster';
@@ -21,6 +22,11 @@ import { runVisitorDays } from '../lib/visitors';
 export async function handler(_event: unknown, context: Context): Promise<object> {
   const deadline = Date.now() + Math.min(context.getRemainingTimeInMillis() - 90_000, 12 * 60_000);
   const legacy = await moveLegacyRows(deadline);
+  // Instant Demo projects past their expiry (lib/demos.ts): deleted like any project, so the purge below removes their data
+  const demos = await expireDemos(Math.min(deadline, Date.now() + 60_000)).catch((err) => {
+    console.warn('expiring demos failed', err);
+    return null;
+  });
   // data of deleted projects; usually nothing to do. Gets a share of the run so a big project can't starve the rest.
   const purge = await purgeDeletedProjects(Math.min(deadline, Date.now() + 3 * 60_000));
   // merging gets a share of the run, so rollups and retention always get time too
@@ -68,7 +74,7 @@ export async function handler(_event: unknown, context: Context): Promise<object
     console.warn('cookieless cleanup failed', err);
     return null;
   });
-  const result = { legacy, purge, compaction, erasures, rollups, signals, rerolls, budgets, visitors, sites, lighthouse, search, cookieless, cluster, retention };
+  const result = { legacy, demos, purge, compaction, erasures, rollups, signals, rerolls, budgets, visitors, sites, lighthouse, search, cookieless, cluster, retention };
   console.log(JSON.stringify(result));
   return result;
 }

@@ -2,6 +2,7 @@ import { Bug, EyeOff, ExternalLink } from 'lucide-react';
 import { useErrors, useEvents, useSuppressions } from '../api/hooks';
 import type { Filter, ErrorGroup, ErrorSuppressionInput, StackFrame } from '../api/contract';
 import { SuppressDialog, SuppressionRules, suggestRule } from './ErrorSuppressions';
+import { isDemo } from '../lib/demo';
 import { useProject } from '../lib/project';
 import { useTime } from '../lib/time';
 import { useRoute, useSetParams } from '../lib/router';
@@ -93,7 +94,7 @@ function ErrorDrawer({ g, onClose, onSuppress }: { g: ErrorGroup | null; onClose
           <div><h2 className="break-words text-[15px] font-semibold leading-snug">{g.message}</h2>
             <div className="mt-2 flex flex-wrap items-center gap-2">{g.kind && <Badge tone="bad">{g.kind}</Badge>}<Mono className="text-faint">{shortId(g.fingerprint, 12)}</Mono>
               <span className="ml-auto">{g.suppressedBy ? <span className="inline-flex items-center gap-1.5 text-[12px] text-muted"><EyeOff size={13} />Suppressed: new ones are dropped</span>
-                : <Button size="sm" onClick={() => onSuppress(g)} title="Drop errors like this one when they arrive"><EyeOff size={13} />Suppress errors like this</Button>}</span></div></div>
+                : isDemo() ? null : <Button size="sm" onClick={() => onSuppress(g)} title="Drop errors like this one when they arrive"><EyeOff size={13} />Suppress errors like this</Button>}</span></div></div>
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">{[['Events', fmtNum(g.count)], ['Sessions', fmtNum(g.sessions)], ['First seen', relTime(g.firstSeen)], ['Last seen', relTime(g.lastSeen)]].map(([k, v]) => (
             <div key={k} className="rounded-xl border border-line bg-[var(--hl)] p-3"><div className="text-[11px] text-faint">{k}</div><div className="mt-0.5 text-[16px] font-semibold tnum">{v}</div></div>))}</div>
           <FixSection key={g.fingerprint} g={g} />
@@ -122,7 +123,8 @@ function errorsTile(pageFilters: Filter[], g?: ErrorGroup): TileDraft {
 export function ErrorsPage() {
   const { project } = useProject(); const { range } = useTime(); const route = useRoute(); const set = useSetParams();
   const { data: all, isPending, isError, error, refetch } = useErrors(project.id, range);
-  const rules = useSuppressions(project.id);
+  const demo = isDemo(); // suppression rules are the project owner's
+  const rules = useSuppressions(project.id, !demo);
   const showSuppressed = route.params.get('suppressed') === '1';
   const hidden = all?.filter((g) => g.suppressedBy).length ?? 0;
   const data = all && (showSuppressed ? all : all.filter((g) => !g.suppressedBy));
@@ -137,7 +139,7 @@ export function ErrorsPage() {
         <AddToDashboard tile={() => errorsTile(currentFilters('events'))} />
         {hidden > 0 && <span>{hidden === 1 ? '1 suppressed group' : `${fmtNum(hidden)} suppressed groups`} {showSuppressed ? 'shown' : 'hidden'} ·{' '}
           <button className="cursor-pointer text-accent hover:underline" onClick={() => set({ suppressed: showSuppressed ? null : '1' }, false)}>{showSuppressed ? 'Hide' : 'Show'}</button></span>}
-        <button className="inline-flex cursor-pointer items-center gap-1.5 hover:text-fg" onClick={() => setRulesOpen(true)}><EyeOff size={13} />Suppressed errors{rules.data?.length ? ` (${rules.data.length})` : ''}</button>
+        {!demo && <button className="inline-flex cursor-pointer items-center gap-1.5 hover:text-fg" onClick={() => setRulesOpen(true)}><EyeOff size={13} />Suppressed errors{rules.data?.length ? ` (${rules.data.length})` : ''}</button>}
       </div>
       <Card className="@container overflow-x-auto">
         <div className="min-w-[960px]">

@@ -1,5 +1,6 @@
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
-import { api } from './client';
+import { api, ApiError } from './client';
+import { isDemo } from '../lib/demo';
 import type {
   Device, DeviceCreated, Kiosk, KioskConfig,
   AiProviderId, AiProviderInput, AiProviderTest, AiSearchInstall, AiTrafficReport, BreakdownRow, ClickRow, ErrorGroup, EventsResponse, GeoResponse, HttpErrorGroup, LogsResponse, Me, Member, MetricInfo,
@@ -23,6 +24,7 @@ import type {
   AiAutofill, AiAutofillInput, AiCitationReport, AiCompetitorCrawl, AiCompetitorCrawls, AiCompetitorReport, AiCompetitorSuggestions, AiPrompt, AiPromptInput, AiResponse, AiSearchEstimate, AiSearchRun, AiSearchRunDetail, AiSearchSettings, AiSearchSettingsInput, AiVisibility,
   AiSuggestionBatch, AiSuggestionState, AiAnalysis, AiAnalysisEstimate, AiOpportunityStatus,
 } from './contract';
+import type { DemoState } from './contract';
 import type { AdsAccount, AdsAppSettings, AdsChange, AdsPlan, AdsPlanStatus, AdsReport, AdsSettingsInput, AdsSetup } from './contract';
 import { previousWindow, type TimeRange } from '../lib/time';
 import { filtersParam, trafficParams, type FieldScope } from '../lib/filters';
@@ -38,7 +40,8 @@ export const keys = {
 };
 
 export function useMe() {
-  return useQuery({ queryKey: keys.me, queryFn: () => api<Me>('/api/me'), staleTime: 60_000 });
+  // a demo has no account behind it
+  return useQuery({ queryKey: keys.me, queryFn: () => api<Me>('/api/me'), staleTime: 60_000, enabled: !isDemo() });
 }
 
 // which filter scope (URL param) applies to each endpoint
@@ -436,8 +439,8 @@ export function useDeleteTrigger(pid: string) {
   });
 }
 const suppressionsKey = (pid: string) => ['error-suppressions', pid] as const;
-export const useSuppressions = (pid: string) =>
-  useQuery({ queryKey: suppressionsKey(pid), queryFn: () => api<ErrorSuppression[]>(`${base(pid)}/error-suppressions`), staleTime: 30_000 });
+export const useSuppressions = (pid: string, enabled = true) =>
+  useQuery({ queryKey: suppressionsKey(pid), queryFn: () => api<ErrorSuppression[]>(`${base(pid)}/error-suppressions`), staleTime: 30_000, enabled });
 export function useSaveSuppression(pid: string) {
   const qc = useQueryClient();
   return useMutation({
@@ -624,7 +627,7 @@ export function useRecording(pid: string, sessionId: string, enabled = true) {
   });
 }
 export const useRecordingSettings = (pid: string) =>
-  useQuery({ queryKey: ['recording-settings', pid], queryFn: () => api<RecordingSettingsResponse>(`${base(pid)}/recording-settings`), staleTime: 15_000 });
+  useQuery({ queryKey: ['recording-settings', pid], queryFn: () => api<RecordingSettingsResponse>(`${base(pid)}/recording-settings`), staleTime: 15_000, enabled: !isDemo() });
 export function useSaveRecordingSettings(pid: string) {
   const qc = useQueryClient();
   return useMutation({
@@ -758,12 +761,12 @@ export function useResumeBudget() {
 }
 /** Whether a cost budget stopped collecting this project's data. */
 export const useCollection = (pid: string) =>
-  useQuery({ queryKey: ['collection', pid] as const, queryFn: () => api<{ paused: boolean }>(`${base(pid)}/collection`), staleTime: 60_000, retry: false });
+  useQuery({ queryKey: ['collection', pid] as const, queryFn: () => api<{ paused: boolean }>(`${base(pid)}/collection`), staleTime: 60_000, retry: false, enabled: !isDemo() });
 /** The menu's indicators: what's new on each page since `seen` (lib/navSeen.ts), checked every minute. */
 export const useNavBadges = (pid: string, seen: Record<string, string>) =>
   useQuery({
     queryKey: ['nav-badges', pid, seen] as const, queryFn: () => api<NavBadges>(`${base(pid)}/nav-badges`, { params: seen }),
-    staleTime: 30_000, refetchInterval: 60_000, retry: false,
+    staleTime: 30_000, refetchInterval: 60_000, retry: false, enabled: !isDemo(),
     placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[1] === pid ? prev : undefined), // keep the counts while a page is marked seen
   });
 
@@ -1544,3 +1547,36 @@ function useAdsAppMutation<T>(fn: (b: T) => Promise<AdsAppSettings>) {
 }
 export const useSaveAdsApp = () => useAdsAppMutation((b: { developerToken: string }) => api<AdsAppSettings>('/api/install/google-ads', { method: 'PUT', body: b }));
 export const useDeleteAdsApp = () => useAdsAppMutation((_: void) => api<AdsAppSettings>('/api/install/google-ads', { method: 'DELETE' }));
+
+/**
+ * The demo run's progress (GET /kiosk/v1/demo): every 2 seconds while the visitors are queued or browsing, then once a
+ * minute, which is also how an expired demo is noticed (401, so no retries).
+ */
+export const useDemoState = () =>
+  useQuery({
+    queryKey: ['demo-state'] as const,
+    queryFn: ({ signal }) => api<DemoState>('/kiosk/v1/demo', { signal }),
+    staleTime: 0, refetchIntervalInBackground: true,
+    refetchInterval: (q) => (q.state.data?.status === 'queued' || q.state.data?.status === 'running' ? 2000 : 60_000),
+    retry: (n, e) => !(e instanceof ApiError && e.status === 401) && n < 2,
+  });
+
+/**
+ * The demo's Website Experience Report (GET /kiosk/v1/demo/report): rebuilt from the stored data on every request,
+ * so it refreshes every 10 seconds until it's ready (a little after the visitors are done).
+ */
+export const useDemoReport = () =>
+  useQuery({
+    queryKey: ['demo-report'] as const,
+    queryFn: ({ signal }) => api<import('./contract').DemoReport>('/kiosk/v1/demo/report', { signal }),
+    refetchInterval: (q) => (q.state.data?.ready ? false : 10_000),
+  });
+
+/** Publishes (POST) or unpublishes (DELETE) the demo's report. */
+export function usePublishDemoReport() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (publish: boolean) => api<import('./contract').DemoPublished | { ok: true }>('/demo/v1/report', { method: publish ? 'POST' : 'DELETE' }),
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ['demo-report'] }); void qc.invalidateQueries({ queryKey: ['demo-state'] }); },
+  });
+}

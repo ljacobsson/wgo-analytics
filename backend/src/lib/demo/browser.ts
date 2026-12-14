@@ -23,11 +23,12 @@ export interface DemoRequest {
   method(): string;
   resourceType(): string;
   isNavigationRequest(): boolean;
-  frame(): { parentFrame(): unknown } | null;
+  frame(): { parentFrame(): unknown; url(): string } | null;
   isInterceptResolutionHandled(): boolean;
   abort(reason?: string): Promise<void>;
   continue(): Promise<void>;
-  respond(r: { status: number; contentType?: string; body?: string }): Promise<void>;
+  respond(r: { status: number; contentType?: string; body?: string; headers?: Record<string, string> }): Promise<void>;
+  headers(): Record<string, string>;
   response(): { status(): number } | null;
   failure(): { errorText: string } | null;
 }
@@ -80,8 +81,19 @@ export function cleanEnv(env: NodeJS.ProcessEnv = process.env): Record<string, s
   return out;
 }
 
+/**
+ * Flags of the Chromium layer (@sparticuz/chromium) the demo browser goes without:
+ * - `--single-process`: a second browser context crashes Chromium ("Target.createTarget: Target closed"), and every
+ *   visit has its own. Without it Chromium runs a renderer process per context, which Lambda allows with
+ *   `--no-sandbox` and `--no-zygote` (both kept).
+ * - `--disable-web-security`, `--allow-running-insecure-content`: visitors' browsers enforce CORS and block mixed
+ *   content, so the measured failed requests are the ones real visitors get. Sites are also kept from reading each
+ *   other's responses.
+ */
+export const DEMO_DROPPED_FLAGS = ['--single-process', '--disable-web-security', '--allow-running-insecure-content'] as const;
+
 export async function launchDemoBrowser(proxyArgs: string[]): Promise<{ browser: DemoBrowser; ua: string }> {
-  const { browser, ua } = await launchBrowser(DESKTOP, { args: proxyArgs, env: cleanEnv() });
+  const { browser, ua } = await launchBrowser(DESKTOP, { args: proxyArgs, drop: DEMO_DROPPED_FLAGS, env: cleanEnv() });
   return { browser: browser as unknown as DemoBrowser, ua };
 }
 
@@ -181,9 +193,25 @@ export async function guardDemoPage(page: DemoPage, siteHost: string, endpoint: 
     } catch { /* abort */ }
     if (v !== 'continue') refused++;
     const done = v === 'continue' ? req.continue()
-      : v === 'empty' ? req.respond({ status: req.resourceType() === 'script' ? 200 : 204, contentType: req.resourceType() === 'script' ? 'text/javascript' : 'text/plain', body: '' })
+      : v === 'empty' ? req.respond(emptyResponse(req))
       : req.abort('blockedbyclient');
     void done.catch(() => undefined);
   });
   return { refused: () => refused };
+}
+
+/**
+ * The answer to a request we don't let through (other analytics, another WGO install): empty, and successful, CORS
+ * included, so the page sees it accepted. Without the CORS headers a cross-origin fetch would fail, and the report
+ * would count the site's analytics as failed requests: our doing, not the site's.
+ */
+export function emptyResponse(req: Pick<DemoRequest, 'resourceType' | 'headers' | 'frame' | 'method'>): { status: number; contentType: string; body: string; headers: Record<string, string> } {
+  const script = req.resourceType() === 'script';
+  let origin = '';
+  try { origin = req.headers().origin || new URL(req.frame()?.url() ?? '').origin; } catch { /* no page origin: same-origin only */ }
+  const cors: Record<string, string> = origin && origin !== 'null'
+    ? { 'access-control-allow-origin': origin, 'access-control-allow-credentials': 'true', 'access-control-allow-methods': 'GET, POST, OPTIONS',
+        'access-control-allow-headers': req.headers()['access-control-request-headers'] || 'content-type', vary: 'origin' }
+    : {};
+  return { status: script ? 200 : 204, contentType: script ? 'text/javascript' : 'text/plain', body: '', headers: cors };
 }

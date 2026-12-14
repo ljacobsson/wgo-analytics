@@ -54,11 +54,74 @@ Parameters:
     Default: ''
     Description: Optional project id that receives hourly Aurora DSQL metrics (wgo.dsql.storage_bytes, wgo.dsql.dpu) and a wgo.cluster event you can create triggers on.
 
+  InstantDemo:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Default: 'false'
+    Description: Instant Demo (docs/instant-demo.md). Anyone can enter a public website and get this install's dashboard filled by simulated visitors, without an account. Only for a dedicated demo installation, never one with real data.
+  DemoRunsPerDay:
+    Type: Number
+    Default: 300
+    MinValue: 1
+    Description: Instant Demo runs per day for the whole install.
+  DemoRunsPerIpPerHour:
+    Type: Number
+    Default: 3
+    MinValue: 1
+    Description: Instant Demo runs one IP address (an IPv6 /64) can start per hour.
+  DemoRunsPerSitePerDay:
+    Type: Number
+    Default: 10
+    MinValue: 1
+    Description: Instant Demo runs per website per day.
+  DemoMaxConcurrent:
+    Type: Number
+    Default: 3
+    MinValue: 2
+    MaxValue: 100
+    Description: Instant Demo runs that browse at the same time (one Chromium each); the rest wait in the queue.
+  DemoMonthlyBudgetUsd:
+    Type: Number
+    Default: 30
+    MinValue: 0
+    Description: Instant Demo stops starting runs for the month once their compute (billed duration x memory) reaches this.
+  DemoRetentionHours:
+    Type: Number
+    Default: 24
+    MinValue: 1
+    MaxValue: 168
+    Description: How long an Instant Demo's project, data and link last.
+  DemoSimulatorMemory:
+    Type: Number
+    Default: 3008
+    MinValue: 2048
+    MaxValue: 10240
+    Description: Memory (MB) of the Instant Demo simulator. More memory also means more CPU. New AWS accounts are limited to 3008 until the quota is raised.
+  DemoReportDays:
+    Type: Number
+    Default: 30
+    MinValue: 1
+    MaxValue: 365
+    Description: How long a published Instant Demo report stays online at /r/<id>.
+  DemoInfoUrl:
+    Type: String
+    Default: 'https://wgo-analytics.com/try/'
+    Description: Where the simulated visitors' user agent points site owners (WGO-InstantDemo/1.0 (+<url>)).
+  DemoSignupUrl:
+    Type: String
+    Default: 'https://wgo-analytics.com/account/#/signup?next=/new'
+    Description: '"Start tracking real visitors" in an Instant Demo.'
+  DemoSelfHostUrl:
+    Type: String
+    Default: 'https://wgo-analytics.com/docs/#deploy-it-yourself'
+    Description: The self-hosting link in an Instant Demo.
+
 Conditions:
   SignupDisabled: !Equals [!Ref AllowSelfSignup, 'false']
   HasCustomDomain: !Not [!Equals [!Ref CustomDomain, '']]
   HasHostedZone: !And [!Condition HasCustomDomain, !Not [!Equals [!Ref HostedZoneId, '']]]
   HasEmailAllowlist: !Not [!Equals [!Ref AllowedEmailDomains, '']]
+  IsInstantDemo: !Equals [!Ref InstantDemo, 'true']
 
 Rules:
   CustomDomainNeedsCertificate:
@@ -74,6 +137,7 @@ Mappings:
       CachingDisabled: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
       AllViewerExceptHostHeader: b689b0a8-53d0-40ab-baf2-68738e2966ac
       SecurityHeaders: 67f7725c-6f97-4210-82d7-5512b31e9d03
+      SimpleCORS: 60669652-455b-4ae9-85a4-c4c02393f86c
 
 Globals:
   Function:
@@ -772,6 +836,12 @@ Resources:
         Variables:
           # SQL tiles (lib/dashboards.ts tileData) stop in time to answer with a message
           SQL_TIMEOUT_MS: '12000'
+          # an Instant Demo's "Start tracking real visitors" links (GET /kiosk/v1/demo)
+          DEMO_SIGNUP_URL: !Ref DemoSignupUrl
+          DEMO_SELFHOST_URL: !Ref DemoSelfHostUrl
+          # a demo's report: when it's ready (after the write buffer), and its public address once published
+          WRITE_BUFFER_SECONDS: !Ref WriteBufferSeconds
+          DEMO_PUBLIC_URL: !If [HasCustomDomain, !Sub 'https://${CustomDomain}', !Sub 'https://${WebDistribution.DomainName}']
       Policies:
         - S3ReadPolicy: { BucketName: !Ref DataBucket }
         - Statement:
@@ -793,6 +863,7 @@ Resources:
 
   # Session recording, for the browser SDK (write-key auth, like /ingest): GET /replay/config says what to record,
   # POST /replay/start grants a session a recording slot within the project's limits (src/lib/recordings.ts).
+  # GET /replay/font passes a recorded site's web font on to the player, with CORS (src/lib/replayFonts.ts).
   ReplayFunction:
     Type: AWS::Serverless::Function
     Properties:
@@ -812,6 +883,9 @@ Resources:
         ReplayStart:
           Type: HttpApi
           Properties: { ApiId: !Ref HttpApi, Path: /replay/start, Method: POST }
+        ReplayFont:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Path: /replay/font, Method: GET }
     Metadata:
       BuildMethod: esbuild
       BuildProperties:
@@ -1126,8 +1200,10 @@ Resources:
               Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-SiteReviewFunction-run'
       Events:
         Schedule:
+          # Schedule names are per account and region: without the stack in them, a second WGO stack (e.g. the demo) collides.
           Type: ScheduleV2
           Properties:
+            Name: !Sub '${AWS::StackName}-monitor'
             ScheduleExpression: rate(1 minute)
             RetryPolicy: { MaximumRetryAttempts: 0 }
     Metadata:
@@ -1265,6 +1341,7 @@ Resources:
         Schedule:
           Type: ScheduleV2
           Properties:
+            Name: !Sub '${AWS::StackName}-maintenance'
             ScheduleExpression: rate(15 minutes)
             RetryPolicy: { MaximumRetryAttempts: 0 }
     Metadata:
@@ -1303,6 +1380,7 @@ Resources:
         Schedule:
           Type: ScheduleV2
           Properties:
+            Name: !Sub '${AWS::StackName}-uptime'
             ScheduleExpression: rate(1 minute)
             RetryPolicy: { MaximumRetryAttempts: 0 }
     Metadata:
@@ -1353,6 +1431,7 @@ Resources:
         Schedule:
           Type: ScheduleV2
           Properties:
+            Name: !Sub '${AWS::StackName}-screenshot'
             ScheduleExpression: rate(15 minutes)
             RetryPolicy: { MaximumRetryAttempts: 0 }
     Metadata:
@@ -1405,6 +1484,7 @@ Resources:
         Schedule:
           Type: ScheduleV2
           Properties:
+            Name: !Sub '${AWS::StackName}-lighthouse'
             ScheduleExpression: rate(15 minutes)
             RetryPolicy: { MaximumRetryAttempts: 0 }
     Metadata:
@@ -1478,6 +1558,105 @@ Resources:
         Sourcemap: true
         External: [pg-native, '@duckdb/node-api']
         EntryPoints: [src/handlers/aisearch.ts]
+
+  # ---------------------------------------------------------------- Instant Demo (InstantDemo=true only)
+  # POST /demo/v1/runs creates a temporary project, a kiosk token for it and a run (lib/demos.ts), and queues the run.
+  # A message nobody picked up within 15 minutes is stale: whoever asked has left (and lib/demos.ts shows the run as
+  # failed after 10).
+  DemoQueue:
+    Type: AWS::SQS::Queue
+    Condition: IsInstantDemo
+    Properties:
+      MessageRetentionPeriod: 900
+      VisibilityTimeout: 1440 # 6 x the simulator's timeout
+      SqsManagedSseEnabled: true
+
+  # Also publishes reports (renders their share card in Chromium, lib/demo/publish.ts) and serves them at /r/{id}.
+  DemoFunction:
+    Type: AWS::Serverless::Function
+    Condition: IsInstantDemo
+    Properties:
+      CodeUri: ./
+      Handler: demo.handler
+      MemorySize: 2048
+      Timeout: 30
+      Layers: [!Ref ChromiumLayer, !Ref DuckDbLayer]
+      Environment:
+        Variables:
+          DEMO_PUBLIC_URL: !If [HasCustomDomain, !Sub 'https://${CustomDomain}', !Sub 'https://${WebDistribution.DomainName}']
+          DEMO_INFO_URL: !Ref DemoInfoUrl
+          DEMO_REPORT_DAYS: !Ref DemoReportDays
+          WRITE_BUFFER_SECONDS: !Ref WriteBufferSeconds
+          DEMO_QUEUE_URL: !Ref DemoQueue
+          DEMO_RUNS_PER_DAY: !Ref DemoRunsPerDay
+          DEMO_RUNS_PER_IP_PER_HOUR: !Ref DemoRunsPerIpPerHour
+          DEMO_RUNS_PER_SITE_PER_DAY: !Ref DemoRunsPerSitePerDay
+          DEMO_MONTHLY_BUDGET_USD: !Ref DemoMonthlyBudgetUsd
+          DEMO_RETENTION_HOURS: !Ref DemoRetentionHours
+          # keys the hashes of callers' IP addresses (per-IP limit): unique to the stack, never sent anywhere
+          DEMO_SALT: !Select [2, !Split ['/', !Ref AWS::StackId]]
+      Policies:
+        - SQSSendMessagePolicy: { QueueName: !GetAtt DemoQueue.QueueName }
+        - S3ReadPolicy: { BucketName: !Ref DataBucket } # the report reads the demo's events (lib/demo/report.ts)
+        - Statement:
+            - Effect: Allow
+              Action: dsql:DbConnectAdmin
+              Resource: !GetAtt DsqlCluster.ResourceArn
+      Events:
+        DemoPost:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Path: '/demo/{proxy+}', Method: POST }
+        DemoDelete:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Path: '/demo/{proxy+}', Method: DELETE }
+        # published reports, through CloudFront (/r/*) on the install's domain
+        ReportPage:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Path: '/r/{proxy+}', Method: GET }
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: es2022
+        Sourcemap: true
+        External: [pg-native, '@duckdb/node-api', '@sparticuz/chromium', puppeteer-core]
+        EntryPoints: [src/handlers/demo.ts]
+
+  # The simulated visitors (lib/demo/simulate.ts): one run per message, one Chromium per run. Its role grants nothing
+  # beyond reading its queue (SAM adds that for the event source): events go to the public ingest with the demo's
+  # write key, progress to the demo API with the run's secret. Every connection Chromium makes goes through the run's
+  # proxy, which only reaches public addresses on ports 80 and 443 (lib/demo/proxy.ts).
+  DemoSimulatorFunction:
+    Type: AWS::Serverless::Function
+    Condition: IsInstantDemo
+    Properties:
+      CodeUri: ./
+      Handler: demosim.handler
+      MemorySize: !Ref DemoSimulatorMemory
+      Timeout: 240 # the visitors browse for 90 s (lib/demo/simulate.ts; up to 200 s in development), then deliver what's left
+      EphemeralStorage: { Size: 2048 }
+      Layers: [!Ref ChromiumLayer]
+      Environment:
+        Variables:
+          DEMO_ENDPOINT: !If [HasCustomDomain, !Sub 'https://${CustomDomain}', !Sub 'https://${WebDistribution.DomainName}']
+          DEMO_API_URL: !Sub 'https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com'
+          DEMO_INFO_URL: !Ref DemoInfoUrl
+      Events:
+        Queue:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt DemoQueue.Arn
+            BatchSize: 1
+            ScalingConfig:
+              MaximumConcurrency: !Ref DemoMaxConcurrent
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: es2022
+        Sourcemap: true
+        External: [pg-native, '@duckdb/node-api', '@sparticuz/chromium', puppeteer-core]
+        EntryPoints: [src/handlers/demosim.ts]
 
   # Site reviews (lib/siteReview/run.ts): one crawl or review per invocation. Renders the project's site in headless
   # Chromium, runs fixed checks over the pages and the project's traffic, then a Strands agent on the GitHub Agent's
@@ -1609,7 +1788,7 @@ Resources:
     Properties:
       ServiceToken: !GetAtt MigrateFunction.Arn
       SchemaVersion: !Ref SchemaVersion
-      SchemaHash: '2026-12-14-2' # bump when src/lib/schema.ts changes
+      SchemaHash: '2026-12-14-3' # bump when src/lib/schema.ts changes
 
   # ---------------------------------------------------------------- dashboard + SDK hosting
   WebBucket:
@@ -1672,6 +1851,24 @@ Resources:
           EnableAcceptEncodingBrotli: true
           CookiesConfig: { CookieBehavior: none }
           QueryStringsConfig: { QueryStringBehavior: whitelist, QueryStrings: [k] }
+          HeadersConfig: { HeaderBehavior: whitelist, Headers: [Origin] }
+
+  # Recorded sites' fonts for the recording player (GET /replay/font?u=…): a font at a URL doesn't change, so the edge
+  # keeps each for a day (failures for 5 minutes, as the function says). Origin is in the key so API Gateway sees it
+  # and adds its CORS header; there is one dashboard origin, so that doesn't split the cache.
+  ReplayFontCachePolicy:
+    Type: AWS::CloudFront::CachePolicy
+    Properties:
+      CachePolicyConfig:
+        Name: !Sub '${AWS::StackName}-replay-font'
+        DefaultTTL: 86400
+        MinTTL: 0
+        MaxTTL: 604800
+        ParametersInCacheKeyAndForwardedToOrigin:
+          EnableAcceptEncodingGzip: false
+          EnableAcceptEncodingBrotli: false
+          CookiesConfig: { CookieBehavior: none }
+          QueryStringsConfig: { QueryStringBehavior: whitelist, QueryStrings: [u] }
           HeadersConfig: { HeaderBehavior: whitelist, Headers: [Origin] }
 
   # The MCP server must know the URL clients use (its OAuth resource identifier). API Gateway only sees its own
@@ -1782,6 +1979,17 @@ Resources:
             FunctionAssociations:
               - EventType: viewer-request
                 FunctionARN: !GetAtt IntakeBodyFunction.FunctionMetadata.FunctionARN
+          # Instant Demo: published reports and their share cards (lib/demo/publish.ts), cached at the edge
+          - !If
+            - IsInstantDemo
+            - PathPattern: /r/*
+              TargetOriginId: api
+              ViewerProtocolPolicy: redirect-to-https
+              AllowedMethods: [GET, HEAD]
+              CachedMethods: [GET, HEAD]
+              CachePolicyId: !FindInMap [CloudFront, Managed, CachingOptimized]
+              Compress: true
+            - !Ref AWS::NoValue
           - PathPattern: /replay/config
             TargetOriginId: api
             ViewerProtocolPolicy: https-only
@@ -1790,6 +1998,15 @@ Resources:
             CachePolicyId: !Ref ReplayConfigCachePolicy
             OriginRequestPolicyId: !Ref IngestOriginRequestPolicy
             Compress: true
+          # recorded sites' fonts for the player: cached at the edge, always with a CORS header
+          - PathPattern: /replay/font
+            TargetOriginId: api
+            ViewerProtocolPolicy: https-only
+            AllowedMethods: [GET, HEAD, OPTIONS]
+            CachedMethods: [GET, HEAD]
+            CachePolicyId: !Ref ReplayFontCachePolicy
+            ResponseHeadersPolicyId: !FindInMap [CloudFront, Managed, SimpleCORS]
+            Compress: false
           - PathPattern: /replay/start
             TargetOriginId: api
             ViewerProtocolPolicy: https-only
@@ -1897,6 +2114,10 @@ Outputs:
   CloudFrontDomain:
     Description: Point a CNAME for CustomDomain here if its DNS is not in Route 53
     Value: !GetAtt WebDistribution.DomainName
+  DemoApiUrl:
+    Condition: IsInstantDemo
+    Description: Instant Demo, POST {url} here to start one (the website's /try/ page does)
+    Value: !Sub 'https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com/demo/v1/runs'
   ApiUrl:
     Description: Dashboard API
     Value: !Sub 'https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com'

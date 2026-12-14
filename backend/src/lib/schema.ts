@@ -1296,4 +1296,45 @@ export const SCHEMA_STATEMENTS: string[] = [
      PRIMARY KEY (project_id, raw_session)
    )`,
   `CREATE INDEX ASYNC IF NOT EXISTS cookieless_sessions_created_idx ON cookieless_sessions (created_at)`,
+  // Instant Demo (lib/demos.ts, docs/instant-demo.md): a demo is a temporary project that expires (the maintenance job
+  // deletes it like any deleted project), and a run of simulated visitors that fills it. Runs are kept after their
+  // project is gone, for the rate limits and the cost accounting, and deleted after 35 days.
+  `ALTER TABLE projects ADD COLUMN IF NOT EXISTS expires_at timestamptz`,
+  `CREATE INDEX ASYNC IF NOT EXISTS projects_expires_idx ON projects (expires_at)`,
+  `CREATE TABLE IF NOT EXISTS demo_runs (
+     id uuid PRIMARY KEY,
+     project_id uuid NOT NULL,
+     url text,
+     host text NOT NULL,
+     ip_hash text NOT NULL,
+     status text NOT NULL,
+     outcome text,
+     secret_hash text NOT NULL,
+     progress jsonb,
+     result jsonb,
+     error text,
+     cost_usd double precision,
+     created_at timestamptz NOT NULL DEFAULT now(),
+     started_at timestamptz,
+     first_data_at timestamptz,
+     finished_at timestamptz
+   )`,
+  `CREATE INDEX ASYNC IF NOT EXISTS demo_runs_ip_idx ON demo_runs (ip_hash, created_at)`,
+  `CREATE INDEX ASYNC IF NOT EXISTS demo_runs_host_idx ON demo_runs (host, created_at)`,
+  `CREATE INDEX ASYNC IF NOT EXISTS demo_runs_created_idx ON demo_runs (created_at)`,
+  `CREATE INDEX ASYNC IF NOT EXISTS demo_runs_project_idx ON demo_runs (project_id)`,
+  // published Website Experience Reports (lib/demo/publish.ts): a sanitized snapshot and its share card, kept after
+  // the demo's project is gone, until expires_at (30 days)
+  `CREATE TABLE IF NOT EXISTS demo_reports (
+     id text PRIMARY KEY,
+     run_id uuid NOT NULL,
+     project_id uuid NOT NULL,
+     host text NOT NULL,
+     report jsonb NOT NULL,
+     card_png text,
+     created_at timestamptz NOT NULL DEFAULT now(),
+     expires_at timestamptz NOT NULL
+   )`,
+  `CREATE INDEX ASYNC IF NOT EXISTS demo_reports_project_idx ON demo_reports (project_id)`,
+  `CREATE INDEX ASYNC IF NOT EXISTS demo_reports_expires_idx ON demo_reports (expires_at)`,
 ];

@@ -1,7 +1,7 @@
 import { createServer, request, type Server } from 'node:http';
 import { connect, type AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
-import { cleanEnv, demoEndpointAllows, initScript, isTracker, requestVerdict, userAgentFor } from '../src/lib/demo/browser';
+import { DEMO_DROPPED_FLAGS, cleanEnv, demoEndpointAllows, emptyResponse, initScript, isTracker, requestVerdict, userAgentFor } from '../src/lib/demo/browser';
 import { chooseLink, pageKey, pickWeighted, rng, safeControl, safeLink, type LinkCandidate, type PageScan } from '../src/lib/demo/explore';
 import { DEFAULT_VISITORS, PROFILES } from '../src/lib/demo/profiles';
 import { addressChecker, parseAuthority, proxyArgs, startProxy, type DemoProxy } from '../src/lib/demo/proxy';
@@ -334,5 +334,27 @@ describe('starting a simulation', () => {
       expect(['unreachable', 'invalid-url'], url).toContain(r.outcome);
     }
     expect(launched).toBe(false);
+  });
+});
+
+describe('requests we answer empty', () => {
+  const req = (type: string, headers: Record<string, string> = {}, frameUrl = 'https://shop.example.com/products') =>
+    ({ resourceType: () => type, method: () => 'POST', headers: () => headers, frame: () => ({ parentFrame: () => null, url: () => frameUrl }) });
+  it('succeed for the page, CORS included, so a blocked analytics call never shows as a failed request', () => {
+    const r = emptyResponse(req('fetch', { origin: 'https://shop.example.com', 'access-control-request-headers': 'content-type,x-gtm' }));
+    expect(r).toMatchObject({ status: 204, body: '' });
+    expect(r.headers).toMatchObject({ 'access-control-allow-origin': 'https://shop.example.com', 'access-control-allow-credentials': 'true', 'access-control-allow-headers': 'content-type,x-gtm' });
+  });
+  it('take the page origin when the request has none, and are an empty script for scripts', () => {
+    expect(emptyResponse(req('xhr')).headers['access-control-allow-origin']).toBe('https://shop.example.com');
+    expect(emptyResponse(req('script'))).toMatchObject({ status: 200, contentType: 'text/javascript' });
+    expect(emptyResponse(req('fetch', {}, 'about:blank')).headers).toEqual({});
+  });
+});
+
+describe('the demo browser on Lambda', () => {
+  it('runs without the layer flags that crash a second context or turn off CORS', () => {
+    // --single-process: Target.createTarget fails ("Target closed") as soon as a visit opens its own context
+    expect(DEMO_DROPPED_FLAGS).toEqual(expect.arrayContaining(['--single-process', '--disable-web-security', '--allow-running-insecure-content']));
   });
 });

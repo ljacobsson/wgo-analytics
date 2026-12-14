@@ -1,3 +1,4 @@
+import { isDemo } from '../lib/demo';
 import { useEffect, useMemo, useRef } from 'react';
 import { ArrowLeft, ListTree, MonitorPlay, Waypoints } from 'lucide-react';
 import type { AnalyticsEvent } from '../api/contract';
@@ -132,7 +133,7 @@ export function RecordingPlayerPage({ sessionId }: { sessionId: string }) {
                 <p className="px-4 py-6 text-center text-[12.5px] text-faint">No events from this session.</p>
               ) : events.map((e, i) => {
                 const at = Date.parse(e.ts);
-                const trace = e.type === 'http_error' && typeof e.props.trace === 'string' ? e.props.trace : null;
+                const trace = !isDemo() && e.type === 'http_error' && typeof e.props.trace === 'string' ? e.props.trace : null; // no Traces page in a demo
                 return (
                   <div key={e.id} data-i={i} role="button" tabIndex={0} onClick={() => pb.seek(at - 1500)} onKeyDown={(k) => { if (k.key === 'Enter') pb.seek(at - 1500); }}
                     className={cn('flex w-full items-start gap-3 px-4 py-2 text-left text-[12.5px] transition-colors hover:bg-[var(--hl)] cursor-pointer', i === current && 'bg-accent/10', at > t + 50 && 'opacity-55')}>

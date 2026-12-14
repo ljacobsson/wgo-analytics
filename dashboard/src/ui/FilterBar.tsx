@@ -10,6 +10,7 @@ import { PAGES, useProject } from '../lib/project';
 import { navigate, useRoute, useSetParams } from '../lib/router';
 import { useTime } from '../lib/time';
 import { isKiosk } from '../lib/kiosk';
+import { isDemo } from '../lib/demo';
 import { Button, useDebounced, useToast } from './kit';
 import { Popover } from './Popover';
 import { newTriggerHref } from './RowActions';
@@ -199,20 +200,22 @@ export function FilterBar({ scope, className }: { scope: FilterScope; className?
   const route = useRoute();
   const page = route.segments[2] ?? '';
   useRecordFilterUse(project.id, scope, filters);
-  if (isKiosk()) return <ReadOnlyFilters filters={filters} className={className} />;
+  // a demo can filter, but has no triggers, saved views or traffic switches (the server includes synthetic traffic)
+  const demo = isDemo();
+  if (isKiosk() && !demo) return <ReadOnlyFilters filters={filters} className={className} />;
   const triggerFilters = [...pageFilters(page, route.params), ...filters];
   return (
     <FilterChips scope={scope} value={filters} onChange={setFilters} className={className}>
       {!filters.length && <QuickFilters scope={scope} onPick={setFilters} />}
       <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
-        {scope === 'events' && <TrafficMenu />}
-        {triggerFilters.length > 0 && (
+        {scope === 'events' && !demo && <TrafficMenu />}
+        {triggerFilters.length > 0 && !demo && (
           <button onClick={() => navigate(newTriggerHref(project.id, route.params, scope, triggerFilters))}
             className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-line px-2.5 py-0.5 text-[12px] text-muted hover:border-[var(--line-strong)] hover:text-fg cursor-pointer"
             title={`Get notified in Slack or by webhook when new ${scope === 'events' ? 'events' : scope} match what this page shows`}>
             <BellPlus size={12} />Create trigger
           </button>)}
-        <ViewsMenu scope={scope} page={page} onPick={setFilters} />
+        {!demo && <ViewsMenu scope={scope} page={page} onPick={setFilters} />}
       </div>
     </FilterChips>
   );

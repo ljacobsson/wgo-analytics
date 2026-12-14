@@ -15,6 +15,7 @@ import { LiveCtx, useFirehose, type FeedItem } from '../live/store';
 import { botsParam, currentFilters, devParam, filtersParam, trafficShown } from '../lib/filters';
 
 const GeoMap = lazy(() => import('../charts/GeoMap'));
+import { isDemo } from '../lib/demo';
 import { useProject } from '../lib/project';
 import { navigate, pageHref, useRoute, useSetParams } from '../lib/router';
 import { useTime } from '../lib/time';
@@ -443,7 +444,7 @@ export function Overview() {
         <Kpi label="HTTP errors" icon={<Globe size={14} />} onWhy={() => setWhy({ metric: 'events', where: type('http_error'), label: 'Failed requests' })} cur={T('httpErrors')} prev={P('httpErrors')} spark={sp('http_error')} color="var(--s2)" invert />
       </div>
 
-      <GoalTiles onWhy={setWhy} />
+      {!isDemo() && <GoalTiles onWhy={setWhy} />}
 
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
       <Card className="xl:col-span-2">
@@ -455,7 +456,7 @@ export function Overview() {
               {fmtNum(s.devSessions)} {s.devSessions === 1 ? 'session' : 'sessions'} from localhost, private addresses or your development hosts {s.devSessions === 1 ? 'is' : 'are'} left out of the numbers.
             </EmptyState>
           ) : empty ? (
-            <EmptyState icon={<Download size={22} />} title="No events in this range" action={<Button variant="primary" onClick={() => navigate(pageHref(project.id, 'settings', route.params))}>Install the snippet</Button>}>Add the snippet to your site and events will show up here within seconds.</EmptyState>
+            <EmptyState icon={<Download size={22} />} title="No events in this range" action={isDemo() ? undefined : <Button variant="primary" onClick={() => navigate(pageHref(project.id, 'settings', route.params))}>Install the snippet</Button>}>{isDemo() ? 'Events show up here as the visitors browse.' : 'Add the snippet to your site and events will show up here within seconds.'}</EmptyState>
           ) : <TimeChart times={chart.times} series={chart.series} mode="bars" height={280} markers={markers} bucketMs={s!.bucketSeconds * 1000} />}
         </div>
       </Card>
@@ -478,7 +479,7 @@ export function Overview() {
         </Card>
         <Breakdowns />
         <Campaigns />
-        <SearchCard />
+        {!isDemo() && <SearchCard />}
         <HoursCard />
       </div>
     </div>

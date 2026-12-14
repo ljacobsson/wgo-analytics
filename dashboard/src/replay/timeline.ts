@@ -1,4 +1,5 @@
 import type { RecordingChunk } from '../api/contract';
+import { getConfig } from '../api/config';
 
 /**
  * Turns a recording's chunks (see sdk/src/replay/recorder.ts for the record format) into per-tab tracks, and
@@ -262,9 +263,36 @@ const PLAYER_CSS = '<style>*,*::before,*::after{transition:none!important;animat
 const NO_REFERRER = '<meta name="referrer" content="no-referrer">';
 const CROSSORIGIN = /(<(?:link|img)\b[^>]*?)\s+crossorigin(?:="[^"]*")?(?=[\s/>])/gi;
 
+const FONT_FACE = /@font-face\s*\{[^}]*\}/gi;
+const CSS_URL = /\burl\(\s*(["']?)([^"')]*)\1\s*\)/g;
+
+/**
+ * Points the @font-face URLs in `css` at WGO's font proxy (GET /replay/font, backend/src/lib/replayFonts.ts).
+ * Browsers load web fonts with CORS, and the player's iframe is on the dashboard's origin, so a site that serves
+ * its fonts without Access-Control-Allow-Origin (most self-hosted fonts) would replay in a fallback font.
+ * Relative URLs are resolved against `base`, the recorded page's base URL.
+ */
+export function proxyFonts(css: string, base: string, proxy: string): string {
+  if (!/@font-face/i.test(css)) return css;
+  return css.replace(FONT_FACE, (block) => block.replace(CSS_URL, (m, _q: string, u: string) => {
+    let abs: URL;
+    try { abs = new URL(u.trim(), base); } catch { return m; }
+    if (!/^https?:$/.test(abs.protocol)) return m; // data: fonts load as they are
+    return `url("${proxy}/replay/font?u=${encodeURIComponent(abs.href)}")`;
+  }));
+}
+
+const unescAttr = (s: string) => s.replace(/&quot;/g, '"').replace(/&amp;/g, '&');
+
+/** Where the font proxy is (the edge, which caches fonts), or null when there is none (mock mode). */
+function fontProxy(): string | null {
+  if (import.meta.env.VITE_MOCK) return null;
+  try { return getConfig().ingestUrl || null; } catch { return null; }
+}
+
 /**
  * The snapshot as a document for the player's iframe (srcdoc): stylesheets filled in, from an earlier snapshot
- * when the recorder didn't send them again because they hadn't changed.
+ * when the recorder didn't send them again because they hadn't changed, with their fonts loaded through WGO.
  */
 export function snapshotHtml(tl: Timeline, s: Snap): Promise<string | null> {
   s.html ??= (async () => {
@@ -277,10 +305,14 @@ export function snapshotHtml(tl: Timeline, s: Snap): Promise<string | null> {
         if (o.meta.ch === s.meta.ch) css = (await payload(o))?.css ?? null;
       }
     }
+    // the recorder puts the page's base URL first in <head>
+    const base = unescAttr(/<base href="([^"]*)">/.exec(p.html)?.[1] ?? '') || s.meta.u || '';
+    const proxy = fontProxy();
+    const sheet = (t: string) => (proxy && base ? proxyFonts(t, base, proxy) : t);
     // markup first, before the CSS (which is text) is filled in
     const html = p.html.replace(CROSSORIGIN, '$1').replace(/<head\b[^>]*>/i, (m) => m + NO_REFERRER)
       .replace(/<style data-wgo-c="(\d+)"([^>]*)><\/style>/g, (_, i: string, rest: string) =>
-        `<style${rest}>${(css?.[Number(i)] ?? '').replace(/<\/style/gi, '<\\/style')}</style>`);
+        `<style${rest}>${sheet(css?.[Number(i)] ?? '').replace(/<\/style/gi, '<\\/style')}</style>`);
     const at = html.indexOf('</head>');
     return at >= 0 ? html.slice(0, at) + PLAYER_CSS + html.slice(at) : PLAYER_CSS + html;
   })();

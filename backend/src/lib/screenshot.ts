@@ -126,10 +126,14 @@ export async function fromLayer<T>(name: string): Promise<T> {
 }
 
 /**
- * `args` are added to Chromium's flags; `env` replaces the environment Chromium starts with (the Instant Demo
- * gives it one without the function's credentials, lib/demo/browser.ts).
+ * `args` are added to Chromium's flags; `drop` removes some of the layer's own flags (Lambda only); `env` replaces the
+ * environment Chromium starts with (the Instant Demo gives it one without the function's credentials and drops
+ * flags it can't use, lib/demo/browser.ts).
  */
-export async function launchBrowser(viewport: Viewport, opts: { args?: string[]; env?: Record<string, string> } = {}): Promise<{ browser: Browser; ua: string }> {
+export async function launchBrowser(
+  viewport: Viewport,
+  opts: { args?: string[]; drop?: readonly string[]; env?: Record<string, string> } = {},
+): Promise<{ browser: Browser; ua: string }> {
   const puppeteer = await fromLayer<Puppeteer>('puppeteer-core');
   const extra = opts.args ?? [];
   const env = opts.env ? { env: opts.env } : {};
@@ -145,7 +149,7 @@ export async function launchBrowser(viewport: Viewport, opts: { args?: string[];
     cr.setGraphicsMode = false;
     const executablePath = await cr.executablePath(); // unpacks Chromium and sets its library paths first
     browser = await puppeteer.launch({
-      args: await puppeteer.defaultArgs({ args: [...cr.args, ...extra], headless: 'shell' }),
+      args: await puppeteer.defaultArgs({ args: [...cr.args.filter((a) => !opts.drop?.includes(a)), ...extra], headless: 'shell' }),
       executablePath,
       headless: 'shell',
       defaultViewport: viewport,
