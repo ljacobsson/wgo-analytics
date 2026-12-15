@@ -62,6 +62,23 @@ next to your web analytics, in the same project.
 
 ![The Metrics page: a list of OpenTelemetry metrics such as http.server.request.duration, with a chart of the selected metric over 24 hours](docs/screenshots/metrics.jpg)
 
+### LLM observability
+
+See what your LLM calls cost and what they did. WGO reads model calls from the OpenTelemetry GenAI spans your app
+sends, next to the rest of its traces, and the **LLM** page shows spend, calls, tokens, errors and p95 latency.
+
+- **Breakdowns:** by model, provider, function (agent or AI SDK `functionId`), user, service, and the page or click in
+  the browser that started the call.
+- **Conversations:** a call opens its trace with the prompt, the response and the tool calls. Recording text can be
+  turned off. Call metadata is kept 400 days, the text for the raw retention (14 days by default).
+- **Cost:** as reported by the telemetry (AI Gateway, OpenRouter), else at the provider's list price for the models
+  WGO has a price for. A model without a price gets no cost.
+- **Alerts:** a trigger on the `llm` scope, e.g. `costUsd` sum over 5 in 1 hour, or any call over 1 dollar.
+- **Frameworks:** the [`wgo-ai`](ai/) npm package for Convex and the AI SDK 7 (no OpenTelemetry SDK, no manual
+  flush), Strands Agents (Python and TypeScript), the AI SDK 4 to 6, OpenLLMetry, OpenInference and any other GenAI emitter.
+
+The dashboard has a setup guide at `/#/docs/llm`.
+
 ### Ask your AI assistant with MCP
 
 Connect Claude, VS Code, Cursor or any other MCP client and ask about traffic, errors, traces and metrics in
@@ -375,6 +392,25 @@ AI search is in beta: what it measures, how it measures it and what it costs may
 Only the questions and the search options (model, approximate location, language) go to the providers, never
 visitor data. Answers and the pages they cite are treated as untrusted data wherever an agent reads them.
 
+### Competitor watch: what your competitors change on their sites
+
+The **Competitors** page reads your competitors' websites on a schedule (weekly by default) and keeps what each one says:
+positioning, products and features, pricing, offers and terms, claims, integrations, customers and news, each with a
+quote from the page it's on. The first check describes every competitor; after that, each report shows only what
+changed (items added, changed and removed, prices that changed, pages new in their sitemap), what it means for you, and a
+digest with a few moves you could make. **Where you stand** lists what competitors offer that your site doesn't.
+
+- **Who to watch**: AI search's competitors with a website are watched without asking. Add others by name and website,
+  or have the agents' model suggest some from your site, your company context and AI search's answers (WGO only shows
+  ones whose site loads). Up to 10 per project.
+- **Cost**: it runs on the agents' model (the same key the GitHub Agent and AI search use). Pages whose text didn't change
+  aren't sent to the model, and only the changed lines of the ones that did, so a check where nothing changed costs
+  nothing. Set a monthly cap in the page's settings; at the cap, checks still find changed prices and new pages.
+- **Polite crawling**: up to 25 pages per competitor (12 by default), the same pages each time, paths robots.txt
+  disallows for every crawler are skipped, and legal, account and cart pages are never read.
+- It needs Site reviews or AI search turned on by an admin. A `competitor_watch` trigger sends each report to Slack or a
+  webhook.
+
 ### Teams and access control
 
 Accounts use Cognito with email sign-up. Projects have owners and members, and you can invite people by email.
@@ -646,6 +682,31 @@ wrong key doesn't produce an error response: the data is dropped and the OTLP fu
 can be up to about 750 KB as sent (gzip counts), the size of an SQS message after base64.
 The dashboard has a setup guide for Node.js and Python, on servers and AWS Lambda.
 
+### LLM apps
+
+Convex, with the [`wgo-ai`](ai/README.md) package (works the same for the AI SDK 7 on Node, Vercel or edge, without `wgoConvex`):
+
+```ts
+import { registerTelemetry } from 'ai'
+import { wgoConvex } from 'wgo-ai/convex'
+
+export const wgo = wgoConvex({ writeKey: process.env.WGO_WRITE_KEY, endpoint: process.env.WGO_ENDPOINT, register: registerTelemetry })
+export const tracedAction = wgo.action(action) // define your actions with it; call generateText with telemetry: { functionId: 'chat' }
+```
+
+Strands Agents, with its own OpenTelemetry exporter:
+
+```bash
+pip install 'strands-agents[otel]'
+OTEL_EXPORTER_OTLP_ENDPOINT=https://wgo.example.com
+OTEL_EXPORTER_OTLP_HEADERS=x-wgo-key=wk_…
+OTEL_SEMCONV_STABILITY_OPT_IN=gen_ai_latest_experimental
+```
+
+then `StrandsTelemetry().setup_otlp_exporter()` and `Agent(trace_attributes={"user.id": …, "session.id": …})`. On AWS
+Lambda call `telemetry.tracer_provider.force_flush()` before the handler returns. The dashboard guide covers
+Convex, the AI SDK 6 and 7, Strands (Python, TypeScript, Lambda), users, cost, privacy and alerts.
+
 ## Cookies and privacy
 
 **WGO sets no cookies**, neither on your visitors nor in the dashboard. The CloudFront distribution doesn't
@@ -733,10 +794,12 @@ It then sees exactly the projects you're a member of. The tools are:
 - **Surveys:** `list_surveys`, `create_survey`, `update_survey` (also starts and pauses one), `delete_survey`, and `survey_results`.
 - **Dashboards and queries:** `query_measures` returns any number (events, Web Vitals, goals, spans, logs, metrics, uptime checks, Lighthouse scores) as a total, over time or split by a field; `list_measure_names` lists the names to use. `list_dashboards`, `get_dashboard`, `create_dashboard`, `update_dashboard`, `add_dashboard_tile` and `delete_dashboard` manage custom dashboards.
 - **OpenTelemetry:** `get_topology` (the architecture map: visitors → website → services → databases, queues and external APIs, each edge with the clicks and pages that caused its traffic), `list_services`, `list_traces`, `get_trace`, `search_logs`, `list_metrics`, `get_metric_series`
+- **LLM apps:** `get_llm_usage` (spend, calls, tokens, errors and latency, grouped by model, provider, function, user, the page or click that started the call, or service) and `list_llm_calls` (single calls with their cost, tokens, latency and origin in the browser; `get_trace` opens one call's conversation)
 - **Uptime and Lighthouse:** `list_uptime_checks`; `get_lighthouse` (scores, lab metrics and a 30-day trend per page; for one page its failing audits and run history), `run_lighthouse` (audit pages again now), and `pin_lighthouse_url` (add a page to audit; owners only).
 - **GitHub Agent** (when the install has [the GitHub Agent](#github-agent-ai-fixes-for-your-errors-opt-in)): `list_fix_runs` shows each run's status, pull request and root cause. `start_fix_run` starts one on an error group, a failed span, an error log, site review findings, a page's failing Lighthouse audits or a reason a competitor's pages are cited, for projects whose owners turned the agent on.
 - **Site review** (when the install has [Site reviews](#site-review-an-agent-that-reviews-your-website-opt-in)): `list_site_reviews`, `get_site_review` (findings with the page, evidence, suggestion and exact before/after text), `start_site_review`, and `update_site_findings` to mark findings done or dismissed once you've made the changes.
 - **AI search** (when an admin turned on [AI search](#ai-search-what-ai-assistants-answer-about-you-beta-opt-in)): `get_ai_visibility` (mention, citation and source rates per provider, model, topic and question, with competitors and the businesses answers name that aren't competitors yet; with a `findingId`, the before/after measurement of a finding's deployed change), `list_ai_prompts`, `list_ai_responses` (answers with their sources and what WGO found in them), `get_ai_citations` (the most cited domains and pages), and `start_ai_visibility_check`, which asks the project's questions now (owners only; it costs API credits). `list_competitor_crawls` says why a competitor's pages get cited and whether the brand's pages do the same, `start_competitor_crawl` finds out for one competitor (owners only; it costs model tokens), and `decide_competitor_suggestion` adds or dismisses a business the answers name (owners only). Visits from AI assistants are `get_ai_traffic`, under product analytics.
+- **Competitor watch**: `get_competitor_watch` (the watched competitors, the latest report with what each changed and the digest, or one competitor's ledger and history) and `check_competitors`, which checks them all now (owners only; it costs model tokens).
 - **Google** (when a project owner connected them in the dashboard): `search_console` puts Google's clicks, impressions and position next to what those visitors did; `google_ads_campaigns` gives each campaign's spend, conversions and verdict; `start_google_ads_plan` and `get_google_ads_plan` propose budget changes, which owners apply in the dashboard.
 - **Personal data** (owners only): `erase_user` deletes or de-identifies one person's data, and `list_erasure_requests` shows how those requests went.
 
@@ -861,6 +924,7 @@ See [android/README.md](android/README.md).
 | [backend/](backend/) | AWS SAM app: ingest, OTLP, dashboard API, WebSocket live feed, MCP server, DSQL schema migration |
 | [dashboard/](dashboard/) | React dashboard: accounts, projects, install snippets, analytics, live watches, map, traces/logs/metrics |
 | [android/](android/) | Android home-screen widget app. [README](android/README.md) |
+| [ai/](ai/) | `wgo-ai` npm package: AI SDK 7 and Convex telemetry for LLM observability. [README](ai/README.md) |
 | [cli/](cli/) | `wgo` command line (npm `wgo-analytics-cli`): every MCP tool as a command, Cognito sign-in. [README](cli/README.md) |
 | [examples/demo.html](examples/demo.html) | Demo shop page that exercises every capture type (`?auto=1` drives itself) |
 | [scripts/setup.mjs](scripts/setup.mjs) | `npm run setup`: interactive first-deploy wizard that writes `deploy.env` |

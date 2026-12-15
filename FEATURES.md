@@ -7,7 +7,7 @@
 WGO monitors your real users in the browser (clicks, pageviews, errors and Web Vitals) and collects traces, logs
 and metrics from your backends over OpenTelemetry. It all lands in one dashboard that updates as it happens.
 
-[Web analytics](#live-web-analytics) · [OpenTelemetry](#opentelemetry-metrics-traces-and-logs) · [Alerts](#know-when-something-breaks-and-why) · [GitHub Agent](#github-agent-let-ai-fix-your-errors-opt-in) · [Site review](#site-review-an-agent-that-reviews-your-website-opt-in) · [AI search (beta)](#ai-search-what-ai-assistants-answer-about-you-beta-opt-in) · [Costs](#see-what-it-costs) · [Android](#a-home-screen-widget-for-android) · [Wall screens](#your-dashboard-on-a-wall-screen) · [MCP](#ask-your-ai-assistant-with-mcp) · [Deploy it yourself](README.md#deploy-it-yourself)
+[Web analytics](#live-web-analytics) · [OpenTelemetry](#opentelemetry-metrics-traces-and-logs) · [LLM apps](#llm-observability) · [Alerts](#know-when-something-breaks-and-why) · [GitHub Agent](#github-agent-let-ai-fix-your-errors-opt-in) · [Site review](#site-review-an-agent-that-reviews-your-website-opt-in) · [AI search (beta)](#ai-search-what-ai-assistants-answer-about-you-beta-opt-in) · [Costs](#see-what-it-costs) · [Android](#a-home-screen-widget-for-android) · [Wall screens](#your-dashboard-on-a-wall-screen) · [MCP](#ask-your-ai-assistant-with-mcp) · [Deploy it yourself](README.md#deploy-it-yourself)
 
 </div>
 
@@ -107,6 +107,28 @@ The dashboard has a setup guide for Node.js and Python, on servers and AWS Lambd
 
 ---
 
+## LLM observability
+
+See what your LLM calls cost and what they did. WGO reads model calls from the OpenTelemetry GenAI spans your app
+sends, in the same project as your web analytics and traces.
+
+- 💸 Spend, calls, tokens, errors and p95 latency, each against the previous period, and spend over time.
+- 🔎 Split by model, provider, function (agent or AI SDK `functionId`), user, service, and the page or click in the
+  browser that started the call. A calls table opens the trace, with the prompt, the response and the tool calls.
+- 🧾 Cost as the telemetry reports it (AI Gateway, OpenRouter), else at the provider's list price. A model WGO has no
+  price for gets no cost instead of a guess.
+- 🔔 Alerts on spend, such as `costUsd` sum over 5 in 1 hour, or on any single call over 1 dollar.
+- 🔒 Prompt and response text is recorded by default and can be turned off. Call metadata is kept 400 days; the text,
+  which lives in the spans, for the raw retention. Erasing a person also removes their LLM calls.
+- 🔌 `wgo-ai` for Convex and the AI SDK 7 needs no OpenTelemetry SDK and no manual flush, and links each call to the
+  click that caused it. Strands Agents (Python and TypeScript), the AI SDK 4 to 6, OpenLLMetry and OpenInference
+  send through their normal OpenTelemetry exporters.
+- 🤖 Ask your assistant over MCP: `get_llm_usage` and `list_llm_calls`.
+
+The dashboard has a setup guide for Convex, the AI SDK and Strands Agents.
+
+---
+
 ## Know when something breaks, and why
 
 - 🔗 A failed request in the browser opens the backend trace it started, and the trace links back to the visitor's
@@ -198,6 +220,18 @@ AI search is in beta: what it measures and how may still change.
 Answers from the APIs can differ from what the ChatGPT, Claude or Gemini apps tell a signed-in person, and WGO can't
 tie a question to the visits it led to. Visits from AI assistants are on the same page either way (see
 [Live web analytics](#live-web-analytics)).
+
+---
+
+## Competitor watch: what your competitors change
+
+Name your competitors (AI search's are there already, or let WGO suggest some) and WGO reads their websites every
+week. The first time, it describes each one: how they position themselves, what they sell and for how much, their
+offers, claims, integrations and customers. After that you only hear about what changed: a new plan, a price that went
+up, free shipping that disappeared, a bold new claim, a page that just appeared in their sitemap. Each report comes with
+what it means for you and a few things you could do, and Where you stand lists what they offer that you don't.
+
+Unchanged pages are never sent to the model, so a quiet week costs nothing. Reports can go to Slack.
 
 ---
 

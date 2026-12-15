@@ -1,0 +1,80 @@
+{
+  "name": "wgo-ai",
+  "version": "0.1.0",
+  "description": "AI SDK 7 telemetry for WGO (What's going on?): OpenTelemetry GenAI spans over fetch, with Convex wrappers",
+  "keywords": [
+    "wgo",
+    "ai-sdk",
+    "opentelemetry",
+    "genai",
+    "llm",
+    "observability",
+    "convex"
+  ],
+  "license": "MIT",
+  "homepage": "https://github.com/ljacobsson/wgo-analytics/tree/main/ai#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ljacobsson/wgo-analytics.git",
+    "directory": "ai"
+  },
+  "bugs": "https://github.com/ljacobsson/wgo-analytics/issues",
+  "type": "module",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./convex": {
+      "types": "./dist/convex/index.d.ts",
+      "import": "./dist/convex/index.js"
+    },
+    "./convex/client": {
+      "types": "./dist/convex/client.d.ts",
+      "import": "./dist/convex/client.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "prepack": "cp ../LICENSE LICENSE && npm run build",
+    "prepublishOnly": "npm test"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "peerDependencies": {
+    "ai": "^7.0.0",
+    "convex": "^1.17.0"
+  },
+  "peerDependenciesMeta": {
+    "ai": {
+      "optional": true
+    },
+    "convex": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.5",
+    "ai": "^7.1.5",
+    "convex": "^1.17.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.6.0",
+    "vitest": "^3.0.0",
+    "zod": "^4.6.7"
+  }
+}

@@ -30,7 +30,7 @@ import { dayOfKey, dayPrefix, projectPrefix, type RawTable } from './store/table
  */
 
 const STALL_LIMIT = 5;
-const FILE_TABLES: RawTable[] = ['events', 'visitor_days', 'replays'];
+const FILE_TABLES: RawTable[] = ['events', 'visitor_days', 'replays', 'llm_calls'];
 const BATCH = 500;
 const MAX_ID = 256;
 
@@ -71,8 +71,8 @@ interface Row {
   completed_at: Date | null;
 }
 
-const NO_COUNTS: ErasureCounts = { events: 0, visitorDays: 0, replayChunks: 0, recordings: 0, surveyResponses: 0, identities: 0, files: 0 };
-const COUNT_OF: Record<string, keyof ErasureCounts> = { events: 'events', visitor_days: 'visitorDays', replays: 'replayChunks' };
+const NO_COUNTS: ErasureCounts = { events: 0, visitorDays: 0, replayChunks: 0, recordings: 0, surveyResponses: 0, identities: 0, files: 0, llmCalls: 0 };
+const COUNT_OF: Record<string, keyof ErasureCounts> = { events: 'events', visitor_days: 'visitorDays', replays: 'replayChunks', llm_calls: 'llmCalls' };
 
 const toRequest = (r: Row): ErasureRequest => ({
   id: r.id,
@@ -231,6 +231,9 @@ function matchSql(table: RawTable, r: Row): string {
       return `coalesce(person IN ${users} OR user_id IN ${users} OR (user_id IS NULL AND anon_id IN ${anons}), false)`;
     case 'replays':
       return `coalesce(anon_id IN ${litList(r.anon_ids ?? [])} OR session_id IN ${litList(s.allSessions)}, false)`;
+    // LLM calls know only the backend's user id (enduser.id / user.id), no anonymous or session id
+    case 'llm_calls':
+      return `coalesce(user_id IN ${users}, false)`;
     default:
       throw new Error(`no erasure for ${table}`);
   }
@@ -245,6 +248,7 @@ function transformSql(table: RawTable, r: Row): (rel: string) => string {
   const replace = table === 'events'
     ? [P('user_id'), P('anon_id'), P('session_id'), none('city'), none('region'), none('lat'), none('lon'),
         `CASE WHEN __m AND type = 'identify' THEN NULL ELSE props END AS props`]
+    : table === 'llm_calls' ? [P('user_id')]
     : [P('person'), P('anon_id'), P('user_id')];
   return (rel) => `SELECT * REPLACE (${replace.join(', ')}) FROM (SELECT *, ${m} AS __m FROM (${rel}))`;
 }
@@ -356,7 +360,7 @@ async function rewritePending(job: Job, deadline: number, failed: Set<string>): 
     try {
       const res = await rewriteFiles(next.table, r.project_id, dayOfKey(next.key)!, [{ key: next.key, size: 0 }], transformSql(next.table, r));
       if (res.key) p.written.push(res.key);
-      job.counts[COUNT_OF[next.table]] += next.n;
+      job.counts[COUNT_OF[next.table]] = (job.counts[COUNT_OF[next.table]] ?? 0) + next.n; // llmCalls: absent in jobs filed before it
       job.counts.files++;
       p.pending = p.pending!.filter((x) => x.key !== next.key);
       await save(job);

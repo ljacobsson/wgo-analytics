@@ -26,12 +26,14 @@ import * as SV from './surveys';
 import * as GSC from './search';
 import * as ADS from './googleAds';
 import * as OUT from './outreach';
+import * as COMP from './competitors';
 import * as CCTX from './companyContext';
 import * as LH from './lighthouse';
 import { aiTraffic } from './aiTraffic';
 import * as AIS from './aiSearchInstall';
 import * as AIP from './aiSearch';
 import * as WSM from './workspaces';
+import * as LLMM from './llm';
 
 interface Db { budgets?: Budget[]; suppressions?: Record<string, ErrorSuppression[]>; projects: Project[]; members: Record<string, Member[]>; devices?: Device[]; triggers?: Record<string, Trigger[]>; integrations?: Record<string, SlackIntegration[]>; kiosks?: Record<string, Kiosk[]>; views?: Record<string, SavedView[]>; goals?: Record<string, Goal[]>; clickAliases?: Record<string, ClickAlias[]>; uptime?: Record<string, UP.MockCheck[]>; recordingSettings?: Record<string, RecordingSettings>; destinations?: MockDestination[] }
 /** A saved destination: a project's (projectId) or an account's (owner). Slack channels note their workspace. */
@@ -392,6 +394,14 @@ export function handleApi(method: string, url: URL, body: unknown, email: string
         throw e;
       }
     }
+    case 'competitors': {
+      try {
+        return COMP.competitorsApi(method, pid, parts.slice(3), url, body, email, project.role === 'owner');
+      } catch (e) {
+        if (e instanceof COMP.CompetitorsMockError) throw new MockHttpError(e.status, e.message);
+        throw e;
+      }
+    }
     case 'site': return parts[3] === 'image' ? mockSiteImage() : mockSite(pid);
     case 'collection': {
       const scoped = (db.budgets ?? []).filter((b) => b.scope === 'install' || b.projectId === pid);
@@ -400,7 +410,7 @@ export function handleApi(method: string, url: URL, body: unknown, email: string
     case 'nav-badges': {
       // the demo's arrivals, hours ago: what each page counts since ?page (a week ago when it's missing)
       const demo: Record<string, number[]> = pid === 'prj_demo'
-        ? { 'site-review': [3, 100], surveys: [0.5, 2, 5, 9, 20, 30, 50, 80], outreach: [1, 26, 70], 'google-ads': [], 'ai-search': [6] }
+        ? { 'site-review': [3, 100], surveys: [0.5, 2, 5, 9, 20, 30, 50, 80], outreach: [1, 26, 70], 'google-ads': [], 'ai-search': [6], competitors: [20] }
         : {};
       const count = (page: string) => {
         const t = Date.parse(url.searchParams.get(page) ?? '');
@@ -409,7 +419,7 @@ export function handleApi(method: string, url: URL, body: unknown, email: string
       };
       const checks = db.uptime?.[pid] ?? (pid === 'prj_demo' ? UP.seedChecks(now) : []);
       return {
-        new: { 'site-review': count('site-review'), surveys: count('surveys'), outreach: count('outreach'), 'google-ads': count('google-ads'), 'ai-search': count('ai-search') },
+        new: { 'site-review': count('site-review'), surveys: count('surveys'), outreach: count('outreach'), 'google-ads': count('google-ads'), 'ai-search': count('ai-search'), competitors: count('competitors') },
         uptimeDown: checks.filter((c) => c.enabled && c.state === 'down').length,
       };
     }
@@ -437,7 +447,7 @@ export function handleApi(method: string, url: URL, body: unknown, email: string
           cooldownSeconds: input.cooldownSeconds ?? 300, enabled: input.enabled ?? true, signingSecret: 'whsec_' + hex(24, Date.now(), 7),
           createdBy: email, createdAt: new Date().toISOString(), lastFiredAt: null, fireCount: 0, lastStatus: null,
           kind: input.kind ?? 'match', metric: input.metric ?? null, windowMinutes: input.windowMinutes ?? null,
-          condition: input.condition ?? (input.kind === 'site_review' ? { reviews: 'done' } : input.kind === 'ai_visibility' ? { outcomes: 'all' } : null),
+          condition: input.condition ?? (input.kind === 'site_review' ? { reviews: 'done' } : input.kind === 'ai_visibility' ? { outcomes: 'all' } : input.kind === 'competitor_watch' ? { competitorReports: 'changes' } : null),
           status: input.kind === 'threshold' || input.kind === 'anomaly' ? { state: 'ok', since: new Date().toISOString(), lastValue: 3, lastEvaluatedAt: new Date().toISOString(), baseline: input.kind === 'anomaly' ? { median: 4, low: 0, high: 10, days: 7 } : null } : null,
           destinationLabel: labelOf(db, input.destination!), slackTemplate: input.slackTemplate ?? null,
         };
@@ -445,7 +455,8 @@ export function handleApi(method: string, url: URL, body: unknown, email: string
       }
       if (id === 'preview' && method === 'POST') {
         const c = input.condition;
-        const v = input.metric?.agg === 'session_rate' ? 0.031 : input.metric?.agg === 'count' ? 7 : 840;
+        const v = input.scope === 'llm' && input.metric ? LLMM.metricValue(now - (input.windowMinutes ?? 15) * 60_000, now, input.filters ?? [], input.metric.agg, input.metric.field) ?? 0
+          : input.metric?.agg === 'session_rate' ? 0.031 : input.metric?.agg === 'count' ? 7 : 840;
         return { value: v, fires: !!c && ('op' in c ? (c.op === 'above' ? v > c.value : v < c.value) : false), baseline: c && 'direction' in c ? { median: 6, low: 1, high: 13, days: 7 } : null,
           window: { from: new Date(now - (input.windowMinutes ?? 15) * 60_000).toISOString(), to: new Date(now).toISOString() } };
       }
@@ -719,6 +730,7 @@ export function handleApi(method: string, url: URL, body: unknown, email: string
         }
         return { builtin, discovered: fscope === 'metrics' ? [{ field: 'attributes.host.name', type: 'json', count: 4100 }, { field: 'attributes.http.route', type: 'json', count: 3800 }] : [] };
       }
+      if (fscope === 'llm') { const rows = LLMM.sample(from, to); return parts[3] === 'values' ? F.values('llm', rows, qp('field') ?? '', qp('q')) : F.fields('llm', []); }
       const scope = fscope as 'events' | 'logs' | 'spans';
       const sample = scope === 'logs' ? D.logs({ from, to, limit: 300 }).logs : D.events({ from, to, limit: 300 }).events;
       return parts[3] === 'values' ? F.values(scope, sample, qp('field') ?? '', qp('q')) : F.fields(scope, sample);
@@ -758,8 +770,13 @@ export function handleApi(method: string, url: URL, body: unknown, email: string
       TOPO.setHidden(pid, b.id, !!b.hidden, email);
       return { ok: true };
     }
+    case 'llm': {
+      const filters = F.parse(qp('filters'));
+      if (parts[3] === 'calls') return LLMM.llmCalls(from, to, { kind: qp('kind'), sort: qp('sort'), errorsOnly: qp('errorsOnly') === '1', traceId: qp('traceId'), limit }, filters);
+      return LLMM.llmUsage(from, to, (qp('groupBy') ?? 'model') as never, filters, now);
+    }
     case 'traces':
-      if (parts[3]) return D.browserTrace(parts[3]) ?? { spans: D.genTrace(D.slotOf(parts[3])) };
+      if (parts[3]) return LLMM.llmTrace(parts[3]) ?? D.browserTrace(parts[3]) ?? { spans: D.genTrace(D.slotOf(parts[3])) };
       return D.traces({ from, to, service: qp('service'), minDurationMs: qp('minDurationMs') ? Number(qp('minDurationMs')) : undefined, errorsOnly: qp('errorsOnly') === '1', q: qp('q'), limit });
     case 'logs': return D.logs({ from, to, before: qp('before') ? Date.parse(qp('before')!) : undefined, severity: qp('severity') ? Number(qp('severity')) : undefined, service: qp('service'), traceId: qp('traceId'), q: qp('q'), filters: F.parse(qp('filters')), limit });
     case 'metrics':

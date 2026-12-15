@@ -1,0 +1,5 @@
+export { wgoTelemetry } from './telemetry'
+export type { WgoOptions, WgoTelemetry, WgoSpan, StartSpanOptions } from './telemetry'
+export { runWithWgoContext, currentWgoContext, setAsyncLocalStorage, parseTraceparent, formatTraceparent } from './context'
+export type { WgoContext } from './context'
+export { VERSION } from './version'

@@ -1,9 +1,11 @@
 import { InfoTip } from '../ui/InfoTip';
 import { SpanFix } from './FixAgent';
 import { useMemo, useState } from 'react';
-import { ArrowLeft, ChevronDown, ChevronRight, ListTree, MonitorPlay, MonitorSmartphone, ScrollText, Search, Waypoints } from 'lucide-react';
+import { ArrowLeft, BrainCircuit, ChevronDown, ChevronRight, ListTree, MonitorPlay, MonitorSmartphone, MousePointerClick, ScrollText, Search, Waypoints } from 'lucide-react';
 import { useServices, useTrace, useTraces } from '../api/hooks';
-import type { BrowserRequest, Span, TraceSummary } from '../api/contract';
+import type { BrowserRequest, LlmCall, LlmOrigin, Span, TraceSummary } from '../api/contract';
+import { conversationOf, type Conversation, type Message, type Part } from '../lib/llmConversation';
+import { fmtUsd } from './Llm';
 import { useProject } from '../lib/project';
 import { useTime } from '../lib/time';
 import { navigate, pageHref, useRoute, useSetParams } from '../lib/router';
@@ -104,9 +106,10 @@ function buildTree(spans: Span[]): Node[] {
   return roots;
 }
 
-function Waterfall({ spans }: { spans: Span[] }) {
+function Waterfall({ spans, llm = [] }: { spans: Span[]; llm?: LlmCall[] }) {
   const { project } = useProject(); const route = useRoute();
   const [selId, setSelId] = useState<string | null>(null);
+  const llmOf = useMemo(() => new Map(llm.map((c) => [c.spanId, c])), [llm]);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const t0 = Math.min(...spans.map((s) => Date.parse(s.start))), t1 = Math.max(...spans.map((s) => Date.parse(s.end)));
   const total = Math.max(1, t1 - t0);
@@ -117,9 +120,12 @@ function Waterfall({ spans }: { spans: Span[] }) {
     walk(buildTree(spans)); return out;
   }, [spans, collapsed]);
   const sel = spans.find((s) => s.spanId === selId) ?? rows[0]?.span;
+  const selCall = sel ? llmOf.get(sel.spanId) : undefined;
+  const conversation = useMemo(() => (sel ? conversationOf(sel) : null), [sel]);
   const ticks = [0, 0.25, 0.5, 0.75, 1];
   return (
     <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_400px]">
+      {llm.length > 0 && <LlmSummary calls={llm} selected={sel?.spanId} onSelect={setSelId} />}
       <Card className="flex max-h-[calc(100dvh-180px)] min-h-[320px] flex-col overflow-hidden">
         <div className="flex shrink-0 items-center justify-between gap-3 border-b border-line px-4 py-2.5"><div className="flex flex-wrap gap-x-4 gap-y-1">{svc.map((s) => <span key={s} className="inline-flex items-center gap-1.5 text-[12px] text-muted"><i className="h-2 w-2 rounded-[3px]" style={{ background: serviceColor(svc, s) }} />{s}</span>)}</div>
           <span className="shrink-0 whitespace-nowrap tnum text-[12px] text-muted">{spans.length} spans · {fmtMs(total)}</span></div>
@@ -137,6 +143,7 @@ function Waterfall({ spans }: { spans: Span[] }) {
                 <div className="flex min-w-0 items-center gap-1 px-4" style={{ paddingLeft: 16 + n.depth * 14 }}>
                   {n.children.length ? <button onClick={(e) => { e.stopPropagation(); setCollapsed((c) => { const x = new Set(c); x.has(s.spanId) ? x.delete(s.spanId) : x.add(s.spanId); return x; }); }} className="text-faint hover:text-fg cursor-pointer">{collapsed.has(s.spanId) ? <ChevronRight size={13} /> : <ChevronDown size={13} />}</button> : <i className="w-[13px]" />}
                   <span className="truncate text-[12.5px]" title={s.name}>{s.name}</span>
+                  {llmOf.has(s.spanId) && <LlmHint c={llmOf.get(s.spanId)!} />}
                 </div>
                 <div className="relative mr-4 h-full">
                   {ticks.map((k) => <i key={k} className="absolute inset-y-0 w-px bg-line/60" style={{ left: `${k * 100}%` }} />)}
@@ -157,6 +164,8 @@ function Waterfall({ spans }: { spans: Span[] }) {
           <Button className="mt-4 w-full" onClick={() => navigate(pageHref(project.id, 'logs', route.params, { traceId: sel.traceId }))}><ScrollText size={14} />View logs for this trace</Button>
           <RowActions key={sel.spanId} scope="spans" conditions={spanConditions(sel)} labels filterPage="traces" className="mt-2 justify-center" />
           <div className="mt-4"><SpanFix key={sel.spanId} span={sel} /></div>
+          {selCall && <div className="mt-5"><h4 className="mb-2 text-[12.5px] font-semibold text-muted">LLM call</h4><LlmCallFacts c={selCall} /></div>}
+          {conversation && <div className="mt-5"><h4 className="mb-2 text-[12.5px] font-semibold text-muted">{conversation.tool ? 'Tool call' : 'Conversation'}</h4><ConversationView key={sel.spanId} c={conversation} /></div>}
           {Object.keys(sel.attributes).length > 0 && <div className="mt-5"><h4 className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-faint">Attributes</h4><JsonView value={sel.attributes} /></div>}
           {Object.keys(sel.resource).length > 0 && <div className="mt-5"><h4 className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-faint">Resource</h4><JsonView value={sel.resource} /></div>}
           {sel.events.length > 0 && <div className="mt-5"><h4 className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-faint">Events</h4><div className="space-y-2">{sel.events.map((e, i) => (
@@ -188,6 +197,115 @@ function BrowserOrigin({ b }: { b: BrowserRequest }) {
   );
 }
 
+// ---------- LLM calls in a trace ----------
+const tokensOf = (c: LlmCall) => (c.inputTokens ?? 0) + (c.outputTokens ?? 0);
+
+/** Tokens and cost next to an LLM span's name in the waterfall. */
+function LlmHint({ c }: { c: LlmCall }) {
+  if (c.kind !== 'generation' && c.kind !== 'embedding') return null;
+  return <span className="ml-1 shrink-0 whitespace-nowrap text-[11px] text-faint tnum">{fmtNum(tokensOf(c))} tok{c.costUsd != null && ` · ${fmtUsd(c.costUsd)}`}</span>;
+}
+
+/** What the trace's model calls cost and used, and the calls themselves (click one to select its span). */
+function LlmSummary({ calls, selected, onSelect }: { calls: LlmCall[]; selected?: string; onSelect: (spanId: string) => void }) {
+  const model = calls.filter((c) => c.kind === 'generation' || c.kind === 'embedding').sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts));
+  const tools = calls.filter((c) => c.kind === 'tool');
+  const cost = model.reduce((s, c) => s + (c.costUsd ?? 0), 0), priced = model.some((c) => c.costUsd != null);
+  const fn = calls.find((c) => c.function)?.function, user = calls.find((c) => c.userId)?.userId;
+  return (
+    <Card className="xl:col-span-2">
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-1 border-b border-line px-4 py-2.5 text-[13px]">
+        <span className="inline-flex items-center gap-2 font-medium"><BrainCircuit size={15} className="text-muted" />{model.length} model call{model.length === 1 ? '' : 's'}{tools.length > 0 && `, ${tools.length} tool call${tools.length === 1 ? '' : 's'}`}</span>
+        <span className="text-muted tnum">{fmtNum(model.reduce((s, c) => s + tokensOf(c), 0))} tokens</span>
+        {priced && <span className="text-muted tnum">{fmtUsd(cost)}</span>}
+        {fn && <span className="text-muted">{fn}</span>}
+        {user && <span className="text-muted">user <Mono>{user}</Mono></span>}
+      </div>
+      <div className="overflow-x-auto"><div className="min-w-[640px] py-1">
+        {model.map((c) => (
+          <button key={c.spanId} onClick={() => onSelect(c.spanId)} className={cn('grid w-full cursor-pointer grid-cols-[minmax(160px,1.4fr)_minmax(120px,1fr)_90px_80px_80px_90px] items-center gap-3 px-4 py-1.5 text-left text-[12.5px] tnum transition-colors hover:bg-[var(--hl)]', selected === c.spanId && 'bg-accent/10')}>
+            <span className="truncate font-medium">{c.model ?? c.operation}{c.status === 'error' && <span className="ml-1.5 font-normal text-bad">failed</span>}</span>
+            <span className="truncate text-muted">{c.finishReason ?? (c.status === 'error' ? c.error : '')}</span>
+            <span className="text-right text-muted" title={`${fmtNum(c.inputTokens)} in · ${fmtNum(c.outputTokens)} out`}>{fmtNum(tokensOf(c))} tok</span>
+            <span className="text-right">{fmtUsd(c.costUsd)}</span>
+            <span className="text-right text-muted">{fmtMs(c.durationMs)}</span>
+            <span className="text-right text-faint">{c.ttftMs != null ? `first ${fmtMs(c.ttftMs)}` : ''}</span>
+          </button>))}
+      </div></div>
+    </Card>
+  );
+}
+
+function LlmCallFacts({ c }: { c: LlmCall }) {
+  const tokens = c.inputTokens != null || c.outputTokens != null
+    ? `${fmtNum(c.inputTokens)} in · ${fmtNum(c.outputTokens)} out${c.cacheReadTokens ? ` · ${fmtNum(c.cacheReadTokens)} from cache` : ''}${c.cacheWriteTokens ? ` · ${fmtNum(c.cacheWriteTokens)} written to cache` : ''}` : null;
+  return <Dl rows={[
+    ['Model', c.model], ['Provider', c.provider], ['Function', c.function], ['User', c.userId && <Mono>{c.userId}</Mono>], ['Conversation', c.conversationId && <Mono>{c.conversationId}</Mono>],
+    ['Tool', c.toolName], ['Tokens', tokens], ['Cost', c.costUsd != null ? `${fmtUsd(c.costUsd)} (${c.costSource === 'reported' ? 'reported by the provider' : 'list price'})` : c.kind === 'generation' || c.kind === 'embedding' ? 'no price for this model' : null],
+    ['First token', c.ttftMs != null ? fmtMs(c.ttftMs) : null], ['Finish reason', c.finishReason], ['Error', c.error],
+  ]} />;
+}
+
+const ROLE: Record<string, string> = { system: 'System', user: 'User', assistant: 'Assistant', tool: 'Tool', developer: 'Developer' };
+const show = (v: unknown) => (typeof v === 'string' ? v : JSON.stringify(v, null, 2));
+
+function Clamp({ text, max = 1200 }: { text: string; max?: number }) {
+  const [all, setAll] = useState(false);
+  const long = text.length > max;
+  return <>{all || !long ? text : text.slice(0, max) + '…'}{long && <button onClick={() => setAll(!all)} className="ml-1 cursor-pointer text-accent hover:underline">{all ? 'Show less' : 'Show all'}</button>}</>;
+}
+
+function PartView({ p }: { p: Part }) {
+  if (p.type === 'text') return <div className="whitespace-pre-wrap break-words"><Clamp text={p.text} /></div>;
+  if (p.type === 'reasoning') return <div className="whitespace-pre-wrap break-words italic text-muted"><Clamp text={p.text} max={400} /></div>;
+  if (p.type === 'tool_call') return <div><div className="text-[12px] text-muted">Calls <span className="font-medium text-fg">{p.name}</span></div><pre className="mt-1 overflow-x-auto rounded-md bg-[var(--hl)] p-2 font-mono text-[11.5px]">{show(p.args)}</pre></div>;
+  if (p.type === 'tool_result') return <div><div className="text-[12px] text-muted">Result{p.name && <> of <span className="font-medium text-fg">{p.name}</span></>}</div><pre className="mt-1 max-h-48 overflow-auto rounded-md bg-[var(--hl)] p-2 font-mono text-[11.5px]"><Clamp text={show(p.result)} max={2000} /></pre></div>;
+  return <JsonView value={p.value} />;
+}
+
+function MessageView({ m, output }: { m: Message; output?: boolean }) {
+  const [open, setOpen] = useState(m.role !== 'system');
+  return (
+    <div className={cn('rounded-lg border p-2.5 text-[12.5px]', output ? 'border-accent/40 bg-accent/5' : 'border-line')}>
+      <button onClick={() => setOpen(!open)} className="flex w-full cursor-pointer items-center justify-between gap-2 text-left text-[12px] font-medium text-muted">
+        <span>{ROLE[m.role] ?? m.role}{output && ' (response)'}</span>
+        <span className="font-normal text-faint">{m.finishReason ?? ''}{!open && ' · show'}</span>
+      </button>
+      {open && <div className="mt-1.5 space-y-2">{m.parts.length ? m.parts.map((p, i) => <PartView key={i} p={p} />) : <span className="text-faint">(empty)</span>}</div>}
+    </div>
+  );
+}
+
+/** The prompt and the answer of a model call, or a tool call's arguments and result. */
+function ConversationView({ c }: { c: Conversation }) {
+  if (c.tool) return (
+    <div className="space-y-2 text-[12.5px]">
+      <div><div className="text-[12px] text-muted">Arguments</div><pre className="mt-1 overflow-x-auto rounded-md bg-[var(--hl)] p-2 font-mono text-[11.5px]">{show(c.tool.args ?? null)}</pre></div>
+      <div><div className="text-[12px] text-muted">Result</div><pre className="mt-1 max-h-60 overflow-auto rounded-md bg-[var(--hl)] p-2 font-mono text-[11.5px]"><Clamp text={show(c.tool.result ?? null)} max={2000} /></pre></div>
+    </div>
+  );
+  return <div className="space-y-2">{c.input.map((m, i) => <MessageView key={'i' + i} m={m} />)}{c.output.map((m, i) => <MessageView key={'o' + i} m={m} output />)}</div>;
+}
+
+/** The pageview or click whose id begins this trace's id: the visitor action that started the LLM calls. */
+function LlmOriginCard({ o }: { o: LlmOrigin }) {
+  const { project } = useProject(); const route = useRoute();
+  const who = o.userId ?? (o.anonId ? `Visitor ${o.anonId.slice(0, 8)}` : 'A visitor');
+  return (
+    <Card className="flex flex-wrap items-center gap-x-5 gap-y-2 px-4 py-3">
+      <MousePointerClick size={18} className="shrink-0 text-muted" />
+      <div className="min-w-0 flex-1">
+        <div className="text-[13px] font-medium">Started in the browser: {o.type === 'click' ? <>a click on {o.label ? `“${o.label}”` : <Mono>{o.selector}</Mono>}</> : 'a page view'}</div>
+        <div className="mt-0.5 truncate text-[12px] text-muted">{who} on <Mono>{o.path ?? '?'}</Mono> · {fmtTime(o.ts)}</div>
+      </div>
+      {o.sessionId && <div className="flex shrink-0 items-center gap-2">
+        <a className="inline-flex items-center gap-1.5 rounded-lg border border-line px-2.5 py-1.5 text-[12.5px] hover:bg-[var(--hl)]" href={'#' + pageHref(project.id, `recordings/${encodeURIComponent(o.sessionId)}`, route.params, { t: String(Date.parse(o.ts)) })}><MonitorPlay size={14} />Replay at this moment</a>
+        <a className="inline-flex items-center gap-1.5 rounded-lg border border-line px-2.5 py-1.5 text-[12.5px] hover:bg-[var(--hl)]" href={'#' + pageHref(project.id, 'events', route.params, { sessionId: o.sessionId })}><ListTree size={14} />Session events</a>
+      </div>}
+    </Card>
+  );
+}
+
 function TraceDetail({ traceId }: { traceId: string }) {
   const { project } = useProject(); const route = useRoute();
   const t = useTrace(project.id, traceId, route.params.get('at'));
@@ -199,7 +317,8 @@ function TraceDetail({ traceId }: { traceId: string }) {
         <div className="min-w-0 flex-1"><div className="truncate text-[15px] font-semibold">{root?.name ?? 'Trace'}</div><div className="flex min-w-0 items-center gap-2"><Mono className="min-w-0 truncate text-faint">{traceId}</Mono><CopyButton text={traceId} className="shrink-0" /></div></div>
       </div>
       {t.data?.browser?.map((b) => <BrowserOrigin key={b.eventId} b={b} />)}
-      {t.isPending ? <Skeleton className="h-[420px]" /> : t.isError ? <ErrorState error={t.error} retry={() => t.refetch()} /> : t.data.spans.length === 0 ? <EmptyState title="Trace not found" /> : <Waterfall spans={t.data.spans} />}
+      {t.data?.origin && !t.data.browser?.length && <LlmOriginCard o={t.data.origin} />}
+      {t.isPending ? <Skeleton className="h-[420px]" /> : t.isError ? <ErrorState error={t.error} retry={() => t.refetch()} /> : t.data.spans.length === 0 ? <EmptyState title="Trace not found" /> : <Waterfall spans={t.data.spans} llm={t.data.llm} />}
     </div>
   );
 }

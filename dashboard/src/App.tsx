@@ -26,6 +26,7 @@ import { SearchPage } from './pages/Search';
 import { AiSearchPage } from './pages/AiSearch';
 import { GoogleAdsPage } from './pages/GoogleAds';
 import { OutreachPage } from './pages/Outreach';
+import { CompetitorsPage } from './pages/Competitors';
 import { CompanyContextPage } from './pages/CompanyContext';
 import { RetentionPage } from './pages/Retention';
 import { FlowsPage } from './pages/Flows';
@@ -33,6 +34,7 @@ import { SurveysPage } from './pages/Surveys';
 import { SiteReviewPage } from './pages/SiteReview';
 import { GoalFunnelPage } from './pages/GoalFunnel';
 import { TracesPage } from './pages/Traces';
+import { LlmPage } from './pages/Llm';
 import { ArchitecturePage } from './pages/Architecture';
 import { LogsPage } from './pages/Logs';
 import { MetricsPage } from './pages/Metrics';
@@ -48,6 +50,7 @@ import { AgentActivityPage } from './pages/AgentActivity';
 import { McpPage } from './pages/Mcp';
 import { GetStartedPage } from './pages/GetStarted';
 import { OtelDocs } from './docs/OtelDocs';
+import { LlmDocs } from './docs/LlmDocs';
 import { Docs } from './docs/Docs';
 import { DashboardsPage } from './dashboards/DashboardsPage';
 import { DashboardPage } from './dashboards/DashboardPage';
@@ -105,12 +108,14 @@ function Authed({ email }: { email: string }) {
       case 'google-ads': return <GoogleAdsPage />;
       case 'ai-search': return <AiSearchPage />;
       case 'outreach': return <OutreachPage />;
+      case 'competitors': return <CompetitorsPage />;
       case 'company-context': return <CompanyContextPage />;
       case 'retention': return <RetentionPage />;
       case 'surveys': return <SurveysPage sub={sub} />;
       case 'triggers': return <TriggersPage />;
       case 'architecture': return <ArchitecturePage />;
       case 'traces': return <TracesPage traceId={sub ?? null} />;
+      case 'llm': return <LlmPage />;
       case 'logs': return <LogsPage />;
       case 'metrics': return <MetricsPage />;
       case 'settings': return <SettingsPage />;
@@ -145,6 +150,6 @@ export default function App() {
   const route = useRoute();
   useEffect(() => { if (!auth.signedIn) qc.clear(); }, [auth.signedIn, qc]);
   // Public docs render the same whether or not you're signed in.
-  if (route.segments[0] === 'docs') return <ToastProvider>{route.segments[1] === 'opentelemetry' ? <OtelDocs /> : <Docs />}</ToastProvider>;
+  if (route.segments[0] === 'docs') return <ToastProvider>{route.segments[1] === 'opentelemetry' ? <OtelDocs /> : route.segments[1] === 'llm' ? <LlmDocs /> : <Docs />}</ToastProvider>;
   return <ToastProvider>{auth.signedIn ? <Authed email={auth.email ?? ''} /> : <AuthScreens />}</ToastProvider>;
 }

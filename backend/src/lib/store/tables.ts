@@ -21,7 +21,7 @@ export interface TableDef {
   parquetOnly?: string[];
 }
 
-export type RawTable = 'events' | 'logs' | 'spans' | 'metric_points' | 'replays' | 'checks' | 'visitor_days' | 'lighthouse' | 'ai_responses' | 'ai_citations';
+export type RawTable = 'events' | 'logs' | 'spans' | 'metric_points' | 'replays' | 'checks' | 'visitor_days' | 'lighthouse' | 'ai_responses' | 'ai_citations' | 'llm_calls';
 
 const s = 'string' as const, j = 'json' as const, ts = 'timestamp' as const, i = 'int' as const, d = 'double' as const, b = 'bigint' as const;
 
@@ -116,6 +116,18 @@ export const TABLES: Record<RawTable, TableDef> = {
       ['ts', ts], ['id', s], ['response_id', s], ['prompt_id', s], ['topic', s], ['provider', s], ['model', s],
       ['url', s], ['host', s], ['path', s], ['title', s], ['position', i], ['inline', i], ['own', i], ['competitor_id', s],
       ['analysis_version', i],
+    ],
+  },
+  // LLM calls from OpenTelemetry spans (lib/otlp/llm.ts): one row per model call, tool execution and agent run, with
+  // model, tokens and cost, kept ROLLUP_RETENTION_DAYS for spend over time. No prompt or response text: that stays in
+  // the span (raw retention). Keyed by span like spans; only generation and embedding rows carry a cost.
+  llm_calls: {
+    name: 'llm_calls', time: 'ts', key: ['trace_id', 'span_id'], sort: ['ts'],
+    columns: [
+      ['ts', ts], ['span_id', s], ['trace_id', s], ['parent_span_id', s], ['service', s], ['kind', s], ['operation', s],
+      ['provider', s], ['model', s], ['function', s], ['user_id', s], ['conversation_id', s], ['status', s], ['error', s],
+      ['finish_reason', s], ['input_tokens', b], ['output_tokens', b], ['cache_read_tokens', b], ['cache_write_tokens', b],
+      ['cost_usd', d], ['cost_source', s], ['duration_ms', d], ['ttft_ms', d], ['tool_name', s],
     ],
   },
 };

@@ -1,4 +1,4 @@
-import type { AiOutcomeNotice, AnalyticsEvent, FilterScope, LogRecord, SiteReviewNotice, SlackTemplate, Span, TriggerKind, TriggerMetric, TriggerWebhookPayload } from '../api/contract';
+import type { AiOutcomeNotice, AnalyticsEvent, LlmCall, CompetitorReportNotice, FilterScope, LogRecord, SiteReviewNotice, SlackTemplate, Span, TriggerKind, TriggerMetric, TriggerWebhookPayload } from '../api/contract';
 
 /**
  * Slack messages of triggers: the default one, and a trigger's own design (SlackTemplate: Block Kit blocks with
@@ -34,14 +34,26 @@ export function describeSpan(s: Span): string {
   return `${s.service}: ${s.name} · ${ms}${s.statusCode === 2 ? ` · error${s.statusMessage ? `: ${s.statusMessage}` : ''}` : ''}`;
 }
 
-const NOUN: Record<FilterScope, string> = { events: 'event', logs: 'log record', spans: 'span' };
+/** "chat gpt-4o-mini · weather-chat · 1,234 tokens · $0.0123 · 1.24 s · error: …" */
+export function describeLlmCall(c: LlmCall): string {
+  const ms = c.durationMs >= 1000 ? `${(c.durationMs / 1000).toFixed(2)} s` : `${Math.round(c.durationMs)} ms`;
+  const tokens = (c.inputTokens ?? 0) + (c.outputTokens ?? 0);
+  return [
+    c.kind === 'tool' ? `tool ${c.toolName ?? ''}`.trim() : `${c.operation} ${c.model ?? ''}`.trim(),
+    c.function, c.userId ? `user ${c.userId}` : null, tokens ? `${tokens.toLocaleString('en-US')} tokens` : null,
+    c.costUsd != null ? `$${c.costUsd.toFixed(4)}` : null, ms, c.status === 'error' ? `error${c.error ? `: ${c.error}` : ''}` : null,
+  ].filter(Boolean).join(' · ');
+}
+
+const NOUN: Record<FilterScope, string> = { events: 'event', logs: 'log record', spans: 'span', llm: 'LLM call' };
 
 const AGG_LABEL: Record<TriggerMetric['agg'], string> = {
-  count: 'Count', sessions: 'Sessions', session_rate: 'Share of sessions', avg: 'Average', p75: 'p75', p95: 'p95',
+  count: 'Count', sessions: 'Sessions', session_rate: 'Share of sessions', sum: 'Sum', avg: 'Average', p75: 'p75', p95: 'p95',
 };
 export const fmtValue = (v: number | null | undefined, m?: TriggerMetric) => {
   if (v == null) return 'no data';
   if (m?.agg === 'session_rate') return `${(v * 100).toFixed(1)}%`;
+  if (m?.field && /cost|usd/i.test(m.field)) return `$${v >= 100 ? v.toFixed(0) : v >= 1 ? v.toFixed(2) : v.toFixed(4)}`;
   if (m?.field && /duration|ms$|lcp|inp|fcp|ttfb/i.test(m.field)) return v >= 1000 ? `${(v / 1000).toFixed(2)} s` : `${Math.round(v)} ms`;
   return Number.isInteger(v) ? v.toLocaleString('en-US') : v.toFixed(2);
 };
@@ -76,6 +88,15 @@ const SEVERITY_DOT: Record<SiteReviewNotice['findings'][number]['severity'], str
 export function describeReview(r: SiteReviewNotice): string {
   if (r.status === 'failed') return `The site review of ${r.origin} failed${r.error ? `: ${r.error.replace(/[.\s]+$/, '')}` : ''}.`;
   return `Site review of ${r.origin}: ${plural(r.found, 'new finding')}, ${r.stillOpen.toLocaleString('en-US')} still open, ${r.resolved.toLocaleString('en-US')} resolved (${plural(r.pages, 'page')} reviewed).`;
+}
+
+const CHANGE_VERB: Record<CompetitorReportNotice['top'][number]['type'], string> = { added: 'added', changed: 'changed', removed: 'removed' };
+
+/** "Competitor report: 3 changes among 5 competitors." / "… failed: why". */
+export function describeCompetitorReport(r: CompetitorReportNotice): string {
+  if (r.status === 'failed') return `The competitor report failed${r.error ? `: ${r.error.replace(/[.\s]+$/, '')}` : ''}.`;
+  if (r.baseline) return `Competitor watch took its first look at ${plural(r.competitors, 'competitor')}; changes are reported from the next check.`;
+  return `Competitor report: ${r.headline ? r.headline.replace(/[.\s]+$/, '') : plural(r.changes, 'change')} (${plural(r.competitors, 'competitor')} checked).`;
 }
 
 const VERDICT_ICON: Record<AiOutcomeNotice['verdict'], string> = { improved: '📈', regressed: '📉', no_clear_change: '➖', too_few_answers: '❔', too_early: '⏳' };
@@ -137,6 +158,33 @@ export function templateVars(p: TriggerWebhookPayload): Vars {
       explanation: { plain: '' },
     };
   }
+  const cr = p.competitorReport;
+  if (p.kind === 'competitor_watch' && cr) {
+    const line = describeCompetitorReport(cr);
+    const list = cr.top.map((c) => ({ plain: `${c.competitor} ${CHANGE_VERB[c.type]}: ${c.text}`, md: `*${esc(c.competitor)}* ${CHANGE_VERB[c.type]}: ${esc(c.text)}` }));
+    const more = cr.changes > cr.top.length ? `…and ${cr.changes - cr.top.length} more` : '';
+    const digest = cr.summary ?? '';
+    return {
+      ...common,
+      headline: { plain: `${test}${cr.status === 'failed' ? '⚠️' : '🕵️'} ${p.trigger.name}` },
+      summary: { plain: `${line} Project ${p.project.name}.`, mrkdwn: `${esc(line)} Project *${esc(p.project.name)}*.` },
+      changes_list: {
+        plain: [...list.map((l) => `• ${l.plain.slice(0, 180)}`), more].filter(Boolean).join('\n'),
+        mrkdwn: [...list.map((l) => `• ${l.md.slice(0, 200)}`), more].filter(Boolean).join('\n').slice(0, 2900),
+      },
+      'report.status': { plain: cr.status },
+      'report.headline': { plain: cr.headline ?? '' },
+      'report.summary': { plain: digest, mrkdwn: esc(digest).slice(0, 2900) },
+      'report.changes': { plain: String(cr.changes) },
+      'report.competitors': { plain: String(cr.competitors) },
+      'report.error': { plain: cr.error ?? '' },
+      matches_list: { plain: '' },
+      matches: { plain: '' },
+      state: { plain: '' },
+      value: { plain: '' },
+      explanation: { plain: '' },
+    };
+  }
   const o = p.aiOutcome;
   if (p.kind === 'ai_visibility' && o) {
     const line = describeAiOutcome(o);
@@ -173,7 +221,7 @@ export function templateVars(p: TriggerWebhookPayload): Vars {
     };
   }
   const what = `${p.matches} matching ${NOUN[p.scope ?? 'events']}${p.matches === 1 ? '' : 's'}`;
-  const described = p.logs ? p.logs.map(describeLog) : p.spans ? p.spans.map(describeSpan) : p.events.map(describe);
+  const described = p.logs ? p.logs.map(describeLog) : p.spans ? p.spans.map(describeSpan) : p.llmCalls ? p.llmCalls.map(describeLlmCall) : p.events.map(describe);
   const recent = described.slice(-5).reverse();
   return {
     ...common,
@@ -201,9 +249,9 @@ function at(obj: unknown, segs: string[]): unknown {
   return undefined;
 }
 
-const ROWS = { event: 'events', log: 'logs', span: 'spans' } as const;
+const ROWS = { event: 'events', log: 'logs', span: 'spans', llm: 'llmCalls' } as const;
 
-/** A variable's value: a named one, or a field of the most recent matching row ("event.path", "span.attributes.http.route"). */
+/** A variable's value: a named one, or a field of the most recent matching row ("event.path", "span.attributes.http.route", "llm.model"). */
 function lookup(name: string, vars: Vars, p: TriggerWebhookPayload): Value {
   if (vars[name]) return vars[name];
   const [head, ...rest] = name.split('.');
@@ -282,6 +330,7 @@ function tidy(b: Json): Obj | null {
 /** The text Slack shows in notifications and where blocks can't be shown. */
 export function fallbackText(p: TriggerWebhookPayload): string {
   if (p.kind === 'site_review' && p.siteReview) return `${p.test ? '[test] ' : ''}${p.siteReview.status === 'failed' ? '⚠️' : '🔎'} ${p.trigger.name}: ${describeReview(p.siteReview)}`;
+  if (p.kind === 'competitor_watch' && p.competitorReport) return `${p.test ? '[test] ' : ''}${p.competitorReport.status === 'failed' ? '⚠️' : '🕵️'} ${p.trigger.name}: ${describeCompetitorReport(p.competitorReport)}`;
   if (p.kind === 'ai_visibility' && p.aiOutcome) return `${p.test ? '[test] ' : ''}${VERDICT_ICON[p.aiOutcome.verdict]} ${p.trigger.name}: ${describeAiOutcome(p.aiOutcome)}`;
   if (isAggregate(p)) return `${p.test ? '[test] ' : ''}${p.state === 'resolved' ? '✅ Resolved' : '🔔'} ${p.trigger.name}: ${describeAggregate(p)}`;
   return `🔔 ${p.test ? '[test] ' : ''}${p.trigger.name}: ${p.matches} matching ${NOUN[p.scope ?? 'events']}${p.matches === 1 ? '' : 's'}`;
@@ -305,9 +354,9 @@ export function defaultSlackTemplate(kind: TriggerKind = 'match'): SlackTemplate
     blocks: [
       { type: 'header', text: { type: 'plain_text', text: '{{headline}}', emoji: true } },
       md('{{summary}}'),
-      md(kind === 'match' ? '{{matches_list}}' : kind === 'site_review' ? '{{findings_list}}' : kind === 'ai_visibility' ? '{{outcome.summary}}' : '{{explanation}}'),
+      md(kind === 'match' ? '{{matches_list}}' : kind === 'site_review' ? '{{findings_list}}' : kind === 'ai_visibility' ? '{{outcome.summary}}' : kind === 'competitor_watch' ? '{{changes_list}}' : '{{explanation}}'),
       { type: 'actions', elements: [
-        { type: 'button', text: { type: 'plain_text', text: kind === 'site_review' ? 'Open the review' : kind === 'ai_visibility' ? 'Open the opportunities' : 'Open in WGO' }, url: '{{url}}' },
+        { type: 'button', text: { type: 'plain_text', text: kind === 'site_review' ? 'Open the review' : kind === 'ai_visibility' ? 'Open the opportunities' : kind === 'competitor_watch' ? 'Open the report' : 'Open in WGO' }, url: '{{url}}' },
         ...(kind === 'ai_visibility' ? [{ type: 'button', text: { type: 'plain_text', text: 'Pull request #{{pr.number}}' }, url: '{{pr.url}}' }] : []),
       ] },
     ],
@@ -316,7 +365,7 @@ export function defaultSlackTemplate(kind: TriggerKind = 'match'): SlackTemplate
 
 /** Slack Block Kit message for a notification: its trigger's design, or the default one. */
 export function slackMessage(p: TriggerWebhookPayload, template?: SlackTemplate | null): { text: string; blocks: Obj[] } {
-  const kind: TriggerKind = p.kind === 'site_review' && p.siteReview ? 'site_review' : p.kind === 'ai_visibility' && p.aiOutcome ? 'ai_visibility' : isAggregate(p) ? 'threshold' : 'match';
+  const kind: TriggerKind = p.kind === 'site_review' && p.siteReview ? 'site_review' : p.kind === 'ai_visibility' && p.aiOutcome ? 'ai_visibility' : p.kind === 'competitor_watch' && p.competitorReport ? 'competitor_watch' : isAggregate(p) ? 'threshold' : 'match';
   return (template && renderSlackTemplate(template, p)) ?? renderSlackTemplate(defaultSlackTemplate(kind), p)!;
 }
 
@@ -350,7 +399,17 @@ export function sampleEvent(now = new Date().toISOString()): AnalyticsEvent {
 }
 
 /** One example matching row of `scope`. */
-export function sampleRows(scope: FilterScope, now = new Date().toISOString()): Pick<TriggerWebhookPayload, 'events' | 'logs' | 'spans'> {
+export function sampleRows(scope: FilterScope, now = new Date().toISOString()): Pick<TriggerWebhookPayload, 'events' | 'logs' | 'spans' | 'llmCalls'> {
+  if (scope === 'llm') {
+    return {
+      events: [], llmCalls: [{
+        traceId: '0'.repeat(32), spanId: '0'.repeat(16), parentSpanId: null, ts: now, service: 'example-service', kind: 'generation', operation: 'chat',
+        provider: 'openai', model: 'gpt-4o-mini', function: 'example-chat', userId: 'user_42', conversationId: null, status: 'ok', error: null,
+        finishReason: 'stop', inputTokens: 1200, outputTokens: 300, cacheReadTokens: 0, cacheWriteTokens: 0, costUsd: 0.00036, costSource: 'list',
+        durationMs: 1840, ttftMs: 420, toolName: null,
+      }],
+    };
+  }
   if (scope === 'logs') return { events: [], logs: [{ id: crypto.randomUUID(), ts: now, severityNumber: 17, severityText: 'ERROR', body: 'Example log message', service: 'example-service', traceId: null, spanId: null, attributes: {}, resource: {} }] };
   if (scope === 'spans') return { events: [], spans: [{ traceId: '0'.repeat(32), spanId: '0'.repeat(16), parentSpanId: null, name: 'GET /example', kind: 2, service: 'example-service', start: now, end: now, durationMs: 1234, statusCode: 2, statusMessage: 'Example failure', attributes: {}, resource: {}, events: [] }] };
   return { events: [sampleEvent(now)] };
@@ -381,6 +440,25 @@ export function sampleSiteReview(origin: string | null, status: 'done' | 'failed
         { id: '00000000-0000-0000-0000-000000000001', title: 'Most visitors never reach the plans table', severity: 'high', category: 'conversion', path: '/pricing' },
         { id: '00000000-0000-0000-0000-000000000002', title: 'The hero image is a 2.4 MB PNG', severity: 'medium', category: 'performance', path: '/' },
         { id: '00000000-0000-0000-0000-000000000003', title: 'Typo in the introduction: “Recieve”', severity: 'low', category: 'language', path: '/docs/getting-started' },
+      ],
+    },
+  };
+}
+
+/** What a competitor_watch trigger's test notification reports: an example report. */
+export function sampleCompetitorReport(status: 'done' | 'failed' = 'done'): Pick<TriggerWebhookPayload, 'kind' | 'competitorReport' | 'events'> {
+  const failed = status === 'failed';
+  return {
+    kind: 'competitor_watch', events: [],
+    competitorReport: {
+      id: '00000000-0000-0000-0000-000000000000', status, trigger: 'scheduled', baseline: false, competitors: 5, changes: failed ? 0 : 7,
+      headline: failed ? null : 'Example: Acme cut its Pro plan to $19 and launched a Slack integration',
+      summary: failed ? null : 'Example: **Acme** lowered the price of its Pro plan from $29 to $19 per month and now advertises a Slack integration. **Globex** removed its free plan.',
+      error: failed ? 'Example: none of the competitors’ sites could be read' : null,
+      top: failed ? [] : [
+        { competitor: 'Acme', type: 'changed', kind: 'pricing', text: 'Pro plan now $19 per month (was $29)', importance: 'high', url: 'https://www.example.com/pricing' },
+        { competitor: 'Acme', type: 'added', kind: 'integration', text: 'Slack integration', importance: 'medium', url: 'https://www.example.com/integrations' },
+        { competitor: 'Globex', type: 'removed', kind: 'offer', text: 'Free plan', importance: 'medium', url: 'https://www.example.com/pricing' },
       ],
     },
   };

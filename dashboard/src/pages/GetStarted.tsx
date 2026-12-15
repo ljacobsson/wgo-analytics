@@ -1,6 +1,6 @@
 import { useEffect, useMemo, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowRight, Check, Code2, FileCode2, PartyPopper, Undo2, Users } from 'lucide-react';
+import { ArrowRight, Brain, Check, Code2, FileCode2, PartyPopper, Undo2, Users } from 'lucide-react';
 import type { ServiceRow, StatsResponse } from '../api/contract';
 import { api } from '../api/client';
 import { useAdsSetup, useAiSearchSettings, useFixSettings, useGoals, useMe, useMembers, useRecordingSettings, useSearchSetup, useSlackSetup, useTriggers, useUptime } from '../api/hooks';
@@ -210,6 +210,14 @@ export function useGetStartedSteps(enabled = true): Step[] {
       detail: 'Point any OpenTelemetry exporter at WGO with your write key. Traces, logs and metrics join up with the page and visitor that started them.',
       action: 'Read the guide', href: '#/docs/opentelemetry', external: true,
       done: check(received, (d) => d.services > 0), canAct: true,
+    },
+    {
+      id: 'llm', group: 'Go deeper', icon: <Brain size={17} strokeWidth={1.8} />,
+      want: 'to see what your LLM calls cost, which users and pages cause them, and what was said',
+      then: 'send LLM telemetry from your app',
+      detail: 'Spend, tokens, latency and conversations for the AI SDK, Convex and Strands Agents, by model, user and the click that started the call. WGO can’t tell your LLM spans from other traces here, so mark it as done.',
+      action: 'Read the guide', href: '#/docs/llm', external: true,
+      done: null, canAct: true,
     },
   ];
   return steps.filter((s): s is Step => !!s);

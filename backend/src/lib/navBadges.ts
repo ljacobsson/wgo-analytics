@@ -7,7 +7,7 @@ import { query } from './db';
  * caller last opened it (?site-review=ISO&surveys=ISO&…, kept per browser), and what is wrong right now. Each count
  * stops at CAP; the menu shows "99+" above that.
  */
-export const NAV_BADGE_PAGES: readonly NavBadgePage[] = ['site-review', 'surveys', 'outreach', 'google-ads', 'ai-search'];
+export const NAV_BADGE_PAGES: readonly NavBadgePage[] = ['site-review', 'surveys', 'outreach', 'google-ads', 'ai-search', 'competitors'];
 const CAP = 100;
 const WEEK = 7 * 86400e3;
 
@@ -31,14 +31,16 @@ async function newCompetitorSuggestions(pid: string, from: Date): Promise<number
 
 export async function navBadges(pid: string, q: Record<string, string | undefined>, now = Date.now()): Promise<NavBadges> {
   const s = (page: NavBadgePage) => since(q, page, now);
-  const [siteReview, surveys, outreach, googleAds, aiSearch, uptimeDown] = await Promise.all([
+  const [siteReview, surveys, outreach, googleAds, aiSearch, competitors, uptimeDown] = await Promise.all([
     count(`SELECT 1 FROM site_reviews WHERE project_id = $1 AND status = 'done' AND finished_at > $2`, [pid, s('site-review')]),
     count(`SELECT 1 FROM survey_responses WHERE project_id = $1 AND created_at > $2`, [pid, s('surveys')]),
     count(`SELECT 1 FROM outreach_posts WHERE project_id = $1 AND status = 'open' AND created_at > $2`, [pid, s('outreach')]),
     count(`SELECT 1 FROM google_ads_changes c JOIN google_ads_plans p ON p.project_id = c.project_id AND p.id = c.plan_id
             WHERE c.project_id = $1 AND c.status = 'proposed' AND p.status = 'done' AND p.finished_at > $2`, [pid, s('google-ads')]),
     newCompetitorSuggestions(pid, s('ai-search')),
+    // competitor reports with something to read: a digest is only written when competitors changed something (or on a first look)
+    count(`SELECT 1 FROM competitor_reports WHERE project_id = $1 AND status = 'done' AND digest IS NOT NULL AND finished_at > $2`, [pid, s('competitors')]),
     count(`SELECT 1 FROM uptime_checks WHERE project_id = $1 AND enabled AND state = 'down'`, [pid]),
   ]);
-  return { new: { 'site-review': siteReview, surveys, outreach, 'google-ads': googleAds, 'ai-search': aiSearch }, uptimeDown };
+  return { new: { 'site-review': siteReview, surveys, outreach, 'google-ads': googleAds, 'ai-search': aiSearch, competitors }, uptimeDown };
 }

@@ -7,7 +7,7 @@ import { parseRoute, useRoute, useSetParams } from './router';
 export type FieldScope = FilterScope | 'metrics' | 'checks' | 'lighthouse';
 
 /** URL param holding each scope's filters (JSON), so filtered views are shareable links. */
-export const FILTER_PARAM: Record<FilterScope, string> = { events: 'f', logs: 'lf', spans: 'tf' };
+export const FILTER_PARAM: Record<FilterScope, string> = { events: 'f', logs: 'lf', spans: 'tf', llm: 'mf' };
 
 export const OP_LABEL: Record<FilterOp, string> = {
   eq: 'equals', neq: 'does not equal', contains: 'contains', not_contains: 'does not contain',
@@ -74,6 +74,9 @@ const LABELS: Record<string, string> = {
   formFactor: 'Device (Lighthouse)', pageId: 'Audited page', performance: 'Performance score', accessibility: 'Accessibility score',
   bestPractices: 'Best practices score', seo: 'SEO score', lcp: 'Lab LCP (ms)', fcp: 'Lab FCP (ms)', cls: 'Lab CLS', tbt: 'Total blocking time (ms)',
   si: 'Speed index (ms)', ttfb: 'Server response time (ms)',
+  operation: 'Operation', provider: 'Provider', model: 'Model', function: 'Function or agent', conversationId: 'Conversation ID',
+  finishReason: 'Finish reason', toolName: 'Tool', costSource: 'Cost source', costUsd: 'Cost (USD)', inputTokens: 'Input tokens',
+  outputTokens: 'Output tokens', cacheReadTokens: 'Cached input tokens', ttftMs: 'Time to first token (ms)',
 };
 
 /** Human label for a field: built-ins get names, JSON paths keep their path (that's what users recognise). */
@@ -102,10 +105,10 @@ export const describeFilter = (f: Filter) => {
 
 /** The filter scope each filterable page shows, and the page that lists each scope's rows. */
 export const PAGE_SCOPE: Record<string, FilterScope> = {
-  overview: 'events', clicks: 'events', errors: 'events', network: 'events', events: 'events', goals: 'events', flows: 'events', logs: 'logs', traces: 'spans',
+  overview: 'events', clicks: 'events', errors: 'events', network: 'events', events: 'events', goals: 'events', flows: 'events', logs: 'logs', traces: 'spans', llm: 'llm',
 };
-export const SCOPE_PAGE: Record<FilterScope, string> = { events: 'events', logs: 'logs', spans: 'traces' };
-export const SCOPE_LABEL: Record<FilterScope, string> = { events: 'Product events', logs: 'Logs', spans: 'Spans' };
+export const SCOPE_PAGE: Record<FilterScope, string> = { events: 'events', logs: 'logs', spans: 'traces', llm: 'llm' };
+export const SCOPE_LABEL: Record<FilterScope, string> = { events: 'Product events', logs: 'Logs', spans: 'Spans', llm: 'LLM calls' };
 
 /**
  * A page's own options (severity, service, type…) as filters of its scope, so "Create trigger" and view names

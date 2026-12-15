@@ -39,6 +39,12 @@ export function reset(): void { current()?.reset() }
 export function setContext(obj: Record<string, unknown>): void { current()?.setContext(obj) }
 /** Opens an active survey by its id (from the dashboard), wherever its targeting would show it. */
 export function showSurvey(id: string): void { current()?.surveys(id) }
+/**
+ * A W3C `traceparent` ("00-<trace>-<span>-01") for a call the app makes to its backend by other means than fetch/XHR
+ * (a Convex action, a WebSocket message). Its trace id starts with the id of the click that caused the call, else of
+ * the pageview, so the backend trace links to it. Null until init(), when disabled, or with tracePropagation off.
+ */
+export function traceparent(): string | null { return current()?.currentTraceparent() ?? null }
 export function flush(): Promise<void> { const c = current(); return c ? c.flush() : Promise.resolve() }
 /** For debugging from the console: `WGO.status()` */
 export function status(): { initialized: boolean; disabled: boolean; endpoint: string | null; queued: number } {

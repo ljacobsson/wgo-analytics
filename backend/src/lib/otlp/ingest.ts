@@ -4,6 +4,7 @@ import { HttpError } from '../http';
 import { recordReleases, seenInSpans } from '../releases';
 import { writeRows } from '../store/write';
 import { evaluateTriggers } from '../triggers';
+import { extractLlmCalls, toLlmCall } from './llm';
 import { decodeProtobuf, ExportLogsServiceRequest, ExportMetricsServiceRequest, ExportTraceServiceRequest } from './proto';
 import {
   normalizeLogs, normalizeMetrics, normalizeTraces,
@@ -60,10 +61,13 @@ export function assignStableIds(rows: OtlpRow[], sourceId: string): void {
   });
 }
 
-/** Store rows as Parquet: one file per project and day for the whole batch. */
+/** Store rows as Parquet: one file per project and day for the whole batch. Spans also yield their LLM calls (otlp/llm.ts). */
 export async function storeOtlpRows(signal: Signal, rows: OtlpRow[]): Promise<void> {
   await writeRows(SIGNALS[signal].table, rows);
-  if (signal === 'traces') await recordReleases(seenInSpans(rows as SpanRow[])); // service.version; never throws
+  if (signal !== 'traces') return;
+  // written after the spans: a redelivered batch writes both again, and compaction drops the duplicates by span key
+  await writeRows('llm_calls', extractLlmCalls(rows as SpanRow[]));
+  await recordReleases(seenInSpans(rows as SpanRow[])); // service.version; never throws
 }
 
 const toLogRecord = (r: LogRow): LogRecord => ({
@@ -83,6 +87,7 @@ const toSpan = (r: SpanRow): Span => ({
  */
 export async function evaluateOtlpTriggers(signal: Signal, rows: OtlpRow[]): Promise<void> {
   if (signal === 'metrics' || !rows.length) return;
+  if (signal === 'traces') await evaluateLlmTriggers(rows as SpanRow[]);
   const byProject = new Map<string, OtlpRow[]>();
   for (const r of rows) byProject.set(r.project_id, [...(byProject.get(r.project_id) ?? []), r]);
   await Promise.all(
@@ -93,4 +98,12 @@ export async function evaluateOtlpTriggers(signal: Signal, rows: OtlpRow[]): Pro
       ).catch((err) => console.warn(`${signal} trigger evaluation failed`, err)),
     ),
   );
+}
+
+/** LLM-call triggers (scope llm) over the calls in new spans. Never throws. */
+async function evaluateLlmTriggers(spans: SpanRow[]): Promise<void> {
+  const byProject = new Map<string, ReturnType<typeof toLlmCall>[]>();
+  for (const r of extractLlmCalls(spans)) byProject.set(r.project_id, [...(byProject.get(r.project_id) ?? []), toLlmCall(r)]);
+  await Promise.all([...byProject].map(([pid, list]) =>
+    evaluateTriggers(pid, list, 'llm').catch((err) => console.warn('llm trigger evaluation failed', err))));
 }

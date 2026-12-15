@@ -2,6 +2,7 @@ import { dispatchAnalyses } from '../lib/aiSearch/analysis';
 import { dispatchScans as dispatchCompetitorScans } from '../lib/aiSearch/competitorScan';
 import { dispatchChecks as dispatchOpportunityChecks } from '../lib/aiSearch/opportunities';
 import { sweep as aiSearchSweep } from '../lib/aiSearch/runs';
+import { sweep as competitorSweep } from '../lib/competitors';
 import { sweepDeployments } from '../lib/deployments';
 import { autoSweep, sweepPrStates } from '../lib/fixes';
 import { runMonitor } from '../lib/monitor';
@@ -12,7 +13,7 @@ import { sweep as siteReviewSweep } from '../lib/siteReviews';
  * Scheduled every minute: evaluates threshold and anomaly triggers, starts automatic GitHub Agent runs (every five
  * minutes, for projects that turned them on), checks whether its open pull requests were merged, and starts scheduled
  * site reviews and AI search runs, and hands analyses of AI search answers, and the opportunity checks and competitor scan after each finished AI search run,
- * to SiteReviewFunction. With none in use it costs a few small DSQL queries, so an idle
+ * to SiteReviewFunction, and starts scheduled competitor checks. With none in use it costs a few small DSQL queries, so an idle
  * install stays close to free.
  */
 export async function handler(): Promise<object> {
@@ -36,6 +37,8 @@ export async function handler(): Promise<object> {
     dispatchOpportunityChecks().catch((err) => console.warn(JSON.stringify({ msg: 'handing over ai search opportunity checks failed', error: String(err) }))),
     // the businesses in the latest finished AI search run's answers that aren't named as competitors yet
     dispatchCompetitorScans().catch((err) => console.warn(JSON.stringify({ msg: 'handing over ai search competitor scans failed', error: String(err) }))),
+    // scheduled competitor checks, and checks whose function died (every 15 minutes)
+    competitorSweep().catch((err) => console.warn(JSON.stringify({ msg: 'competitor watch sweep failed', error: String(err) }))),
     // Workspaces mode: each workspace's volume this month, its limit warnings and pauses (every 15 minutes)
     sweepUsage().catch((err) => console.warn(JSON.stringify({ msg: 'workspace usage sweep failed', error: String(err) }))),
   ]);

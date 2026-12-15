@@ -1,4 +1,5 @@
 import { purgeAiSearchFiles } from './aiSearch/retention';
+import { purgeCompetitors } from './competitors';
 import { execute, query } from './db';
 import { PROJECT_CONFIG_TABLES } from './projects';
 import { forgetFileLists } from './store/cache';
@@ -51,6 +52,7 @@ export async function purgeDeletedProjects(deadline: number, now = Date.now()): 
     await purgeSite(id);
     await purgeSiteReviews(id);
     await purgeOutreachImages(id);
+    await purgeCompetitors(id);
     for (const [table, key] of BULK_TABLES) {
       for (;;) {
         if (Date.now() > deadline) return { done: false, purged, files };

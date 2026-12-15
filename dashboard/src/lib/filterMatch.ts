@@ -6,13 +6,15 @@ import { pageviewAiSource } from './aiSources';
  * and pages use it on live events that the warehouse doesn't have yet.
  */
 
-export const NUMBER_FIELDS = new Set(['httpStatus', 'durationMs', 'lat', 'lon', 'severityNumber', 'statusCode', 'kind']);
+export const NUMBER_FIELDS = new Set(['httpStatus', 'durationMs', 'lat', 'lon', 'severityNumber', 'statusCode', 'kind', 'costUsd', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'ttftMs']);
 export const BUILTIN: Record<FilterScope, string[]> = {
   events: ['type', 'path', 'url', 'title', 'referrer', 'referrerHost', 'visitReferrer', 'selector', 'elementText', 'elementTag', 'trackName', 'errorMessage', 'errorSource', 'fingerprint',
     'httpMethod', 'httpUrl', 'httpRoute', 'httpStatus', 'durationMs', 'name', 'sessionId', 'anonId', 'userId', 'browser', 'os', 'device', 'country', 'region', 'city', 'lat', 'lon',
     'utmSource', 'utmMedium', 'utmCampaign', 'utmTerm', 'utmContent', 'aiSource', 'pageviewAiSource'],
   logs: ['body', 'service', 'severityText', 'severityNumber', 'traceId', 'spanId'],
   spans: ['name', 'service', 'durationMs', 'statusCode', 'statusMessage', 'kind', 'traceId', 'spanId'],
+  llm: ['kind', 'operation', 'provider', 'model', 'function', 'userId', 'conversationId', 'service', 'status', 'error', 'finishReason', 'toolName', 'costSource', 'traceId',
+    'costUsd', 'inputTokens', 'outputTokens', 'cacheReadTokens', 'durationMs', 'ttftMs'],
 };
 
 /** The campaign fields: the utm_* parameters of a visit's landing pageview (backend lib/events.ts campaignOf). */

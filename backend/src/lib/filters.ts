@@ -30,7 +30,7 @@ export const CAMPAIGN_FIELDS = [
 
 /**
  * Scopes the generic query (lib/query.ts) can read: the filterable ones, plus OpenTelemetry metric points, uptime
- * check runs and Lighthouse audits. The public FilterScope (triggers, the filter bar) stays the first three.
+ * check runs and Lighthouse audits. The public FilterScope (triggers, the filter bar) is events, logs, spans and llm.
  */
 export type QueryScope = FilterScope | 'metrics' | 'checks' | 'lighthouse';
 
@@ -70,6 +70,14 @@ export const COLUMNS: Record<QueryScope, Record<string, Column>> = {
   metrics: {
     name: col('name'), service: col('service'), type: col('type'), unit: col('unit'), value: col('value', 'number'),
   },
+  // LLM calls (llm_calls, lib/otlp/llm.ts); the field names are LlmCall's
+  llm: {
+    kind: col('kind'), operation: col('operation'), provider: col('provider'), model: col('model'), function: col('function'),
+    userId: col('user_id'), conversationId: col('conversation_id'), service: col('service'), status: col('status'), error: col('error'),
+    finishReason: col('finish_reason'), toolName: col('tool_name'), costSource: col('cost_source'), traceId: col('trace_id'),
+    costUsd: col('cost_usd', 'number'), inputTokens: col('input_tokens', 'number'), outputTokens: col('output_tokens', 'number'),
+    cacheReadTokens: col('cache_read_tokens', 'number'), durationMs: col('duration_ms', 'number'), ttftMs: col('ttft_ms', 'number'),
+  },
   checks: {
     checkId: col('check_id'), ok: col('ok', 'number'), status: col('status', 'number'), durationMs: col('duration_ms', 'number'),
     error: col('error'), region: col('region'),
@@ -92,6 +100,7 @@ const JSON_PREFIXES: Record<QueryScope, Record<string, { column: string; nested:
   logs: { attributes: { column: 'attributes', nested: false }, resource: { column: 'resource', nested: false } },
   spans: { attributes: { column: 'attributes', nested: false }, resource: { column: 'resource', nested: false } },
   metrics: { attributes: { column: 'attributes', nested: false } },
+  llm: {},
   checks: {},
   lighthouse: {},
 };

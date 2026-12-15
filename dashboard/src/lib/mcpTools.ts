@@ -53,6 +53,10 @@ export const MCP_TOOLS: Array<{ group: string; tools: Array<[string, string]> }>
     ],
   },
   {
+    group: 'LLM apps',
+    tools: [['get_llm_usage', 'LLM spend, tokens and latency by model, user, page'], ['list_llm_calls', 'Single LLM calls, by cost or latency']],
+  },
+  {
     group: 'Site health',
     tools: [
       ['list_uptime_checks', 'Uptime checks and their state'], ['get_lighthouse', 'Lighthouse scores, audits, history'], ['run_lighthouse', 'Audit pages again now'],
@@ -70,6 +74,7 @@ export const MCP_TOOLS: Array<{ group: string; tools: Array<[string, string]> }>
       ['get_ai_traffic', 'Visits from AI assistants'], ['get_ai_visibility', 'Brand visibility in AI answers'], ['list_ai_prompts', 'Questions and latest answers'],
       ['list_ai_responses', 'The answers themselves'], ['get_ai_citations', 'Sites the answers cite'], ['start_ai_visibility_check', 'Ask the questions now'],
       ['list_competitor_crawls', 'Why competitors are cited'], ['start_competitor_crawl', 'Crawl a competitor’s cited pages'], ['decide_competitor_suggestion', 'Add or dismiss a suggested competitor'],
+      ['get_competitor_watch', 'What competitors changed on their sites'], ['check_competitors', 'Check competitors’ sites now'],
     ],
   },
   {

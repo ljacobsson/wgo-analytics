@@ -12,6 +12,10 @@ Parameters:
 Resources:
   Certificate:
     Type: AWS::CertificateManager::Certificate
+    # A replaced certificate is still attached to CloudFront until the main stack switches to the new one, and that
+    # only happens after this stack finishes: deleting it would wait on itself. Keep it; delete it by hand later.
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
     Properties:
       DomainName: !Ref DomainName
       ValidationMethod: DNS

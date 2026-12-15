@@ -9,6 +9,9 @@
 #   CUSTOM_DOMAIN          e.g. wgo.example.com: dashboard, SDK and ingest on your own domain
 #   HOSTED_ZONE_ID         Route 53 zone of CUSTOM_DOMAIN (auto-detected); enables automatic certificate + DNS
 #   CERTIFICATE_ARN        bring your own ACM certificate (us-east-1) when the DNS is not in Route 53
+#   DNS_PROFILE            AWS profile of another account whose Route 53 zone holds CUSTOM_DOMAIN's parent domain: the deploy
+#                          creates a zone for CUSTOM_DOMAIN in this account and delegates it there (NS records), so the
+#                          certificate and DNS are automatic again
 #   ALLOWED_EMAIL_DOMAINS  comma-separated, e.g. "example.com,*.example.org": only these can sign up / sign in
 #   ALLOW_SELF_SIGNUP      true (default) | false
 #   ADMIN_EMAILS           comma-separated: who sees the Costs page and manages budgets (default: the first project's owners)
@@ -58,24 +61,81 @@ ALLOWED_EMAIL_DOMAINS="${ALLOWED_EMAIL_DOMAINS:-}"
 step() { printf '\n\033[1;35m▸ %s\033[0m\n' "$*"; }
 die() { printf '\033[1;31m✖ %s\033[0m\n' "$*" >&2; exit 1; }
 
-# The longest public Route 53 zone that is a suffix of the domain, e.g. example.com for wgo.example.com.
+# The longest public Route 53 zone that is a suffix of the domain, e.g. example.com for wgo.example.com
+# (in the account of profile $2, else the deploy's).
 find_zone() {
-  local domain="$1." best="" best_len=0
+  local domain="$1." best="" best_len=0 profile=()
+  [ -n "${2:-}" ] && profile=(--profile "$2")
   while read -r name id private; do
     [ "$private" = "False" ] || continue
     case "$domain" in
       *."$name" | "$name")
         if [ "${#name}" -gt "$best_len" ]; then best="${id##*/}"; best_len="${#name}"; fi ;;
     esac
-  done < <(aws route53 list-hosted-zones --query 'HostedZones[].[Name,Id,Config.PrivateZone]' --output text 2>/dev/null || true)
+  done < <(aws "${profile[@]}" route53 list-hosted-zones --query 'HostedZones[].[Name,Id,Config.PrivateZone]' --output text 2>/dev/null || true)
   echo "$best"
 }
 
+# DNS_PROFILE: CUSTOM_DOMAIN's parent zone is in another account. Gives the domain its own zone in this account (once)
+# and points the parent at it with NS records (every deploy, so a changed delegation is repaired). Prints the zone id.
+delegate_zone() {
+  local domain="$1" parent zone ns changes
+  parent="$(find_zone "$domain" "$DNS_PROFILE")"
+  [ -n "$parent" ] || die "No Route 53 zone for $domain in the account of DNS_PROFILE=$DNS_PROFILE either."
+  # This account's public zones named $domain. Compare PrivateZone with `false`: in JMESPath `!Config.PrivateZone` is
+  # (!Config).PrivateZone, which matches nothing, so every deploy used to create another zone and delegate to it.
+  local zones used id count best=-1
+  zones="$(aws route53 list-hosted-zones-by-name --dns-name "$domain." \
+    --query "HostedZones[?Name=='$domain.' && Config.PrivateZone==\`false\`].[Id,ResourceRecordSetCount]" --output text 2>/dev/null || true)"
+  # More than one (left by that bug): reuse the zone the stack already uses, else the one with the most records.
+  used="$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" --region "$AWS_REGION" \
+    --query "Stacks[0].Parameters[?ParameterKey=='HostedZoneId'].ParameterValue | [0]" --output text 2>/dev/null || true)"
+  zone=""
+  while read -r id count; do
+    [ -n "$id" ] || continue
+    id="${id##*/}"
+    if [ "$id" = "$used" ]; then zone="$id"; break; fi
+    if [ "$count" -gt "$best" ]; then zone="$id"; best="$count"; fi
+  done <<< "$zones"
+  if [ "$(grep -c . <<< "$zones")" -gt 1 ]; then
+    printf '\033[1;33m! %s has %s zones in this account; using %s. Delete the others (they only hold NS and SOA records):\n%s\033[0m\n' \
+      "$domain" "$(grep -c . <<< "$zones")" "$zone" "$(awk -v keep="$zone" '{ sub(/.*\//, "", $1); if ($1 != keep) print "  aws route53 delete-hosted-zone --id " $1 }' <<< "$zones")" >&2
+  fi
+  if [ -z "$zone" ]; then
+    # a CNAME at the name would be shadowed by (and conflicts with) the delegation
+    if [ "$(aws --profile "$DNS_PROFILE" route53 list-resource-record-sets --hosted-zone-id "$parent" \
+      --query "length(ResourceRecordSets[?Name=='$domain.' && Type=='CNAME'])" --output text)" != 0 ]; then
+      die "$domain has a CNAME in zone $parent (DNS_PROFILE=$DNS_PROFILE). Remove it, then deploy again."
+    fi
+    step "DNS: zone $domain in this account, delegated from zone $parent (DNS_PROFILE=$DNS_PROFILE)" >&2
+    zone="$(aws route53 create-hosted-zone --name "$domain" --caller-reference "wgo-$domain-$(date +%s)" \
+      --hosted-zone-config "{\"Comment\":\"WGO $STACK_NAME, delegated from $DNS_PROFILE\"}" --query 'HostedZone.Id' --output text)"
+  fi
+  zone="${zone##*/}"
+  ns="$(aws route53 get-hosted-zone --id "$zone" --query 'DelegationSet.NameServers' --output text)"
+  changes="$(printf '{"Changes":[{"Action":"UPSERT","ResourceRecordSet":{"Name":"%s.","Type":"NS","TTL":300,"ResourceRecords":[%s]}}]}' \
+    "$domain" "$(for n in $ns; do printf '{"Value":"%s."},' "${n%.}"; done | sed 's/,$//')")"
+  aws --profile "$DNS_PROFILE" route53 wait resource-record-sets-changed --id "$(aws --profile "$DNS_PROFILE" route53 change-resource-record-sets \
+    --hosted-zone-id "$parent" --change-batch "$changes" --query 'ChangeInfo.Id' --output text)" >&2
+  echo "$zone"
+}
+
 if [ "$FRONTEND_ONLY" = false ]; then
+  # New AWS accounts start with a Lambda concurrency limit of 10. The stack reserves some for its background functions
+  # and Lambda keeps 10 unreserved, so it can't be created until the limit is raised (and ingest needs far more).
+  reserved="$(awk '/ReservedConcurrentExecutions:/ { n += $2 } END { print n + 0 }' "$ROOT/backend/template.yaml")"
+  limit="$(aws lambda get-account-settings --query 'AccountLimit.ConcurrentExecutions' --output text 2>/dev/null || echo 0)"
+  if [ "${limit:-0}" -lt $((reserved + 10)) ] 2>/dev/null; then
+    die "This account's Lambda limit is $limit concurrent executions; WGO reserves $reserved and Lambda keeps 10 unreserved. Ask for 1000 (usually granted within a day): aws service-quotas request-service-quota-increase --service-code lambda --quota-code L-B99A9384 --desired-value 1000${AWS_REGION:+ --region $AWS_REGION}"
+  elif [ "${limit:-0}" -lt 1000 ] 2>/dev/null; then
+    printf '\033[1;33m! This account allows only %s concurrent Lambda executions; busy sites can be throttled. Ask AWS for 1000 (Service Quotas, L-B99A9384).\033[0m\n' "$limit"
+  fi
+
   if [ -n "$CUSTOM_DOMAIN" ]; then
+    if [ -z "$HOSTED_ZONE_ID" ] && [ -n "${DNS_PROFILE:-}" ]; then HOSTED_ZONE_ID="$(delegate_zone "$CUSTOM_DOMAIN")"; fi
     [ -n "$HOSTED_ZONE_ID" ] || HOSTED_ZONE_ID="$(find_zone "$CUSTOM_DOMAIN")"
     if [ -z "$CERTIFICATE_ARN" ]; then
-      [ -n "$HOSTED_ZONE_ID" ] || die "No Route 53 zone found for $CUSTOM_DOMAIN. Create an ACM certificate for it in us-east-1 and set CERTIFICATE_ARN; after deploying, point a CNAME at the CloudFrontDomain output."
+      [ -n "$HOSTED_ZONE_ID" ] || die "No Route 53 zone found for $CUSTOM_DOMAIN. If its parent domain's zone is in another AWS account, set DNS_PROFILE to a profile of that account and the deploy delegates it. Otherwise create an ACM certificate for it in us-east-1 and set CERTIFICATE_ARN; after deploying, point a CNAME at the CloudFrontDomain output."
       step "Certificate for $CUSTOM_DOMAIN (us-east-1, DNS-validated in zone $HOSTED_ZONE_ID; first run takes a few minutes)"
       aws cloudformation deploy \
         --region us-east-1 \

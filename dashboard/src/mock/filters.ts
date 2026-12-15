@@ -38,7 +38,7 @@ export function fields(scope: FilterScope, sample: Array<AnalyticsEvent | LogRec
     if ('attributes' in row) { flattenKeys(row.attributes, 'attributes.', seen, 1); flattenKeys(row.resource, 'resource.', seen, 1); }
   }
   return {
-    builtin: BUILTIN[scope].map((field) => ({ field, type: NUMBER_FIELDS.has(field) ? 'number' : 'text' })),
+    builtin: BUILTIN[scope].map((field) => ({ field, type: NUMBER_FIELDS.has(field) && !(scope === 'llm' && field === 'kind') ? 'number' : 'text' })),
     discovered: [...seen].sort((a, b) => b[1] - a[1]).map(([field, count]) => ({ field, type: 'json', count })),
   };
 }

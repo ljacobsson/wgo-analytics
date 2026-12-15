@@ -1,0 +1,744 @@
+{
+  "resourceSpans": [
+    {
+      "resource": {
+        "attributes": [
+          {
+            "key": "telemetry.sdk.language",
+            "value": {
+              "stringValue": "python"
+            }
+          },
+          {
+            "key": "telemetry.sdk.name",
+            "value": {
+              "stringValue": "opentelemetry"
+            }
+          },
+          {
+            "key": "telemetry.sdk.version",
+            "value": {
+              "stringValue": "1.46.1"
+            }
+          },
+          {
+            "key": "service.instance.id",
+            "value": {
+              "stringValue": "b977f524-ffe7-442a-bdd9-0e15e2e7cf73"
+            }
+          },
+          {
+            "key": "service.name",
+            "value": {
+              "stringValue": "strands-agents"
+            }
+          },
+          {
+            "key": "service.version",
+            "value": {
+              "stringValue": "1.69.0"
+            }
+          }
+        ]
+      },
+      "scopeSpans": [
+        {
+          "scope": {
+            "name": "strands.telemetry.tracer"
+          },
+          "spans": [
+            {
+              "traceId": "kSSW76FYR3MLeUOP7DkHPg==",
+              "spanId": "y59kbJiuLOI=",
+              "parentSpanId": "LUm79Q3LJ5s=",
+              "name": "chat",
+              "kind": "SPAN_KIND_INTERNAL",
+              "startTimeUnixNano": "1797356434638065621",
+              "endTimeUnixNano": "1797356434638442421",
+              "attributes": [
+                {
+                  "key": "gen_ai.event.start_time",
+                  "value": {
+                    "stringValue": "2026-12-15T17:40:34.638068+00:00"
+                  }
+                },
+                {
+                  "key": "gen_ai.operation.name",
+                  "value": {
+                    "stringValue": "chat"
+                  }
+                },
+                {
+                  "key": "gen_ai.provider.name",
+                  "value": {
+                    "stringValue": "strands-agents"
+                  }
+                },
+                {
+                  "key": "user.id",
+                  "value": {
+                    "stringValue": "user_42"
+                  }
+                },
+                {
+                  "key": "session.id",
+                  "value": {
+                    "stringValue": "sess_1"
+                  }
+                },
+                {
+                  "key": "gen_ai.request.model",
+                  "value": {
+                    "stringValue": "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
+                  }
+                },
+                {
+                  "key": "gen_ai.event.end_time",
+                  "value": {
+                    "stringValue": "2026-12-15T17:40:34.638410+00:00"
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.prompt_tokens",
+                  "value": {
+                    "intValue": "120"
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.input_tokens",
+                  "value": {
+                    "intValue": "120"
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.completion_tokens",
+                  "value": {
+                    "intValue": "25"
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.output_tokens",
+                  "value": {
+                    "intValue": "25"
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.total_tokens",
+                  "value": {
+                    "intValue": "145"
+                  }
+                },
+                {
+                  "key": "gen_ai.server.request.duration",
+                  "value": {
+                    "intValue": "5"
+                  }
+                }
+              ],
+              "events": [
+                {
+                  "timeUnixNano": "1797356434638111195",
+                  "name": "gen_ai.client.inference.operation.details",
+                  "attributes": [
+                    {
+                      "key": "gen_ai.system_instructions",
+                      "value": {
+                        "stringValue": "[{\"type\": \"text\", \"content\": \"You are a weather bot.\"}]"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "timeUnixNano": "1797356434638133246",
+                  "name": "gen_ai.client.inference.operation.details",
+                  "attributes": [
+                    {
+                      "key": "gen_ai.input.messages",
+                      "value": {
+                        "stringValue": "[{\"role\": \"user\", \"parts\": [{\"type\": \"text\", \"content\": \"Weather in Stockholm?\"}]}]"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "timeUnixNano": "1797356434638404360",
+                  "name": "gen_ai.client.inference.operation.details",
+                  "attributes": [
+                    {
+                      "key": "gen_ai.output.messages",
+                      "value": {
+                        "stringValue": "[{\"role\": \"assistant\", \"parts\": [{\"type\": \"tool_call\", \"name\": \"get_weather\", \"id\": \"tooluse_1\", \"arguments\": {\"city\": \"Stockholm\"}}], \"finish_reason\": \"tool_use\"}]"
+                      }
+                    }
+                  ]
+                }
+              ],
+              "status": {
+                "code": "STATUS_CODE_OK"
+              },
+              "flags": 256
+            },
+            {
+              "traceId": "kSSW76FYR3MLeUOP7DkHPg==",
+              "spanId": "3H1yZCxHwjk=",
+              "parentSpanId": "LUm79Q3LJ5s=",
+              "name": "execute_tool get_weather",
+              "kind": "SPAN_KIND_INTERNAL",
+              "startTimeUnixNano": "1797356434639178099",
+              "endTimeUnixNano": "1797356434640319731",
+              "attributes": [
+                {
+                  "key": "gen_ai.event.start_time",
+                  "value": {
+                    "stringValue": "2026-12-15T17:40:34.639181+00:00"
+                  }
+                },
+                {
+                  "key": "gen_ai.operation.name",
+                  "value": {
+                    "stringValue": "execute_tool"
+                  }
+                },
+                {
+                  "key": "gen_ai.provider.name",
+                  "value": {
+                    "stringValue": "strands-agents"
+                  }
+                },
+                {
+                  "key": "gen_ai.tool.name",
+                  "value": {
+                    "stringValue": "get_weather"
+                  }
+                },
+                {
+                  "key": "gen_ai.tool.call.id",
+                  "value": {
+                    "stringValue": "tooluse_1"
+                  }
+                },
+                {
+                  "key": "user.id",
+                  "value": {
+                    "stringValue": "user_42"
+                  }
+                },
+                {
+                  "key": "session.id",
+                  "value": {
+                    "stringValue": "sess_1"
+                  }
+                },
+                {
+                  "key": "gen_ai.tool.call.arguments",
+                  "value": {
+                    "stringValue": "{\"city\": \"Stockholm\"}"
+                  }
+                },
+                {
+                  "key": "gen_ai.tool.description",
+                  "value": {
+                    "stringValue": "Get the weather for a city."
+                  }
+                },
+                {
+                  "key": "gen_ai.tool.json_schema",
+                  "value": {
+                    "stringValue": "{\"properties\": {\"city\": {\"description\": \"Parameter city\", \"type\": \"string\"}}, \"required\": [\"city\"], \"type\": \"object\"}"
+                  }
+                },
+                {
+                  "key": "gen_ai.event.end_time",
+                  "value": {
+                    "stringValue": "2026-12-15T17:40:34.640287+00:00"
+                  }
+                },
+                {
+                  "key": "gen_ai.tool.status",
+                  "value": {
+                    "stringValue": "success"
+                  }
+                },
+                {
+                  "key": "gen_ai.tool.call.result",
+                  "value": {
+                    "stringValue": "[{\"text\": \"Sunny, 21°C\"}]"
+                  }
+                }
+              ],
+              "events": [
+                {
+                  "timeUnixNano": "1797356434639245073",
+                  "name": "gen_ai.client.inference.operation.details",
+                  "attributes": [
+                    {
+                      "key": "gen_ai.input.messages",
+                      "value": {
+                        "stringValue": "[{\"role\": \"tool\", \"parts\": [{\"type\": \"tool_call\", \"name\": \"get_weather\", \"id\": \"tooluse_1\", \"arguments\": {\"city\": \"Stockholm\"}}]}]"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "timeUnixNano": "1797356434640277693",
+                  "name": "gen_ai.client.inference.operation.details",
+                  "attributes": [
+                    {
+                      "key": "gen_ai.output.messages",
+                      "value": {
+                        "stringValue": "[{\"role\": \"tool\", \"parts\": [{\"type\": \"tool_call_response\", \"id\": \"tooluse_1\", \"response\": [{\"text\": \"Sunny, 21°C\"}]}]}]"
+                      }
+                    }
+                  ]
+                }
+              ],
+              "status": {
+                "code": "STATUS_CODE_OK"
+              },
+              "flags": 256
+            },
+            {
+              "traceId": "kSSW76FYR3MLeUOP7DkHPg==",
+              "spanId": "LUm79Q3LJ5s=",
+              "parentSpanId": "4A8PdjTY4lw=",
+              "name": "execute_event_loop_cycle",
+              "kind": "SPAN_KIND_INTERNAL",
+              "startTimeUnixNano": "1797356434637684923",
+              "endTimeUnixNano": "1797356434640980329",
+              "attributes": [
+                {
+                  "key": "gen_ai.event.start_time",
+                  "value": {
+                    "stringValue": "2026-12-15T17:40:34.637689+00:00"
+                  }
+                },
+                {
+                  "key": "gen_ai.operation.name",
+                  "value": {
+                    "stringValue": "execute_event_loop_cycle"
+                  }
+                },
+                {
+                  "key": "gen_ai.provider.name",
+                  "value": {
+                    "stringValue": "strands-agents"
+                  }
+                },
+                {
+                  "key": "event_loop.cycle_id",
+                  "value": {
+                    "stringValue": "c7a8ef8d-6758-47b1-bb47-b7f5ab150640"
+                  }
+                },
+                {
+                  "key": "user.id",
+                  "value": {
+                    "stringValue": "user_42"
+                  }
+                },
+                {
+                  "key": "session.id",
+                  "value": {
+                    "stringValue": "sess_1"
+                  }
+                },
+                {
+                  "key": "gen_ai.event.end_time",
+                  "value": {
+                    "stringValue": "2026-12-15T17:40:34.640965+00:00"
+                  }
+                }
+              ],
+              "events": [
+                {
+                  "timeUnixNano": "1797356434637755214",
+                  "name": "gen_ai.client.inference.operation.details",
+                  "attributes": [
+                    {
+                      "key": "gen_ai.input.messages",
+                      "value": {
+                        "stringValue": "[{\"role\": \"user\", \"parts\": [{\"type\": \"text\", \"content\": \"Weather in Stockholm?\"}]}]"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "timeUnixNano": "1797356434640959681",
+                  "name": "gen_ai.client.inference.operation.details",
+                  "attributes": [
+                    {
+                      "key": "gen_ai.input.messages",
+                      "value": {
+                        "stringValue": "[{\"role\": \"user\", \"parts\": [{\"type\": \"tool_call_response\", \"id\": \"tooluse_1\", \"response\": [{\"text\": \"Sunny, 21°C\"}]}]}]"
+                      }
+                    }
+                  ]
+                }
+              ],
+              "status": {
+                "code": "STATUS_CODE_OK"
+              },
+              "flags": 256
+            },
+            {
+              "traceId": "kSSW76FYR3MLeUOP7DkHPg==",
+              "spanId": "MoH9NCoUKsU=",
+              "parentSpanId": "6xCCX8lxKyo=",
+              "name": "chat",
+              "kind": "SPAN_KIND_INTERNAL",
+              "startTimeUnixNano": "1797356434641468487",
+              "endTimeUnixNano": "1797356434641936066",
+              "attributes": [
+                {
+                  "key": "gen_ai.event.start_time",
+                  "value": {
+                    "stringValue": "2026-12-15T17:40:34.641470+00:00"
+                  }
+                },
+                {
+                  "key": "gen_ai.operation.name",
+                  "value": {
+                    "stringValue": "chat"
+                  }
+                },
+                {
+                  "key": "gen_ai.provider.name",
+                  "value": {
+                    "stringValue": "strands-agents"
+                  }
+                },
+                {
+                  "key": "user.id",
+                  "value": {
+                    "stringValue": "user_42"
+                  }
+                },
+                {
+                  "key": "session.id",
+                  "value": {
+                    "stringValue": "sess_1"
+                  }
+                },
+                {
+                  "key": "gen_ai.request.model",
+                  "value": {
+                    "stringValue": "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
+                  }
+                },
+                {
+                  "key": "gen_ai.event.end_time",
+                  "value": {
+                    "stringValue": "2026-12-15T17:40:34.641905+00:00"
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.prompt_tokens",
+                  "value": {
+                    "intValue": "160"
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.input_tokens",
+                  "value": {
+                    "intValue": "160"
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.completion_tokens",
+                  "value": {
+                    "intValue": "12"
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.output_tokens",
+                  "value": {
+                    "intValue": "12"
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.total_tokens",
+                  "value": {
+                    "intValue": "172"
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.cache_read.input_tokens",
+                  "value": {
+                    "intValue": "40"
+                  }
+                },
+                {
+                  "key": "gen_ai.server.request.duration",
+                  "value": {
+                    "intValue": "5"
+                  }
+                }
+              ],
+              "events": [
+                {
+                  "timeUnixNano": "1797356434641506337",
+                  "name": "gen_ai.client.inference.operation.details",
+                  "attributes": [
+                    {
+                      "key": "gen_ai.system_instructions",
+                      "value": {
+                        "stringValue": "[{\"type\": \"text\", \"content\": \"You are a weather bot.\"}]"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "timeUnixNano": "1797356434641547193",
+                  "name": "gen_ai.client.inference.operation.details",
+                  "attributes": [
+                    {
+                      "key": "gen_ai.input.messages",
+                      "value": {
+                        "stringValue": "[{\"role\": \"user\", \"parts\": [{\"type\": \"text\", \"content\": \"Weather in Stockholm?\"}]}, {\"role\": \"assistant\", \"parts\": [{\"type\": \"tool_call\", \"name\": \"get_weather\", \"id\": \"tooluse_1\", \"arguments\": {\"city\": \"Stockholm\"}}]}, {\"role\": \"user\", \"parts\": [{\"type\": \"tool_call_response\", \"id\": \"tooluse_1\", \"response\": [{\"text\": \"Sunny, 21°C\"}]}]}]"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "timeUnixNano": "1797356434641894969",
+                  "name": "gen_ai.client.inference.operation.details",
+                  "attributes": [
+                    {
+                      "key": "gen_ai.output.messages",
+                      "value": {
+                        "stringValue": "[{\"role\": \"assistant\", \"parts\": [{\"type\": \"text\", \"content\": \"It is sunny and 21°C in Stockholm.\"}], \"finish_reason\": \"end_turn\"}]"
+                      }
+                    }
+                  ]
+                }
+              ],
+              "status": {
+                "code": "STATUS_CODE_OK"
+              },
+              "flags": 256
+            },
+            {
+              "traceId": "kSSW76FYR3MLeUOP7DkHPg==",
+              "spanId": "6xCCX8lxKyo=",
+              "parentSpanId": "4A8PdjTY4lw=",
+              "name": "execute_event_loop_cycle",
+              "kind": "SPAN_KIND_INTERNAL",
+              "startTimeUnixNano": "1797356434641132682",
+              "endTimeUnixNano": "1797356434642120679",
+              "attributes": [
+                {
+                  "key": "gen_ai.event.start_time",
+                  "value": {
+                    "stringValue": "2026-12-15T17:40:34.641135+00:00"
+                  }
+                },
+                {
+                  "key": "gen_ai.operation.name",
+                  "value": {
+                    "stringValue": "execute_event_loop_cycle"
+                  }
+                },
+                {
+                  "key": "gen_ai.provider.name",
+                  "value": {
+                    "stringValue": "strands-agents"
+                  }
+                },
+                {
+                  "key": "event_loop.cycle_id",
+                  "value": {
+                    "stringValue": "2a2e5474-c6a6-4bde-acb9-459f6921f401"
+                  }
+                },
+                {
+                  "key": "user.id",
+                  "value": {
+                    "stringValue": "user_42"
+                  }
+                },
+                {
+                  "key": "session.id",
+                  "value": {
+                    "stringValue": "sess_1"
+                  }
+                },
+                {
+                  "key": "event_loop.parent_cycle_id",
+                  "value": {
+                    "stringValue": "c7a8ef8d-6758-47b1-bb47-b7f5ab150640"
+                  }
+                },
+                {
+                  "key": "gen_ai.event.end_time",
+                  "value": {
+                    "stringValue": "2026-12-15T17:40:34.642112+00:00"
+                  }
+                }
+              ],
+              "events": [
+                {
+                  "timeUnixNano": "1797356434641195399",
+                  "name": "gen_ai.client.inference.operation.details",
+                  "attributes": [
+                    {
+                      "key": "gen_ai.input.messages",
+                      "value": {
+                        "stringValue": "[{\"role\": \"user\", \"parts\": [{\"type\": \"text\", \"content\": \"Weather in Stockholm?\"}]}, {\"role\": \"assistant\", \"parts\": [{\"type\": \"tool_call\", \"name\": \"get_weather\", \"id\": \"tooluse_1\", \"arguments\": {\"city\": \"Stockholm\"}}]}, {\"role\": \"user\", \"parts\": [{\"type\": \"tool_call_response\", \"id\": \"tooluse_1\", \"response\": [{\"text\": \"Sunny, 21°C\"}]}]}]"
+                      }
+                    }
+                  ]
+                }
+              ],
+              "status": {
+                "code": "STATUS_CODE_OK"
+              },
+              "flags": 256
+            },
+            {
+              "traceId": "kSSW76FYR3MLeUOP7DkHPg==",
+              "spanId": "4A8PdjTY4lw=",
+              "name": "invoke_agent weather-agent",
+              "kind": "SPAN_KIND_INTERNAL",
+              "startTimeUnixNano": "1797356434637149117",
+              "endTimeUnixNano": "1797356434642401521",
+              "attributes": [
+                {
+                  "key": "gen_ai.event.start_time",
+                  "value": {
+                    "stringValue": "2026-12-15T17:40:34.637159+00:00"
+                  }
+                },
+                {
+                  "key": "gen_ai.operation.name",
+                  "value": {
+                    "stringValue": "invoke_agent"
+                  }
+                },
+                {
+                  "key": "gen_ai.provider.name",
+                  "value": {
+                    "stringValue": "strands-agents"
+                  }
+                },
+                {
+                  "key": "gen_ai.agent.name",
+                  "value": {
+                    "stringValue": "weather-agent"
+                  }
+                },
+                {
+                  "key": "gen_ai.request.model",
+                  "value": {
+                    "stringValue": "us.anthropic.claude-sonnet-4-5-20250929-v1:0"
+                  }
+                },
+                {
+                  "key": "gen_ai.agent.tools",
+                  "value": {
+                    "stringValue": "[\"get_weather\"]"
+                  }
+                },
+                {
+                  "key": "user.id",
+                  "value": {
+                    "stringValue": "user_42"
+                  }
+                },
+                {
+                  "key": "session.id",
+                  "value": {
+                    "stringValue": "sess_1"
+                  }
+                },
+                {
+                  "key": "gen_ai.system_instructions",
+                  "value": {
+                    "stringValue": "[{\"type\": \"text\", \"content\": \"You are a weather bot.\"}]"
+                  }
+                },
+                {
+                  "key": "gen_ai.event.end_time",
+                  "value": {
+                    "stringValue": "2026-12-15T17:40:34.642387+00:00"
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.prompt_tokens",
+                  "value": {
+                    "intValue": "280"
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.completion_tokens",
+                  "value": {
+                    "intValue": "37"
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.input_tokens",
+                  "value": {
+                    "intValue": "280"
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.output_tokens",
+                  "value": {
+                    "intValue": "37"
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.total_tokens",
+                  "value": {
+                    "intValue": "317"
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.cache_read.input_tokens",
+                  "value": {
+                    "intValue": "40"
+                  }
+                },
+                {
+                  "key": "gen_ai.usage.cache_creation.input_tokens",
+                  "value": {
+                    "intValue": "0"
+                  }
+                }
+              ],
+              "events": [
+                {
+                  "timeUnixNano": "1797356434637285701",
+                  "name": "gen_ai.client.inference.operation.details",
+                  "attributes": [
+                    {
+                      "key": "gen_ai.input.messages",
+                      "value": {
+                        "stringValue": "[{\"role\": \"user\", \"parts\": [{\"type\": \"text\", \"content\": \"Weather in Stockholm?\"}]}]"
+                      }
+                    }
+                  ]
+                },
+                {
+                  "timeUnixNano": "1797356434642368149",
+                  "name": "gen_ai.client.inference.operation.details",
+                  "attributes": [
+                    {
+                      "key": "gen_ai.output.messages",
+                      "value": {
+                        "stringValue": "[{\"role\": \"assistant\", \"parts\": [{\"type\": \"text\", \"content\": \"It is sunny and 21°C in Stockholm.\\n\"}], \"finish_reason\": \"end_turn\"}]"
+                      }
+                    }
+                  ]
+                }
+              ],
+              "status": {
+                "code": "STATUS_CODE_OK"
+              },
+              "flags": 256
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

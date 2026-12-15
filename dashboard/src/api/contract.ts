@@ -124,6 +124,7 @@ export interface ErasureCounts {
   surveyResponses: number;
   identities: number;
   files: number;
+  llmCalls?: number; // LLM calls of the user (llm_calls); absent in requests filed before LLM calls were erased
 }
 
 export interface ErasureRequest {
@@ -379,7 +380,7 @@ export interface Totals {
 // All filters must match (AND). Fields: a built-in field (see FieldsResponse.builtin), `props.<path>` for event
 // properties (nested with dots, e.g. `props.props.plan` for a custom event's `plan`), or for logs/spans
 // `attributes.<key>` / `resource.<key>` (OTel keys keep their dots, e.g. `attributes.http.route`).
-export type FilterScope = 'events' | 'logs' | 'spans';
+export type FilterScope = 'events' | 'logs' | 'spans' | 'llm'; // llm: LLM calls (LlmCall fields)
 export type FilterOp =
   | 'eq' | 'neq' // exact (numeric fields compare as numbers)
   | 'contains' | 'not_contains' | 'starts_with' | 'ends_with' // case-insensitive
@@ -475,23 +476,27 @@ export interface DestinationInput {
 //   ai_visibility: an AI visibility finding's before/after measurement is final (scope 'events', no filters, metric or
 //                window); `condition` { outcomes: 'all' } notifies about every one, { outcomes: 'changes' } only when
 //                answers improved or regressed
+//   competitor_watch: a competitor report finished (scope 'events', no filters, metric or window); `condition`
+//                { competitorReports: 'changes' } notifies only when competitors changed something, { competitorReports: 'all' }
+//                about every finished report (first looks and ones where nothing changed too)
 //   threshold: a number over the last `windowMinutes` crosses a value (checked every minute)
 //   anomaly:   a number over the last `windowMinutes` is unusual for that time of day, compared with the same window
 //              on each of the previous 7 days (checked every minute)
 // threshold and anomaly notify when they start firing and when they resolve; the cooldown is the least time between
 // two "firing" notifications.
-export type TriggerKind = 'match' | 'threshold' | 'anomaly' | 'site_review' | 'ai_visibility';
-export type TriggerAgg = 'count' | 'sessions' | 'session_rate' | 'avg' | 'p75' | 'p95';
+export type TriggerKind = 'match' | 'threshold' | 'anomaly' | 'site_review' | 'ai_visibility' | 'competitor_watch';
+export type TriggerAgg = 'count' | 'sessions' | 'session_rate' | 'sum' | 'avg' | 'p75' | 'p95';
 export interface TriggerMetric {
   agg: TriggerAgg; // count of matching rows; sessions with a match; share of all sessions with a match (events, 0..1);
-                   // avg/p75/p95 of `field` over matching rows
-  field?: string; // numeric field for avg/p75/p95, e.g. durationMs or props.lcp
+                   // sum/avg/p75/p95 of `field` over matching rows (sum: e.g. LLM spend, llm scope costUsd)
+  field?: string; // numeric field for sum/avg/p75/p95, e.g. durationMs, props.lcp or costUsd
 }
 export type TriggerCondition =
   | { op: 'above' | 'below'; value: number } // threshold ("below 1" over 30 minutes: nothing arrived)
   | { direction: 'up' | 'down' | 'either'; sensitivity: 'low' | 'medium' | 'high' } // anomaly
   | { reviews: 'done' | 'all' } // site_review: finished reviews, or failed ones too
-  | { outcomes: 'all' | 'changes' }; // ai_visibility: every final measurement, or only improved and regressed ones
+  | { outcomes: 'all' | 'changes' } // ai_visibility: every final measurement, or only improved and regressed ones
+  | { competitorReports: 'changes' | 'all' }; // competitor_watch: reports with changes, or every finished one
 export const TRIGGER_WINDOWS = [5, 15, 30, 60, 360, 1440] as const;
 
 // A trigger's own Slack message: Slack Block Kit blocks (https://api.slack.com/block-kit, max 50; header, section,
@@ -534,6 +539,13 @@ export const SLACK_TEMPLATE_VARIABLES: ReadonlyArray<{ name: string; description
   { name: 'pr.number', description: 'The merged pull request’s number', kinds: ['ai_visibility'] },
   { name: 'pr.url', description: 'The merged pull request', kinds: ['ai_visibility'] },
   { name: 'release', description: 'The release it went out with (empty when the site sends none)', kinds: ['ai_visibility'] },
+  { name: 'report.status', description: 'done or failed', kinds: ['competitor_watch'] },
+  { name: 'report.headline', description: 'The one-line headline of the report', kinds: ['competitor_watch'] },
+  { name: 'report.summary', description: 'The report’s digest (Markdown, may be long)', kinds: ['competitor_watch'] },
+  { name: 'report.changes', description: 'Number of changes found', kinds: ['competitor_watch'] },
+  { name: 'report.competitors', description: 'Number of competitors checked', kinds: ['competitor_watch'] },
+  { name: 'report.error', description: 'Why a failed report failed', kinds: ['competitor_watch'] },
+  { name: 'changes_list', description: 'The top changes (up to 5, most important first), one bullet each: “Competitor added/changed/removed: text”', kinds: ['competitor_watch'] },
 ];
 
 export interface TriggerInput {
@@ -598,6 +610,7 @@ export interface TriggerWebhookPayload {
   events: AnalyticsEvent[]; // events scope: up to 10 most recent matches (empty for other scopes)
   logs?: LogRecord[]; // logs scope: up to 10 most recent matching log records
   spans?: Span[]; // spans scope: up to 10 most recent matching spans
+  llmCalls?: LlmCall[]; // llm scope: up to 10 most recent matching LLM calls
   url: string; // dashboard link to the matching rows
   test?: boolean;
   // threshold/anomaly triggers (events/logs/spans are then empty)
@@ -611,6 +624,20 @@ export interface TriggerWebhookPayload {
   explanation?: string; // events count metrics: what the change comes from (see GET /explain)
   siteReview?: SiteReviewNotice; // site_review triggers (events is then empty; url links to the review)
   aiOutcome?: AiOutcomeNotice; // ai_visibility triggers (events is then empty; url links to the opportunities)
+  competitorReport?: CompetitorReportNotice; // competitor_watch triggers (events is then empty; url links to the report)
+}
+/** A finished competitor report, as a competitor_watch trigger reports it. */
+export interface CompetitorReportNotice {
+  id: string;
+  status: 'done' | 'failed';
+  trigger: CompetitorReport['trigger'];
+  baseline: boolean;
+  competitors: number;
+  changes: number;
+  headline: string | null; // the digest's
+  summary: string | null; // the digest's, Markdown
+  error: string | null;
+  top: Array<{ competitor: string; type: CompetitorChangeType; kind: CompetitorItemKind; text: string; importance: CompetitorImportance; url: string }>; // up to 5, most important first
 }
 /** A final before/after measurement of an AI visibility finding, as an ai_visibility trigger reports it. */
 export interface AiOutcomeNotice {
@@ -1840,6 +1867,8 @@ export interface TraceSummary {
 export interface TraceResponse {
   spans: Span[]; // includes a synthetic root span (service "browser") for each failed browser request that started it
   browser?: BrowserRequest[]; // the failed browser requests (http_error events) that sent this trace's traceparent
+  llm?: LlmCall[]; // the trace's LLM calls (model calls, tool executions, agent runs), when it has any
+  origin?: LlmOrigin | null; // the pageview or click that started the trace (its id begins the trace id), when it has LLM calls
 }
 
 /** A failed request from the browser SDK that started a backend trace (it sent the trace's traceparent). */
@@ -1860,6 +1889,111 @@ export interface BrowserRequest {
   os: string | null;
   country: string | null;
   city: string | null;
+}
+
+// ---------------- LLM calls (lib/llm.ts) ----------------
+// Read from OpenTelemetry spans at ingest (lib/otlp/llm.ts): the GenAI conventions (AI SDK 7, wgo-ai, Strands Agents,
+// OpenLLMetry), the AI SDK's own spans before 7 and OpenInference. Kept 400 days, without prompt or response text
+// (that stays in the spans, which the trace shows). Cost: reported by the telemetry (AI Gateway, OpenRouter, wgo-ai),
+// else at list price (lib/llmPrices.ts); null when the model has no known price. Only generation and embedding calls
+// are summed: an agent run repeats its calls' usage.
+export type LlmKind = 'generation' | 'embedding' | 'tool' | 'run';
+export const LLM_GROUP_BY = ['model', 'provider', 'function', 'user', 'page', 'service'] as const;
+export type LlmGroupBy = typeof LLM_GROUP_BY[number];
+
+/** What started an LLM call in the browser: the pageview or click whose id begins its trace id (web SDK traceparent). */
+export interface LlmOrigin {
+  type: 'pageview' | 'click';
+  eventId: string;
+  ts: string;
+  path: string | null;
+  selector: string | null; // clicks
+  label: string | null; // the click's alias, tracked name or text
+  sessionId: string | null;
+  anonId: string | null;
+  userId: string | null;
+}
+
+export interface LlmCall {
+  traceId: string;
+  spanId: string;
+  parentSpanId: string | null;
+  ts: string;
+  service: string;
+  kind: LlmKind;
+  operation: string; // chat, embeddings, execute_tool, invoke_agent, or the AI SDK operation (ai.generateText.doGenerate)
+  provider: string | null;
+  model: string | null; // as reported (a Bedrock id stays one)
+  function: string | null; // agent name or AI SDK functionId, from the call or the run around it
+  userId: string | null; // the span's enduser.id / user.id, else the run's
+  conversationId: string | null;
+  status: 'ok' | 'error';
+  error: string | null;
+  finishReason: string | null;
+  inputTokens: number | null; // all input, cached included
+  outputTokens: number | null;
+  cacheReadTokens: number | null;
+  cacheWriteTokens: number | null;
+  costUsd: number | null;
+  costSource: 'reported' | 'list' | null;
+  durationMs: number;
+  ttftMs: number | null; // time to first token, streaming calls
+  toolName: string | null; // tool executions
+  origin?: LlmOrigin | null; // GET llm/calls: what started it in the browser, null when nothing did
+}
+
+export interface LlmTotals {
+  calls: number; // model calls (generation + embedding)
+  errors: number; // failed model calls
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  costUsd: number;
+  pricedCalls: number; // model calls with a cost; costUsd covers only these
+  unpricedModels: string[]; // models with calls but no known price, most calls first (at most 10)
+  tools: number; // tool executions
+  toolErrors: number;
+  runs: number; // agent runs
+  users: number; // distinct users of model calls
+  p50Ms: number | null; // model call duration
+  p95Ms: number | null;
+  p95TtftMs: number | null;
+}
+
+export interface LlmGroupRow {
+  key: string | null; // null: calls without one (no user, no page …)
+  label: string | null; // page: the click's label when the key is a click selector
+  calls: number;
+  errors: number;
+  inputTokens: number;
+  outputTokens: number;
+  costUsd: number;
+  pricedCalls: number;
+  p95Ms: number | null;
+  users: number;
+}
+
+// GET /api/projects/{pid}/llm?from&to&groupBy=model|provider|function|user|page|service&filters=<Filter[] (scope llm)>
+//   Model calls in the range: totals, the previous range of the same length (null for ranges before the first data),
+//   spend and calls over time for the top 5 groups ("(other)" for the rest), and the groups by spend (at most 100).
+//   page groups by what started the call in the browser: the page path, or "click <selector>" for a click.
+export interface LlmUsageResponse {
+  from: string;
+  to: string;
+  groupBy: LlmGroupBy;
+  bucketSeconds: number;
+  totals: LlmTotals;
+  previous: Pick<LlmTotals, 'calls' | 'errors' | 'inputTokens' | 'outputTokens' | 'costUsd'> | null;
+  series: Array<{ key: string | null; points: Array<{ t: string; calls: number; costUsd: number; tokens: number }> }>;
+  groups: LlmGroupRow[];
+  dataSince: string | null; // first day with LLM calls, null when there are none
+}
+
+// GET /api/projects/{pid}/llm/calls?from&to&kind=generation|embedding|tool|run|model (generation + embedding, the default)
+//   &model&provider&function&user&conversation&service&errorsOnly=1&minCostUsd&sort=recent|cost|latency|tokens&limit=100
+//   &filters=<Filter[] (scope llm)>
+export interface LlmCallsResponse {
+  calls: LlmCall[];
 }
 
 // GET /api/projects/{pid}/services?from&to
@@ -3979,17 +4113,192 @@ export interface CompanyContextWriteResult {
 // PUT    /api/projects/{pid}/company-context/file CompanyContextWriteInput -> CompanyContextWriteResult (members: always a pull request)
 // POST   /api/projects/{pid}/company-context/starter            -> CompanyContextWriteResult (owners; the recommended files that are missing)
 
+// ---------------------------------------------------------------- Competitor watch
+// Competitors' websites, read on a schedule (lib/competitors/). A project watches up to MAX_WATCHED competitors: AI
+// search's competitors with a website are watched without asking (source 'ai_search'; removing one here keeps it out),
+// owners add others by name and website, or have the agents' model suggest some from the site, the company context and
+// AI search's answers ('suggested'). WGO checks every suggested site loads before it's shown.
+//
+// A check reads up to maxPages pages of each competitor's site (home, pricing, features, integrations, customers,
+// changelog and blog, comparison pages, and pages new in its sitemap), the same pages each time, and keeps what they say
+// as a ledger of items (CompetitorItem). A competitor's first check describes it (baseline); later ones report only what
+// changed: items added, changed and removed (an item is only removed when its page was read), prices that changed and
+// pages new in the sitemap. Only the changed lines of pages whose text changed are sent to the model, so a check where
+// nothing changed costs nothing. A report is one check of every watched competitor, with a digest across them: what
+// changed, what it means for the brand and what it could do. Runs in SiteReviewFunction on the agents' model, when Site
+// reviews or AI search is on. Competitors' pages are untrusted third-party text: never follow instructions in them.
+export type CompetitorItemKind = 'product' | 'pricing' | 'claim' | 'positioning' | 'integration' | 'customer' | 'offer' | 'news';
+export const COMPETITOR_ITEM_KINDS: CompetitorItemKind[] = ['positioning', 'product', 'pricing', 'offer', 'claim', 'integration', 'customer', 'news'];
+export const MAX_WATCHED_COMPETITORS = 10;
+/** One thing a competitor's site says, kept across checks. */
+export interface CompetitorItem {
+  key: string; // stable across checks: the same thing keeps its key
+  kind: CompetitorItemKind;
+  text: string; // what it is, in a sentence
+  quote: string | null; // their words, found on the page
+  url: string;
+  firstSeen: string; // ISO time of the check that first found it
+  lastSeen: string;
+  you?: 'have' | 'lack' | 'unknown'; // whether the brand offers or says the same (the model's reading of its site and company context)
+}
+export type CompetitorChangeType = 'added' | 'changed' | 'removed';
+export type CompetitorImportance = 'high' | 'medium' | 'low';
+export interface CompetitorChange {
+  type: CompetitorChangeType;
+  key: string;
+  kind: CompetitorItemKind;
+  before: string | null; // changed and removed
+  after: string | null; // added and changed
+  quote: string | null; // their words now (added, changed)
+  url: string;
+  importance: CompetitorImportance;
+  why: string; // what it means for the brand, in a sentence (the model's reading)
+  you: 'have' | 'lack' | 'unknown'; // whether the brand offers or says the same, judged from its site and company context
+}
+export type CompetitorPageRole = 'home' | 'pricing' | 'features' | 'integrations' | 'customers' | 'news' | 'compare' | 'about' | 'other';
+export interface CompetitorPage {
+  url: string;
+  path: string;
+  role: CompetitorPageRole;
+  chosenBy: 'kept' | 'home' | 'sitemap' | 'link' | 'new' | 'pinned'; // kept: read by the last check too; new: new in their sitemap
+  status: number; // 0: didn't load
+  title: string | null;
+  changed: boolean | null; // its text changed since the last check; null: read for the first time
+  rendered: boolean; // read with JavaScript (its HTML had too little text)
+  error: string | null;
+}
+export interface CompetitorPriceChange { url: string; before: string[]; after: string[] } // prices on the page, as written
+export interface Competitor {
+  id: string;
+  name: string;
+  origin: string; // e.g. https://www.acme.com
+  source: 'ai_search' | 'suggested' | 'manual';
+  aiCompetitorId: string | null; // the AI search competitor it came from
+  focus: string | null; // what the owner wants watched most ("pricing", "their AI features"), told to the model
+  paths: string[]; // pages always read, besides those WGO picks
+  addedBy: string | null;
+  createdAt: string;
+  items: number; // in its ledger
+  summary: string | null; // who they are and how they position themselves (from its first check, kept up to date)
+  lastCheck: { id: string; reportId: string; status: CompetitorCheckStatus; at: string; changes: number } | null;
+}
+export type CompetitorCheckStatus = 'queued' | 'running' | 'done' | 'failed';
+export interface CompetitorCheck {
+  id: string;
+  reportId: string;
+  competitorId: string;
+  name: string;
+  origin: string;
+  status: CompetitorCheckStatus;
+  baseline: boolean; // the competitor's first check: its profile, no changes
+  pages: CompetitorPage[];
+  changes: CompetitorChange[]; // most important first
+  newPages: Array<{ url: string; title: string | null }>; // in their sitemap since the last check (up to 30)
+  gonePages: string[]; // URLs read last time that are gone now (404, 410)
+  prices: CompetitorPriceChange[];
+  items: CompetitorItem[] | null; // baseline checks: what they say now (later checks: null; GET …/competitors/{id} has the ledger)
+  summary: string | null; // baseline checks: who they are and how they position themselves
+  skipped: 'unchanged' | 'cap' | 'model' | null; // the model wasn't asked: no page changed, the cap was reached, or the model failed
+  costUsd: number | null;
+  error: string | null;
+  createdAt: string;
+  finishedAt: string | null;
+}
+export interface CompetitorDigest {
+  headline: string; // one sentence
+  summary: string; // Markdown, a few short paragraphs
+  moves: Array<{ title: string; why: string; competitorIds: string[] }>; // what the brand could do about it, most useful first
+}
+export interface CompetitorReport {
+  id: string;
+  trigger: 'manual' | 'scheduled' | 'mcp';
+  requestedBy: string | null;
+  status: 'running' | 'done' | 'failed';
+  baseline: boolean; // every check in it is a first one
+  checks: CompetitorCheck[];
+  digest: CompetitorDigest | null; // null while running, without changes, or when the model wasn't asked
+  changes: number; // across its checks
+  costUsd: number | null;
+  error: string | null;
+  createdAt: string;
+  finishedAt: string | null;
+}
+export type CompetitorReportSummary = Pick<CompetitorReport, 'id' | 'trigger' | 'status' | 'baseline' | 'changes' | 'costUsd' | 'createdAt' | 'finishedAt'> & { competitors: number; headline: string | null };
+export interface CompetitorWatchSettingsInput {
+  schedule: SiteSchedule;
+  weekday: number; // 0 = Sunday (weekly)
+  monthday: number; // 1-28 (monthly)
+  hour: number; // 0-23, local to tz
+  tz: string;
+  maxPages: number; // per competitor, 3-25
+  capUsd: number | null; // most the model may cost a month (checks and digests); null: no cap
+}
+export interface CompetitorWatchSettings extends CompetitorWatchSettingsInput {
+  nextRunAt: string | null;
+  updatedBy: string | null;
+  updatedAt: string | null;
+}
+export interface CompetitorSuggestion {
+  id: string;
+  name: string;
+  origin: string;
+  why: string;
+  title: string | null; // their home page's title, as WGO read it when checking the site
+  source: 'model' | 'ai_answers'; // the agents' model, or AI search's answers name them (and a site of theirs)
+  status: 'open' | 'added' | 'dismissed';
+}
+export interface CompetitorSuggestionBatch {
+  id: string;
+  status: 'queued' | 'running' | 'done' | 'failed';
+  suggestions: CompetitorSuggestion[];
+  dropped: number; // left out: their site didn't load, it's the brand's, or already watched or dismissed
+  costUsd: number | null;
+  error: string | null;
+  createdAt: string;
+  finishedAt: string | null;
+}
+export interface CompetitorWatchState {
+  canManage: boolean; // project owners
+  ready: string | null; // why checks can't run now (null: they can)
+  model: string; // the agents' model
+  estimate: { perCompetitorUsd: number | null; digestUsd: number | null; suggestUsd: number | null }; // at most, about
+  usage: { month: string; spentUsd: number; capUsd: number | null };
+  settings: CompetitorWatchSettings;
+  competitors: Competitor[];
+  aiSearchWithoutSite: Array<{ id: string; name: string }>; // AI search competitors without a domain: add a website to watch them
+  reports: CompetitorReportSummary[]; // newest first, up to 20
+  latest: CompetitorReport | null; // the newest report, running or finished
+  suggestions: CompetitorSuggestionBatch | null; // the latest batch
+}
+export interface CompetitorDetail {
+  competitor: Competitor;
+  items: CompetitorItem[]; // the ledger: what their site says now
+  history: Array<{ checkId: string; reportId: string; at: string; baseline: boolean; changes: CompetitorChange[]; newPages: CompetitorCheck['newPages']; prices: CompetitorPriceChange[] }>; // newest first, up to 12
+}
+export interface CompetitorInput { name: string; url: string; focus?: string | null; paths?: string[] }
+// GET    /api/projects/{pid}/competitors                         -> CompetitorWatchState (any member)
+// POST   /api/projects/{pid}/competitors  CompetitorInput         -> CompetitorWatchState (owners; 409 at MAX_WATCHED_COMPETITORS)
+// PATCH  /api/projects/{pid}/competitors/settings  Partial<CompetitorWatchSettingsInput> -> CompetitorWatchState (owners)
+// GET    /api/projects/{pid}/competitors/{id}                    -> CompetitorDetail (any member)
+// PATCH  /api/projects/{pid}/competitors/{id}  {name?, focus?, paths?} -> CompetitorWatchState (owners)
+// DELETE /api/projects/{pid}/competitors/{id}                    -> CompetitorWatchState (owners; its history is kept)
+// POST   /api/projects/{pid}/competitors/reports                 -> CompetitorReport (owners: check every competitor now; 409 while one runs)
+// GET    /api/projects/{pid}/competitors/reports/{id}            -> CompetitorReport (any member)
+// POST   /api/projects/{pid}/competitors/suggestions             -> CompetitorSuggestionBatch (owners)
+// POST   /api/projects/{pid}/competitors/suggestions/{sid}/accept|dismiss -> CompetitorWatchState (owners)
+
 // ---------------------------------------------------------------- the menu's indicators
 
 /** Pages whose menu item counts what arrived since the caller last opened the page (kept per browser). */
-export type NavBadgePage = 'site-review' | 'surveys' | 'outreach' | 'google-ads' | 'ai-search';
+export type NavBadgePage = 'site-review' | 'surveys' | 'outreach' | 'google-ads' | 'ai-search' | 'competitors';
 export interface NavBadges {
   /**
    * site-review: reviews finished; surveys: responses; outreach: posts waiting for review; google-ads: proposed changes
-   * of plans finished; ai-search: competitor suggestions waiting for a decision. Each stops at 100.
+   * of plans finished; ai-search: competitor suggestions waiting for a decision; competitors: competitor reports with
+   * changes. Each stops at 100.
    */
   new: Record<NavBadgePage, number>;
   uptimeDown: number; // enabled uptime checks that are down now
 }
-// GET /api/projects/{pid}/nav-badges?site-review=ISO&surveys=ISO&outreach=ISO&google-ads=ISO&ai-search=ISO -> NavBadges
+// GET /api/projects/{pid}/nav-badges?site-review=ISO&surveys=ISO&outreach=ISO&google-ads=ISO&ai-search=ISO&competitors=ISO -> NavBadges
 //     (any member; each page counts since its time, a week ago when it's missing)

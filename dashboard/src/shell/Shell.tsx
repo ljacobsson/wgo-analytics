@@ -401,6 +401,7 @@ const NEW_LABELS: Record<NavBadgePage, [string, string]> = {
   outreach: ['new post', 'to review'],
   'google-ads': ['proposed Google Ads change', 'to review'],
   'ai-search': ['new competitor suggestion', 'to review'],
+  competitors: ['new competitor report', ''],
 };
 const plural = (n: number, noun: string, after: string) => `${n > 99 ? '99+' : n} ${noun}${n === 1 ? '' : 's'}${after ? ' ' + after : ''}`;
 

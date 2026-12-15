@@ -55,6 +55,8 @@ import * as OUTS from '../lib/outreachStats';
 import * as ADP from '../lib/googleAds/plans';
 import * as ADR from '../lib/googleAds/report';
 import { workspacesOn } from '../lib/tenancy';
+import * as CW from '../lib/competitors';
+import * as CWS from '../lib/competitors/suggest';
 import * as WS from '../lib/workspaces';
 import * as WAI from '../lib/workspaceAi';
 import * as PL from '../lib/platform';
@@ -479,6 +481,26 @@ async function route(method: string, parts: string[], q: Q, email: string, event
     throw new HttpError(405, 'Method not allowed');
   }
 
+  // Competitor watch (lib/competitors/): any member reads the competitors and reports; owners change what's watched and start checks
+  if (sub === 'competitors') {
+    const project = await P.getProject(email, pid); // authorization: caller must be a member
+    const owner = project.role === 'owner';
+    const [what, id, action] = rest;
+    if (!what && method === 'GET') return CW.getState(pid, owner);
+    if (what === 'reports' && id && method === 'GET') return CW.getReport(pid, id);
+    if (what && what !== 'reports' && what !== 'suggestions' && what !== 'settings' && !id && method === 'GET') return CW.getCompetitor(pid, what);
+    if (!owner) throw new HttpError(403, 'Only project owners can do that');
+    if (!what && method === 'POST') return CW.addCompetitor(pid, email, jsonBody(event));
+    if (what === 'settings' && !id && method === 'PATCH') return CW.saveSettings(pid, email, jsonBody(event));
+    if (what === 'reports' && !id && method === 'POST') return CW.startReport(pid, email, 'manual', jsonBody(event));
+    if (what === 'suggestions' && !id && method === 'POST') return CWS.startSuggestions(pid, email);
+    if (what === 'suggestions' && id && action === 'accept' && method === 'POST') return CWS.acceptSuggestion(pid, id, email);
+    if (what === 'suggestions' && id && action === 'dismiss' && method === 'POST') return CWS.dismissSuggestion(pid, id);
+    if (what && !id && method === 'PATCH') return CW.updateCompetitor(pid, what, jsonBody(event));
+    if (what && !id && method === 'DELETE') return CW.removeCompetitor(pid, what);
+    throw new HttpError(405, 'Method not allowed');
+  }
+
   // Outreach (lib/outreach.ts): owners connect Buffer and pick the channels; any member sees the setup and channels
   if (sub === 'outreach') {
     const project = await P.getProject(email, pid); // authorization: caller must be a member
@@ -659,7 +681,7 @@ export async function handler(event: APIGatewayProxyEventV2WithJWTAuthorizer): P
     const result = await route(event.requestContext.http.method, parts, event.queryStringParameters ?? {}, email, event);
     // reads may be reused by the browser for 5 s; these pages refetch right after a change (or show runs as they
     // go), and a cached copy would show the state from before it
-    const live = parts[1] === 'projects' && ['site-review', 'google-ads', 'lighthouse', 'ai-search', 'outreach', 'company-context'].includes(parts[3]);
+    const live = parts[1] === 'projects' && ['site-review', 'google-ads', 'lighthouse', 'ai-search', 'outreach', 'company-context', 'competitors'].includes(parts[3]);
     return json(200, result, { 'cache-control': live ? 'no-store' : 'private, max-age=5' });
   } catch (err) {
     return handleError(err);

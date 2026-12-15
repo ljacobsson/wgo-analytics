@@ -118,6 +118,17 @@ const TABLE_DOCS: Record<RawTable, { description: string; columns?: Record<strin
     description: 'AI search: one row per URL an answer cited (kept 400 days).',
     columns: { ts: 'When the answer came back (UTC)', response_id: 'ai_responses.id', inline: '1 when cited in the text, 0 when only listed', own: '1 for the project’s own domains', competitor_id: 'The competitor whose domain it is', dt: 'UTC day of the file' },
   },
+  llm_calls: {
+    description: 'LLM calls from OpenTelemetry spans: one row per model call, tool execution and agent run (kept 400 days, no prompt or response text). Sum cost and tokens over generation and embedding rows only: run rows repeat their calls.',
+    columns: {
+      ts: 'When the call started (UTC)', kind: 'generation, embedding, tool or run', operation: 'chat, embeddings, execute_tool, invoke_agent, or the AI SDK operation',
+      provider: 'openai, anthropic, aws.bedrock …', model: 'Model id as reported', function: 'Agent name or AI SDK functionId',
+      user_id: 'enduser.id / user.id of the span', conversation_id: 'gen_ai.conversation.id or session.id', status: 'ok or error',
+      input_tokens: 'All input tokens, cached ones included', cache_read_tokens: 'Input read from the prompt cache', cache_write_tokens: 'Input written to the prompt cache',
+      cost_usd: 'Cost in USD: reported by the telemetry, else at list price; NULL when unknown', cost_source: 'reported, list or NULL',
+      duration_ms: 'Span duration', ttft_ms: 'Time to first token (streaming)', tool_name: 'The tool (tool rows)', dt: 'UTC day of the file',
+    },
+  },
   visitor_days: {
     description: 'One row per visitor and UTC day, kept for retention cohorts.',
     columns: { day: 'UTC day', person: 'user_id when identified, else anon_id', goals: 'Goals reached that day (JSON)', dt: 'UTC day of the file' },

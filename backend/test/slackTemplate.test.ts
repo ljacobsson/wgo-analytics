@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { AnalyticsEvent, Span, TriggerWebhookPayload } from '../src/contract';
-import { defaultSlackTemplate, renderSlackTemplate, sampleAggregate, sampleRows, sampleSiteReview, slackMessage, slackTemplateProblem } from '../src/lib/slackTemplate';
+import { defaultSlackTemplate, renderSlackTemplate, sampleAggregate, sampleCompetitorReport, sampleRows, sampleSiteReview, slackMessage, slackTemplateProblem } from '../src/lib/slackTemplate';
 
 const ev = (over: Partial<AnalyticsEvent> = {}): AnalyticsEvent => ({
   id: 'e1', type: 'error', ts: '2026-11-16T12:00:00.000Z', sessionId: 's', anonId: 'a', userId: 'u1', url: null, path: '/cart',
@@ -95,6 +95,21 @@ describe('Slack message templates', () => {
     const failed = slackMessage({ ...p, ...sampleSiteReview('https://shop.test', 'failed') });
     expect(failed.text).toMatch(/^⚠️ Nightly review: The site review of https:\/\/shop.test failed: Example: no page/);
     expect(failed.blocks).toHaveLength(3); // no findings: that block is left out
+  });
+
+  it('has competitor report variables and a default message for them', () => {
+    const p: TriggerWebhookPayload = { ...base, trigger: { id: 't', name: 'Competitor report' }, ...sampleCompetitorReport() };
+    expect(render([md('{{report.changes}} changes among {{report.competitors}} ({{report.status}}): {{report.headline}}')], p))
+      .toEqual([md('7 changes among 5 (done): Example: Acme cut its Pro plan to $19 and launched a Slack integration')]);
+    const msg = slackMessage(p);
+    expect(msg.text).toMatch(/^🕵️ Competitor report: Competitor report: Example: Acme cut its Pro plan/);
+    expect(JSON.stringify(msg.blocks[2])).toContain('• *Acme* changed: Pro plan now $19 per month (was $29)');
+    expect(JSON.stringify(msg.blocks[2])).toContain('• *Globex* removed: Free plan');
+    expect(JSON.stringify(msg.blocks[2])).toContain('…and 4 more');
+    expect(JSON.stringify(msg.blocks[3])).toContain('Open the report');
+    const failed = slackMessage({ ...p, ...sampleCompetitorReport('failed') });
+    expect(failed.text).toMatch(/^⚠️ Competitor report: The competitor report failed: Example: none of the competitors/);
+    expect(failed.blocks).toHaveLength(3); // no changes: that block is left out
   });
 
   it('keeps the default message when a design renders to nothing', () => {

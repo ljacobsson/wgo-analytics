@@ -27,6 +27,7 @@ import type {
   AiSuggestionBatch, AiSuggestionState, AiAnalysis, AiAnalysisEstimate, AiOpportunityStatus,
 } from './contract';
 import type { DemoState } from './contract';
+import type { LlmCallsResponse, LlmGroupBy, LlmUsageResponse } from './contract';
 import type { AdsAccount, AdsAppSettings, AdsChange, AdsPlan, AdsPlanStatus, AdsReport, AdsSettingsInput, AdsSetup } from './contract';
 import { previousWindow, type TimeRange } from '../lib/time';
 import { filtersParam, trafficParams, type FieldScope } from '../lib/filters';
@@ -50,6 +51,7 @@ export function useMe() {
 const SCOPE: Record<string, FilterScope | undefined> = {
   stats: 'events', hours: 'events', totals: 'events', clicks: 'events', frustration: 'events', heatmap: 'events', scrollmap: 'events', pages: 'events', errors: 'events', 'http-errors': 'events', breakdown: 'events', 'ai-traffic': 'events',
   vitals: 'events', geo: 'events', conversions: 'events', flows: 'events', topology: 'events', releases: 'events', explain: 'events', services: 'spans', traces: 'spans',
+  llm: 'llm', 'llm-calls': 'llm',
 };
 
 function q<T>(pid: string, name: string, r: TimeRange, path: string, extra: Record<string, string | number | boolean | undefined> = {}, enabled = true) {
@@ -148,6 +150,11 @@ export const useRetention = (pid: string, p: RetentionParams) => useQuery({
   queryFn: ({ signal }: { signal: AbortSignal }) => api<RetentionResponse>(`${base(pid)}/retention`, { params: { ...p }, signal }),
   staleTime: 60_000, placeholderData: keepPreviousData,
 });
+/** LLM spend, calls and tokens over the range (and the window before), broken down by `groupBy`; the page's llm filters apply. */
+export const useLlmUsage = (pid: string, r: TimeRange, groupBy: LlmGroupBy) => useQuery(q<LlmUsageResponse>(pid, 'llm', r, 'llm', { groupBy }));
+export interface LlmCallsQuery { kind?: 'model' | 'tool' | 'run'; sort?: 'recent' | 'cost' | 'latency' | 'tokens'; errorsOnly?: boolean; limit?: number }
+export const useLlmCalls = (pid: string, r: TimeRange, f: LlmCallsQuery) =>
+  useQuery(q<LlmCallsResponse>(pid, 'llm-calls', r, 'llm/calls', { kind: f.kind, sort: f.sort, errorsOnly: f.errorsOnly ? 1 : undefined, limit: f.limit ?? 100 }));
 export const useServices = (pid: string, r: TimeRange) => useQuery(q<ServiceRow[]>(pid, 'services', r, 'services'));
 export const useMetrics = (pid: string, r: TimeRange) => useQuery(q<MetricInfo[]>(pid, 'metrics', r, 'metrics'));
 export const useMetricSeries = (pid: string, r: TimeRange, name: string | null, service: string, agg: string, groupBy: string) =>

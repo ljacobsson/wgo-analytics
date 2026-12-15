@@ -1,4 +1,4 @@
-import type { AnalyticsEvent, Filter, FilterScope, LogRecord, Span } from '../contract';
+import type { AnalyticsEvent, Filter, FilterScope, LlmCall, LogRecord, Span } from '../contract';
 import { pageviewAiSource } from './aiSources';
 import { COLUMNS } from './filters';
 
@@ -8,7 +8,7 @@ import { COLUMNS } from './filters';
  * their API shape, whose keys are the built-in field names.
  */
 
-export type MatchRow = AnalyticsEvent | LogRecord | Span;
+export type MatchRow = AnalyticsEvent | LogRecord | Span | LlmCall;
 
 const NUMERIC = /^\s*-?\d+(\.\d+)?\s*$/;
 const NUMBER_FIELDS = Object.fromEntries(

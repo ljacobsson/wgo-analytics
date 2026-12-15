@@ -29,9 +29,12 @@ const MIN_BASELINE_DAYS = 3;
 
 const TABLE: Record<FilterScope, { table: RawTable; time: string }> = {
   events: { table: 'events', time: 'ts' }, logs: { table: 'logs', time: 'ts' }, spans: { table: 'spans', time: 'start_time' },
+  llm: { table: 'llm_calls', time: 'ts' },
 };
 
 const isCount = (m: TriggerMetric) => m.agg === 'count' || m.agg === 'sessions';
+/** A window without rows is 0 for counts and sums (nothing spent), no data for averages. */
+const zeroWhenEmpty = (m: TriggerMetric) => isCount(m) || m.agg === 'sum';
 
 export interface Definition { scope: FilterScope; filters: Filter[]; metric: TriggerMetric }
 
@@ -56,10 +59,10 @@ export async function metricValue(pid: string, d: Definition, w: { from: Date; t
   else if (m.agg === 'sessions') agg = 'count(DISTINCT session_id)::double';
   else {
     const x = `TRY_CAST((${fieldExpression(d.scope, m.field!, params)}) AS DOUBLE)`;
-    agg = m.agg === 'avg' ? `avg(${x})` : `quantile_cont(${x}, ${m.agg === 'p75' ? 0.75 : 0.95})`;
+    agg = m.agg === 'sum' ? `sum(${x})` : m.agg === 'avg' ? `avg(${x})` : `quantile_cont(${x}, ${m.agg === 'p75' ? 0.75 : 0.95})`;
   }
   const [r] = await rawQuery<{ v: number | null }>(pid, w, `SELECT ${agg} AS v FROM ${table} WHERE ${range}${F}`, params);
-  return r?.v ?? (isCount(m) ? 0 : null);
+  return r?.v ?? (zeroWhenEmpty(m) ? 0 : null);
 }
 
 export interface Baseline { median: number; low: number; high: number; days: number; hour: number; at: string }

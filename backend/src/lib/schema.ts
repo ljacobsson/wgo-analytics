@@ -1383,4 +1383,85 @@ export const SCHEMA_STATEMENTS: string[] = [
   `CREATE INDEX ASYNC IF NOT EXISTS workspace_invites_workspace_idx ON workspace_invites (workspace_id)`,
   `ALTER TABLE projects ADD COLUMN IF NOT EXISTS workspace_id uuid`,
   `CREATE INDEX ASYNC IF NOT EXISTS projects_workspace_idx ON projects (workspace_id)`,
+
+  // Competitor watch (lib/competitors/): when competitors are checked, and the most the model may cost a month
+  `CREATE TABLE IF NOT EXISTS competitor_watch_settings (
+     project_id uuid PRIMARY KEY,
+     schedule text NOT NULL DEFAULT 'weekly',
+     weekday integer NOT NULL DEFAULT 1,
+     monthday integer NOT NULL DEFAULT 1,
+     hour integer NOT NULL DEFAULT 7,
+     tz text NOT NULL DEFAULT 'UTC',
+     max_pages integer NOT NULL DEFAULT 12,
+     cap_usd double precision,
+     last_slot timestamptz,
+     updated_by text,
+     updated_at timestamptz
+   )`,
+  // the competitors a project watches; status 'removed' keeps one that came from AI search from coming back
+  `CREATE TABLE IF NOT EXISTS competitors (
+     project_id uuid NOT NULL,
+     id uuid NOT NULL,
+     name text NOT NULL,
+     origin text NOT NULL,
+     source text NOT NULL,
+     ai_competitor_id text,
+     focus text,
+     paths jsonb,
+     status text NOT NULL DEFAULT 'watching',
+     added_by text,
+     created_at timestamptz NOT NULL DEFAULT now(),
+     PRIMARY KEY (project_id, id)
+   )`,
+  // one report: a check of every watched competitor, and the model's digest across them
+  `CREATE TABLE IF NOT EXISTS competitor_reports (
+     project_id uuid NOT NULL,
+     id uuid NOT NULL,
+     trigger text NOT NULL,
+     requested_by text,
+     status text NOT NULL,
+     digest jsonb,
+     cost_usd double precision,
+     error text,
+     created_at timestamptz NOT NULL DEFAULT now(),
+     finished_at timestamptz,
+     PRIMARY KEY (project_id, id)
+   )`,
+  // one competitor's check: the pages read (their texts are in storage, data_key), the ledger after it (state) and
+  // what changed since the competitor's previous check
+  `CREATE TABLE IF NOT EXISTS competitor_checks (
+     project_id uuid NOT NULL,
+     id uuid NOT NULL,
+     report_id uuid NOT NULL,
+     competitor_id uuid NOT NULL,
+     status text NOT NULL,
+     baseline boolean NOT NULL DEFAULT false,
+     pages jsonb,
+     state jsonb,
+     changes jsonb,
+     data_key text,
+     skipped text,
+     cost_usd double precision,
+     error text,
+     created_at timestamptz NOT NULL DEFAULT now(),
+     started_at timestamptz,
+     finished_at timestamptz,
+     PRIMARY KEY (project_id, id)
+   )`,
+  `CREATE INDEX ASYNC IF NOT EXISTS competitor_checks_report_idx ON competitor_checks (project_id, report_id)`,
+  `CREATE INDEX ASYNC IF NOT EXISTS competitor_checks_competitor_idx ON competitor_checks (project_id, competitor_id, created_at)`,
+  // suggested competitors: one row per batch, its suggestions (CompetitorSuggestion[]) with their decisions
+  `CREATE TABLE IF NOT EXISTS competitor_suggestions (
+     project_id uuid NOT NULL,
+     id uuid NOT NULL,
+     status text NOT NULL,
+     requested_by text,
+     suggestions jsonb,
+     dropped integer NOT NULL DEFAULT 0,
+     cost_usd double precision,
+     error text,
+     created_at timestamptz NOT NULL DEFAULT now(),
+     finished_at timestamptz,
+     PRIMARY KEY (project_id, id)
+   )`,
 ];

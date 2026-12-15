@@ -219,6 +219,36 @@ d('triggers (PostgreSQL)', async () => {
     await T.deleteTrigger(pid, changes.id);
   });
 
+  it('notifies competitor_watch triggers about finished reports, only those with changes by default', async () => {
+    const { sampleCompetitorReport } = await import('../src/lib/slackTemplate');
+    const dest = { type: 'webhook' as const, url: 'https://example.com/competitors' };
+    await expect(T.createTrigger(pid, 'me@x.test', { name: 'x', kind: 'competitor_watch', filters: [{ field: 'type', op: 'eq', value: 'error' }], destination: dest })).rejects.toThrow(/no filters/);
+    await expect(T.createTrigger(pid, 'me@x.test', { name: 'x', kind: 'competitor_watch', scope: 'spans', filters: [], destination: dest })).rejects.toThrow(/no scope/);
+    await expect(T.createTrigger(pid, 'me@x.test', { name: 'x', kind: 'competitor_watch', filters: [], condition: { competitorReports: 'some' } as never, destination: dest })).rejects.toThrow(/competitorReports/);
+    const onChanges = await T.createTrigger(pid, 'me@x.test', { name: 'Competitor changes', kind: 'competitor_watch', filters: [], destination: dest, cooldownSeconds: 0 }, 'https://wgo.example.com');
+    expect(onChanges).toMatchObject({ kind: 'competitor_watch', condition: { competitorReports: 'changes' }, metric: null, windowMinutes: null, status: null });
+    const every = await T.createTrigger(pid, 'me@x.test', { name: 'Every report', kind: 'competitor_watch', filters: [], condition: { competitorReports: 'all' }, cooldownSeconds: 0,
+      destination: { type: 'slack', integrationId: '00000000-0000-4000-8000-00000000510c' } }, 'https://wgo.example.com');
+
+    const done = sampleCompetitorReport('done').competitorReport!;
+    sent.length = 0;
+    await T.notifyCompetitorReport(pid, done);
+    expect(sent).toHaveLength(2);
+    const hook = JSON.parse(sent.find((s) => s.url === dest.url)!.body) as TriggerWebhookPayload;
+    expect(hook).toMatchObject({ kind: 'competitor_watch', competitorReport: { changes: 7 }, url: `https://wgo.example.com/#/p/${pid}/competitors?report=${done.id}`, events: [] });
+    // a report without changes, and a failed one: only the trigger that wants every report
+    sent.length = 0;
+    await T.notifyCompetitorReport(pid, { ...done, changes: 0 });
+    await T.notifyCompetitorReport(pid, sampleCompetitorReport('failed').competitorReport!);
+    expect(sent.map((s) => s.url.startsWith('https://hooks.slack.com'))).toEqual([true, true]);
+    // test notifications carry an example report
+    sent.length = 0;
+    expect((await T.testTrigger(pid, onChanges.id)).ok).toBe(true);
+    expect(JSON.parse(sent[0].body)).toMatchObject({ test: true, kind: 'competitor_watch', competitorReport: { status: 'done', changes: 7 } });
+    await T.deleteTrigger(pid, onChanges.id);
+    await T.deleteTrigger(pid, every.id);
+  });
+
   it('records delivery failures instead of throwing', async () => {
     fetchMock.mockImplementationOnce(async () => new Response('channel_not_found', { status: 404 }));
     const t = await T.createTrigger(pid, 'me@x.test', { name: 'Broken', filters: [{ field: 'type', op: 'eq', value: 'pageview' }], destination: { type: 'webhook', url: 'https://example.com/gone' } });

@@ -1,7 +1,7 @@
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { isIP } from 'node:net';
 import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
-import type { AiOutcomeNotice, AnalyticsEvent, Filter, FilterScope, LogRecord, SiteReviewNotice, SlackTemplate, Span, Trigger, TriggerCondition, TriggerDestination, TriggerInput, TriggerKind, TriggerMetric, TriggerStatus, TriggerTestResult, TriggerWebhookPayload } from '../contract';
+import type { AiOutcomeNotice, AnalyticsEvent, CompetitorReportNotice, Filter, FilterScope, LlmCall, LogRecord, SiteReviewNotice, SlackTemplate, Span, Trigger, TriggerCondition, TriggerDestination, TriggerInput, TriggerKind, TriggerMetric, TriggerStatus, TriggerTestResult, TriggerWebhookPayload } from '../contract';
 import { TRIGGER_WINDOWS } from '../contract';
 import { query } from './db';
 import { matchesAll, type MatchRow } from './filterMatch';
@@ -10,7 +10,7 @@ import { canPick, labelsFor, savedTarget, type Target } from './destinations';
 import { HttpError } from './http';
 import { isUuid } from './projects';
 import { channelTarget, postToSlack, type SlackChannelConfig } from './slack';
-import { sampleAggregate, sampleAiOutcome, sampleEvent, sampleRows, sampleSiteReview, slackMessage, slackTemplateProblem } from './slackTemplate';
+import { sampleAggregate, sampleAiOutcome, sampleCompetitorReport, sampleEvent, sampleRows, sampleSiteReview, slackMessage, slackTemplateProblem } from './slackTemplate';
 
 export { describeAggregate, slackMessage } from './slackTemplate';
 
@@ -57,11 +57,11 @@ export function assertPublicHttpUrl(raw: string, label = 'URL'): URL {
   return assertPublicUrl(raw, label, true);
 }
 
-const SCOPES: FilterScope[] = ['events', 'logs', 'spans'];
+const SCOPES: FilterScope[] = ['events', 'logs', 'spans', 'llm'];
 
 function validateScope(v: unknown): FilterScope {
   if (v === undefined || v === null) return 'events';
-  if (!SCOPES.includes(v as FilterScope)) throw new HttpError(400, 'scope must be events, logs or spans');
+  if (!SCOPES.includes(v as FilterScope)) throw new HttpError(400, 'scope must be events, logs, spans or llm');
   return v as FilterScope;
 }
 
@@ -73,6 +73,10 @@ function validateFilters(filters: unknown, scope: FilterScope, kind: TriggerKind
   }
   if (kind === 'ai_visibility') {
     if (list.length) throw new HttpError(400, 'An ai_visibility trigger has no filters: it fires when the before/after measurement of an AI visibility finding is final');
+    return [];
+  }
+  if (kind === 'competitor_watch') {
+    if (list.length) throw new HttpError(400, 'A competitor_watch trigger has no filters: it fires when a competitor report of the project finishes');
     return [];
   }
   // a threshold/anomaly trigger may watch every row of its scope ("no pageviews in 30 minutes")
@@ -122,12 +126,12 @@ export function dashboardOrigin(origin: string | undefined): string | null {
   }
 }
 
-const KINDS: TriggerKind[] = ['match', 'threshold', 'anomaly', 'site_review', 'ai_visibility'];
-const AGGS = ['count', 'sessions', 'session_rate', 'avg', 'p75', 'p95'] as const;
+const KINDS: TriggerKind[] = ['match', 'threshold', 'anomaly', 'site_review', 'ai_visibility', 'competitor_watch'];
+const AGGS = ['count', 'sessions', 'session_rate', 'sum', 'avg', 'p75', 'p95'] as const;
 
 function validateKind(v: unknown): TriggerKind {
   if (v === undefined || v === null) return 'match';
-  if (!KINDS.includes(v as TriggerKind)) throw new HttpError(400, 'kind must be match, threshold, anomaly, site_review or ai_visibility');
+  if (!KINDS.includes(v as TriggerKind)) throw new HttpError(400, 'kind must be match, threshold, anomaly, site_review, ai_visibility or competitor_watch');
   return v as TriggerKind;
 }
 
@@ -149,11 +153,17 @@ export function validateAggregate(kind: TriggerKind, scope: FilterScope, body: P
     if (outcomes !== 'all' && outcomes !== 'changes') throw new HttpError(400, 'condition must be { outcomes: "all" } (every final measurement) or { outcomes: "changes" } (only improved or regressed)');
     return { metric: null, condition: { outcomes }, windowMinutes: null };
   }
+  if (kind === 'competitor_watch') {
+    if (scope !== 'events') throw new HttpError(400, 'A competitor_watch trigger has no scope: leave it out');
+    const competitorReports = (body.condition as { competitorReports?: unknown } | undefined)?.competitorReports ?? 'changes';
+    if (competitorReports !== 'changes' && competitorReports !== 'all') throw new HttpError(400, 'condition must be { competitorReports: "changes" } (only reports where competitors changed something) or { competitorReports: "all" } (every finished report, failed ones too)');
+    return { metric: null, condition: { competitorReports }, windowMinutes: null };
+  }
   const m = body.metric as Partial<TriggerMetric> | undefined;
   if (!m || !AGGS.includes(m.agg as never)) throw new HttpError(400, `metric.agg must be one of ${AGGS.join(', ')}`);
   if ((m.agg === 'sessions' || m.agg === 'session_rate') && scope !== 'events') throw new HttpError(400, 'Sessions can only be counted for product events');
   const metric: TriggerMetric = { agg: m.agg! };
-  if (m.agg === 'avg' || m.agg === 'p75' || m.agg === 'p95') {
+  if (m.agg === 'sum' || m.agg === 'avg' || m.agg === 'p75' || m.agg === 'p95') {
     if (typeof m.field !== 'string' || !m.field) throw new HttpError(400, `metric.field is required for ${m.agg}`);
     filterSql([{ field: m.field, op: 'set' }], scope, []); // rejects unknown fields
     metric.field = m.field;
@@ -209,7 +219,7 @@ export type { TriggerRow };
 const scopeOf = (r: { scope: FilterScope | null }): FilterScope => r.scope ?? 'events'; // NULL: created before scopes existed
 export const kindOf = (r: { kind?: TriggerKind | null }): TriggerKind => r.kind ?? 'match'; // NULL: created before kinds existed
 
-const statusOf = (r: TriggerRow): TriggerStatus | null => kindOf(r) === 'match' || kindOf(r) === 'site_review' || kindOf(r) === 'ai_visibility' ? null : {
+const statusOf = (r: TriggerRow): TriggerStatus | null => kindOf(r) === 'match' || kindOf(r) === 'site_review' || kindOf(r) === 'ai_visibility' || kindOf(r) === 'competitor_watch' ? null : {
   state: r.state, since: r.state_since?.toISOString() ?? null, lastValue: r.last_value, lastEvaluatedAt: r.last_evaluated_at?.toISOString() ?? null,
   baseline: r.baseline ? { median: r.baseline.median, low: r.baseline.low, high: r.baseline.high, days: r.baseline.days } : null,
 };
@@ -316,6 +326,7 @@ export interface DeliveryRequest {
   events: AnalyticsEvent[]; // events scope
   logs?: LogRecord[];
   spans?: Span[];
+  llmCalls?: LlmCall[];
   matches: number;
 }
 
@@ -349,6 +360,7 @@ export async function evaluateTriggers(projectId: string, rows: MatchRow[], scop
         events: scope === 'events' ? (recent as AnalyticsEvent[]).map(slim) : [],
         ...(scope === 'logs' ? { logs: (recent as LogRecord[]).map(slimLog) } : {}),
         ...(scope === 'spans' ? { spans: (recent as Span[]).map(slimSpan) } : {}),
+        ...(scope === 'llm' ? { llmCalls: recent as LlmCall[] } : {}),
       };
       const fn = process.env.TRIGGER_FUNCTION;
       if (!fn) {
@@ -365,7 +377,7 @@ export async function evaluateTriggers(projectId: string, rows: MatchRow[], scop
 // ---------------------------------------------------------------- delivery
 
 const LINK: Record<FilterScope, { page: string; param: string }> = {
-  events: { page: 'events', param: 'f' }, logs: { page: 'logs', param: 'lf' }, spans: { page: 'traces', param: 'tf' },
+  events: { page: 'events', param: 'f' }, logs: { page: 'logs', param: 'lf' }, spans: { page: 'traces', param: 'tf' }, llm: { page: 'llm', param: 'f' },
 };
 
 /** Dashboard link to the rows a trigger matches: the scope's page with the trigger's filters applied. */
@@ -450,7 +462,7 @@ export async function postNotification(target: Target, payload: TriggerWebhookPa
   return post(target, body, headers);
 }
 
-type Matched = Pick<DeliveryRequest, 'events' | 'logs' | 'spans'>;
+type Matched = Pick<DeliveryRequest, 'events' | 'logs' | 'spans' | 'llmCalls'>;
 
 async function payloadFor(t: TriggerRow, rows: Matched, matches: number, test = false): Promise<TriggerWebhookPayload> {
   const [proj] = await query<{ name: string }>('SELECT name FROM projects WHERE id = $1', [t.project_id]);
@@ -464,6 +476,7 @@ async function payloadFor(t: TriggerRow, rows: Matched, matches: number, test = 
     events: rows.events ?? [],
     ...(scope === 'logs' ? { logs: rows.logs ?? [] } : {}),
     ...(scope === 'spans' ? { spans: rows.spans ?? [] } : {}),
+    ...(scope === 'llm' ? { llmCalls: rows.llmCalls ?? [] } : {}),
     url: matchesLink(t.dashboard_url, t.project_id, t.filters, scope),
     ...(test ? { test: true } : {}),
   };
@@ -587,6 +600,33 @@ export async function notifyAiOutcome(pid: string, outcome: AiOutcomeNotice): Pr
   return sent;
 }
 
+/** Dashboard link to a competitor report. */
+const competitorReportLink = (dashboard: string | null, pid: string, reportId: string) => (dashboard ? `${dashboard}/#/p/${pid}/competitors?report=${reportId}` : '');
+
+/** A competitor report finished (lib/competitors/check.ts): notify the project's enabled competitor_watch triggers. */
+export async function notifyCompetitorReport(pid: string, report: CompetitorReportNotice): Promise<void> {
+  const rows = await query<TriggerRow>(`SELECT * FROM triggers WHERE project_id = $1 AND enabled AND kind = 'competitor_watch'`, [pid]);
+  for (const t of rows) {
+    const only = ((t.condition as { competitorReports?: string } | null)?.competitorReports ?? 'changes') === 'changes';
+    if (only && !(report.status === 'done' && report.changes > 0)) continue;
+    try {
+      const claimed = await query(
+        `UPDATE triggers SET last_fired_at = now(), fire_count = fire_count + 1, suppressed = 0
+          WHERE project_id = $1 AND id = $2 AND (last_fired_at IS NULL OR last_fired_at <= now() - make_interval(secs => cooldown_seconds)) RETURNING id`,
+        [pid, t.id]);
+      if (!claimed.length) {
+        await query('UPDATE triggers SET suppressed = suppressed + 1 WHERE project_id = $1 AND id = $2', [pid, t.id]);
+        continue;
+      }
+      const base = await payloadFor(t, { events: [] }, 1);
+      const status = await send(t, { ...base, kind: 'competitor_watch', competitorReport: report, url: competitorReportLink(t.dashboard_url, pid, report.id) });
+      await query('UPDATE triggers SET last_status = $3 WHERE project_id = $1 AND id = $2', [pid, t.id, status]);
+    } catch (err) {
+      console.warn(JSON.stringify({ msg: 'competitor report notification failed', project: pid, trigger: t.id, error: String(err) }));
+    }
+  }
+}
+
 /** The payload of a destination's "Send test": one example click, marked as a test. */
 export function samplePayload(pid: string, projectName: string | null): TriggerWebhookPayload {
   return {
@@ -609,6 +649,9 @@ export async function testTrigger(pid: string, id: string, body?: { slackTemplat
     payload = { ...payload, ...sampleSiteReview(site?.origin ?? null), url: reviewLink(t.dashboard_url, pid) };
   } else if (kindOf(t) === 'ai_visibility') {
     payload = { ...payload, ...sampleAiOutcome(), url: opportunitiesLink(t.dashboard_url, pid) };
+  } else if (kindOf(t) === 'competitor_watch') {
+    const sample = sampleCompetitorReport();
+    payload = { ...payload, ...sample, url: competitorReportLink(t.dashboard_url, pid, sample.competitorReport!.id) };
   } else if (kindOf(t) !== 'match') payload = { ...payload, ...sampleAggregate({ kind: kindOf(t), scope, metric: t.metric, condition: t.condition, windowMinutes: t.window_minutes }) };
   const status = await send({ ...t, slack_template: draft }, payload);
   await query('UPDATE triggers SET last_status = $3 WHERE project_id = $1 AND id = $2', [pid, id, `test: ${status}`]);

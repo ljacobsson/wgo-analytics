@@ -194,6 +194,13 @@ export class Client {
     return [(k ? k.replace(/-/g, '') : r).slice(0, 16) + r.slice(16), uuid().replace(/-/g, '').slice(16)]
   }
 
+  /** The W3C traceparent for the next request the page makes (see traceparent), or null when propagation is off. */
+  currentTraceparent(): string | null {
+    if (this.stopped) return null
+    const t = this.traceparent(location.href)
+    return t ? `00-${t[0]}-${t[1]}-01` : null
+  }
+
   /** @internal */
   clean(u: string): string {
     return this.cfg.captureQueryParams ? u : u.replace(/\?[^#]*/g, '') // a hash route's query (#/checkout?token=...) too

@@ -14,10 +14,10 @@ const EVENT_NOUN: Record<string, string> = {
 };
 const SEVERITY: Array<[number, string]> = [[21, 'Fatal'], [17, 'Error'], [13, 'Warning'], [9, 'Info'], [5, 'Debug'], [1, 'Trace']];
 export const severityName = (n: number) => SEVERITY.find(([min]) => n >= min)?.[1] ?? 'Trace';
-const SCOPE_NOUN: Record<FilterScope, string> = { events: 'Events', logs: 'Logs', spans: 'Spans' };
+const SCOPE_NOUN: Record<FilterScope, string> = { events: 'Events', logs: 'Logs', spans: 'Spans', llm: 'LLM calls' };
 /** What a page shows, for naming its saved views. */
 const PAGE_NOUN: Record<string, string> = {
-  overview: 'Overview', clicks: 'Clicks', errors: 'Errors', network: 'Failed requests', events: 'Events', logs: 'Logs', traces: 'Traces',
+  overview: 'Overview', clicks: 'Clicks', errors: 'Errors', network: 'Failed requests', events: 'Events', logs: 'Logs', traces: 'Traces', llm: 'LLM calls',
 };
 
 const clip = (v: string, n = 32) => (v.length > n ? v.slice(0, n - 1) + '…' : v);

@@ -8,7 +8,7 @@ import { DEFAULT_OPTIONS, scriptSnippet, SnippetOptionsPanel } from './SnippetOp
 export function Install({ project }: { project: Project }) {
   const cfg = getConfig();
   const key = project.writeKey;
-  const [tab, setTab] = useState<'script' | 'track' | 'otel'>('script');
+  const [tab, setTab] = useState<'script' | 'track' | 'otel' | 'llm'>('script');
   const [proto, setProto] = useState<'http/protobuf' | 'http/json'>('http/protobuf');
   const [opts, setOpts] = useState(DEFAULT_OPTIONS);
 
@@ -65,9 +65,35 @@ provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(
 )))
 trace.set_tracer_provider(provider)`;
 
+  const llmConvex = `// npm i wgo-ai   then: npx convex env set WGO_ENDPOINT ${cfg.ingestUrl}
+//                          npx convex env set WGO_WRITE_KEY ${key}
+// convex/wgo.ts
+import { action } from './_generated/server'
+import { registerTelemetry } from 'ai'
+import { wgoConvex } from 'wgo-ai/convex'
+
+export const wgo = wgoConvex({
+  writeKey: process.env.WGO_WRITE_KEY,
+  endpoint: process.env.WGO_ENDPOINT,
+  register: registerTelemetry,
+})
+export const tracedAction = wgo.action(action) // use it instead of action(...)
+// pass telemetry: { functionId: 'chat' } to generateText / streamText`;
+  const llmStrands = `# pip install 'strands-agents[otel]'
+# OTEL_EXPORTER_OTLP_ENDPOINT=${cfg.ingestUrl}
+# OTEL_EXPORTER_OTLP_HEADERS=x-wgo-key=${key}
+# OTEL_SEMCONV_STABILITY_OPT_IN=gen_ai_latest_experimental
+from strands import Agent
+from strands.telemetry import StrandsTelemetry
+
+telemetry = StrandsTelemetry().setup_otlp_exporter()
+agent = Agent(name="my-agent", trace_attributes={"user.id": user_id, "session.id": session_id})
+agent("Hello")
+telemetry.tracer_provider.force_flush()  # Lambda and scripts: before the process stops`;
+
   return (
     <div className="space-y-4">
-      <Segmented value={tab} onChange={setTab} options={[{ value: 'script', label: 'Script tag' }, { value: 'track', label: 'Tracking clicks' }, { value: 'otel', label: 'OpenTelemetry' }]} />
+      <Segmented value={tab} onChange={setTab} options={[{ value: 'script', label: 'Script tag' }, { value: 'track', label: 'Tracking clicks' }, { value: 'otel', label: 'OpenTelemetry' }, { value: 'llm', label: 'LLM apps' }]} />
       {tab === 'script' && (<div className="space-y-2"><p className="text-[12.5px] text-muted">Paste before <code className="font-mono">&lt;/head&gt;</code>. Clicks, pageviews, errors, failed requests and web vitals are captured automatically.</p><CodeBlock code={script} lang="html" title="index.html" /></div>)}
       {tab === 'script' && (
         <>
@@ -94,6 +120,13 @@ trace.set_tracer_provider(provider)`;
           <p className="text-[12.5px] text-muted">For complete Node.js and Python examples, including AWS Lambda, see the <a href="#/docs/opentelemetry" target="_blank" rel="noreferrer" className="text-accent hover:underline">OpenTelemetry setup guide</a>.</p>
           <CodeBlock code={node} lang="js" title="Node.js" />
           <CodeBlock code={py} lang="py" title="Python" />
+        </div>
+      )}
+      {tab === 'llm' && (
+        <div className="space-y-3">
+          <p className="text-[12.5px] text-muted">Spend, tokens and conversations of your model calls show up on the LLM page. For the AI SDK without Convex, Strands on Lambda or TypeScript, and other frameworks, see the <a href="#/docs/llm" target="_blank" rel="noreferrer" className="text-accent hover:underline">LLM observability guide</a>.</p>
+          <CodeBlock code={llmConvex} lang="js" title="Convex or AI SDK 7 (wgo-ai)" />
+          <CodeBlock code={llmStrands} lang="py" title="Strands Agents (Python)" />
         </div>
       )}
     </div>

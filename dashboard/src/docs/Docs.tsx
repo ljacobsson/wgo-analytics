@@ -15,7 +15,7 @@ const HOST = 'https://wgo.example.com';
 
 const GROUPS: Array<{ title: string; items: Array<[id: string, label: string]> }> = [
   { title: 'Getting started', items: [['install', 'Installation'], ['first-steps', 'First steps'], ['configuration', 'Configuration'], ['updating', 'Updating and removing']] },
-  { title: 'Sending data', items: [['web', 'Web apps'], ['sourcemaps', 'Source maps'], ['otel', 'Backends (OpenTelemetry)'], ['trace-linking', 'Browser requests and traces']] },
+  { title: 'Sending data', items: [['web', 'Web apps'], ['sourcemaps', 'Source maps'], ['otel', 'Backends (OpenTelemetry)'], ['llm', 'LLM apps'], ['trace-linking', 'Browser requests and traces']] },
   { title: 'Features', items: [['campaigns', 'Campaigns'], ['search-console', 'Google Search Console'], ['flows', 'User flows'], ['retention', 'Retention and cohorts'], ['mcp', 'AI assistants (MCP)'], ['triggers', 'Filters and triggers'], ['suppress', 'Suppressing errors'], ['releases', 'Releases and deploys'], ['why', 'Why did this change?'], ['uptime', 'Uptime checks'], ['lighthouse', 'Lighthouse audits'], ['costs', 'What the install costs'], ['kiosks', 'Kiosk screens'], ['android', 'Android widget'], ['teams', 'Teams and access']] },
   { title: 'Operating WGO', items: [['privacy', 'Cookies and privacy'], ['cost', 'Cost awareness'], ['architecture', 'How it works'], ['local-dev', 'Local development'], ['limits', 'Known limits']] },
 ];
@@ -77,6 +77,7 @@ export function Docs() {
             ))}
             <div className="border-t border-line pt-5">
               <a href="#/docs/opentelemetry" className="flex items-center gap-1.5 px-2.5 py-1 text-muted hover:text-fg">OpenTelemetry guide<ArrowRight size={13} /></a>
+              <a href="#/docs/llm" className="flex items-center gap-1.5 px-2.5 py-1 text-muted hover:text-fg">LLM guide<ArrowRight size={13} /></a>
               <a href={REPO_URL} target="_blank" rel="noreferrer" className="flex items-center gap-1.5 px-2.5 py-1 text-muted hover:text-fg"><Github size={13} />Source on GitHub</a>
             </div>
           </div>
@@ -240,6 +241,19 @@ sam delete --stack-name wgo-certificate --region us-east-1   # only if a certifi
             ]} />
             <a href="#/docs/opentelemetry" className="glass glass-hover group flex items-center justify-between gap-4 p-5">
               <div><p className="text-[15px] font-semibold">OpenTelemetry setup guide</p><p className="mt-1 text-[13.5px] text-muted">Complete, tested examples for Node.js and Python, on servers and AWS Lambda.</p></div>
+              <ArrowRight size={18} className="shrink-0 text-faint transition-transform group-hover:translate-x-1 group-hover:text-accent" />
+            </a>
+          </Section>
+
+          <Section id="llm" title="LLM apps">
+            <P>WGO reads model calls from the OpenTelemetry GenAI spans your app sends, and shows spend, tokens, latency, errors and conversations on the <B>LLM</B> page, split by model, function, user and the page or click that started the call. It recognises the AI SDK (4 to 7), Strands Agents, OpenLLMetry and OpenInference. The <C>wgo-ai</C> npm package covers Convex and the AI SDK 7 without an OpenTelemetry SDK.</P>
+            <List items={[
+              'Cost is taken from the telemetry when it reports one (AI Gateway, OpenRouter) and otherwise estimated at the provider\'s list price. Models without a known price get no cost.',
+              'Prompts and responses are recorded by default and can be turned off. The numbers of each call are kept 400 days, the text for the raw retention.',
+              <>Alert on spend with a <Doc to="triggers">trigger</Doc> on the <C>llm</C> scope, or ask your assistant over <Doc to="mcp">MCP</Doc> (<C>get_llm_usage</C>, <C>list_llm_calls</C>).</>,
+            ]} />
+            <a href="#/docs/llm" className="glass glass-hover group flex items-center justify-between gap-4 p-5">
+              <div><p className="text-[15px] font-semibold">LLM observability guide</p><p className="mt-1 text-[13.5px] text-muted">Setup for Convex, the AI SDK and Strands Agents, users, cost, privacy and alerts.</p></div>
               <ArrowRight size={18} className="shrink-0 text-faint transition-transform group-hover:translate-x-1 group-hover:text-accent" />
             </a>
           </Section>
