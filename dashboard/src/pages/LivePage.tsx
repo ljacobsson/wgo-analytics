@@ -13,6 +13,7 @@ import { cn, fmtNum, relTime } from '../lib/format';
 import { eventTitle } from '../lib/events';
 import { navigate, pageHref, useRoute } from '../lib/router';
 import { useProject } from '../lib/project';
+import { isDemo } from '../lib/demo';
 import { useClickAliases } from '../api/hooks';
 import { isKiosk } from '../lib/kiosk';
 import { ColumnsMenu, EventCell, eventRowMinWidth, useEventColumns, userFilter, type EventColumn } from '../ui/EventColumns';
@@ -139,7 +140,7 @@ function LiveMap({ store }: { store: LiveStore }) {
   const last = recent[0]?.ev;
   return (
     <Card className="overflow-hidden">
-      <CardHeader title="Live map" sub="events ping where they happen · watch hits glow cyan · callouts keep 5 s / last 5"
+      <CardHeader title="Live map" sub={isDemo() ? 'events ping where they happen · simulated locations' : 'events ping where they happen · watch hits glow cyan · callouts keep 5 s / last 5'}
         right={<div className="flex items-center gap-3">
           {last && <span className="hidden truncate text-[12px] text-muted 2xl:inline">{last.country && flag(last.country)} {last.city}</span>}
           <Segmented value={mode} onChange={changeMode} options={[{ value: 'off', label: 'Off' }, { value: 'selected', label: 'Selected' }, { value: 'all', label: 'All' }]} />

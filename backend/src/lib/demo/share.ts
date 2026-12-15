@@ -116,13 +116,16 @@ export async function publicShareResponse(id: string, what: 'page' | 'card', now
   const longest = [...report.simulated].sort((a, b) => b.pages.length - a.pages.length)[0];
   const card: ReplayCard = {
     host: o.host, measuredAt: o.measuredAt, sessions: o.sessions, pageviews: o.pageviews, clicks: o.clicks, pagesExplored: o.pagesExplored,
-    bars: await bars(r.project_id), path: (longest?.pages ?? []).filter((p) => !p.includes('…')),
+    bars: await bars(r.project_id), path: (longest?.pages ?? []).filter((p) => !p.includes('…')), screenshot: await screenshot(r.project_id),
   };
   const png = (await render(replayCardHtml(card))).toString('base64');
   // until the run's last events are stored the card can still change: draw it again next time
   if (report.ready) await query('UPDATE demo_shares SET card_png = $2 WHERE id = $1', [id, png]);
   return { status: 200, type: 'image/png', body: png, base64: true };
 }
+
+const screenshot = async (projectId: string) => (await query<{ screenshot: string | null }>(
+  'SELECT screenshot FROM demo_runs WHERE project_id = $1 ORDER BY created_at DESC LIMIT 1', [projectId]))[0]?.screenshot ?? null;
 
 const BARS = 28;
 

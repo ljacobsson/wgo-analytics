@@ -47,13 +47,18 @@ export async function runDemo(job: DemoJob, report: Report, env: NodeJS.ProcessE
   };
   const timer = setInterval(() => { sending ??= send().finally(() => { sending = null; }); }, REPORT_EVERY_MS);
   let result: SimulationResult | null = null;
+  let shot: Promise<unknown> = Promise.resolve();
   try {
     result = await simulate({
       url: job.url, writeKey: job.writeKey, run: job.id, visitors: job.visitors, durationMs,
       endpoint: env.DEMO_ENDPOINT ?? '', infoUrl: env.DEMO_INFO_URL || 'https://wgo-analytics.com/try/',
       // development only: the dev server's endpoint is on localhost, which the proxy otherwise refuses
       trustEndpoint: env.DEMO_TRUST_ENDPOINT === '1' && !env.AWS_LAMBDA_FUNCTION_NAME,
-      onEvent: (e) => { if (pending.length < 1000) pending.push(e); },
+      onEvent: (e) => {
+        // the start page's screenshot goes on its own (it's large), the rest with the next progress report
+        if (e.type === 'screenshot') shot = report({ kind: 'screenshot', jpeg: e.jpeg }).catch((err) => console.warn('demo screenshot', err));
+        else if (pending.length < 1000) pending.push(e);
+      },
     });
   } catch (err) {
     console.error('demo simulation failed', err);
@@ -61,6 +66,7 @@ export async function runDemo(job: DemoJob, report: Report, env: NodeJS.ProcessE
     clearInterval(timer);
     await sending;
     await send();
+    await shot;
   }
   const costUsd = runCost(Date.now() - t0);
   await report({ kind: 'finish', outcome: result?.outcome ?? 'failed', error: result?.error ?? (result ? null : 'The simulation failed.'), costUsd, result })

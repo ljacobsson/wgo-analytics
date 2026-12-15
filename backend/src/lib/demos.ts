@@ -159,8 +159,10 @@ async function dispatch(job: DemoJob, queueUrl: string | null): Promise<void> {
 export type ProgressBody =
   | { kind: 'start'; durationMs?: number }
   | { kind: 'events'; events: unknown[] }
+  | { kind: 'screenshot'; jpeg: string }
   | { kind: 'finish'; outcome: DemoOutcome; error?: string | null; costUsd?: number; result?: unknown };
 
+const MAX_SCREENSHOT = 700_000; // base64; a 390x844 JPEG is usually 40-150 KB
 const OUTCOMES = new Set<DemoOutcome>(['done', 'invalid-url', 'unreachable', 'robots', 'failed']);
 
 interface RunRow {
@@ -186,6 +188,13 @@ export async function recordProgress(id: string, secret: unknown, body: Progress
   if (body?.kind === 'events' && Array.isArray(body.events)) {
     const next = applyEvents(row.progress ?? emptyProgress(VISITORS), body.events, now);
     await query('UPDATE demo_runs SET progress = $2 WHERE id = $1', [id, JSON.stringify(next)]);
+    return { ok: true };
+  }
+  if (body?.kind === 'screenshot') {
+    // a phone's view of the start page, for the shared replay's card: a JPEG, at most once per run
+    const jpeg = body.jpeg;
+    if (typeof jpeg !== 'string' || jpeg.length > MAX_SCREENSHOT || !/^\/9j\/[A-Za-z0-9+/]+={0,2}$/.test(jpeg)) throw new HttpError(400, 'Not a JPEG screenshot');
+    await query('UPDATE demo_runs SET screenshot = $2 WHERE id = $1 AND screenshot IS NULL', [id, jpeg]);
     return { ok: true };
   }
   if (body?.kind === 'finish') {
@@ -307,7 +316,7 @@ export async function expireDemos(deadline: number, now = new Date()): Promise<{
     for (const r of rows) {
       await removeProject(r.id, r.write_key, DEMO_OWNER);
       await query('DELETE FROM demo_shares WHERE project_id = $1', [r.id]);
-      await query('UPDATE demo_runs SET url = NULL, progress = NULL WHERE project_id = $1', [r.id]);
+      await query('UPDATE demo_runs SET url = NULL, progress = NULL, screenshot = NULL WHERE project_id = $1', [r.id]);
       expired++;
     }
   }

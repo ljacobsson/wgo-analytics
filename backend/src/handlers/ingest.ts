@@ -10,6 +10,7 @@ import { devHostsOf } from '../lib/devTraffic';
 import { geoFromHeaders, type Geo } from '../lib/geo';
 import { SYNTHETIC_REASON } from '../lib/bots';
 import { isDemoProject, markFirstData } from '../lib/demoProjects';
+import { placeGeo } from '../lib/demoPlaces';
 import { fanOut } from '../lib/live';
 import { projectIdForWriteKey } from '../lib/projects';
 import { moveRecordings, replayRows } from '../lib/recordings';
@@ -23,9 +24,13 @@ import { evaluateTriggers } from '../lib/triggers';
  */
 
 /** Normalizes one SDK batch, pushes it live, queues it for the Parquet writer and evaluates triggers. */
-async function ingestBatch(projectId: string, batch: WireBatch, receivedAt: number, userAgent: string | undefined, geo: Geo): Promise<number> {
+async function ingestBatch(projectId: string, batch: WireBatch, receivedAt: number, userAgent: string | undefined, edgeGeo: Geo): Promise<number> {
   // a cost budget stopped collection for this project (lib/budgets.ts): drop everything, recordings included
   if (await collectionPaused(projectId)) return 0;
+  const demo = await isDemoProject(projectId);
+  // an Instant Demo's visitors all run in one AWS region: their location is the simulated place of their browser's
+  // time zone (lib/demoPlaces.ts), never the edge's
+  const geo = (demo && placeGeo(batch?.ctx?.tz)) || edgeGeo;
   // a cookieless SDK's page loads get the ids of their visit (lib/cookieless.ts); recording slots move with them
   const moved = await joinVisits(projectId, batch, receivedAt, userAgent, geo);
   await moveRecordings(projectId, moved, batch);
@@ -36,7 +41,6 @@ async function ingestBatch(projectId: string, batch: WireBatch, receivedAt: numb
   const rows = await dropSuppressed(projectId, normalizeBatch(projectId, batch, receivedAt, userAgent, geo, await devHostsOf(projectId)));
   // an Instant Demo (lib/demos.ts) holds simulated visitors only: everything sent to it is synthetic, whatever the
   // batch says (the site's own scripts can read the demo's write key and send events of their own)
-  const demo = await isDemoProject(projectId);
   if (demo) {
     for (const r of rows) r.bot = SYNTHETIC_REASON;
     if (rows.length || replays.length) await markFirstData(projectId);

@@ -282,6 +282,9 @@ function HistoryCallout({ pid, range, group, byCell, compact }: { pid: string; r
   return <MapCallout title={group.label} events={events} now={Date.now()} compact={compact} empty={single && cell.isPending ? 'Loading…' : undefined} />;
 }
 
+/** A demo's visitors all run in one data centre, so it gives each one a place (backend lib/demoPlaces.ts). */
+const geoSource = () => (isDemo() ? 'simulated locations: the demo picks a place for each visitor' : 'approximate, from IP at the edge');
+
 function Visitors() {
   const { project } = useProject(); const { range } = useTime();
   const g = useGeo(project.id, range);
@@ -312,7 +315,7 @@ function Visitors() {
   return (
     <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
       <Card className="overflow-hidden xl:col-span-2">
-        <CardHeader title="Where visitors are" sub={d ? `${fmtNum(d.points.length)} places · approximate, from IP at the edge` : 'approximate, from IP at the edge'}
+        <CardHeader title="Where visitors are" sub={`${d ? `${fmtNum(d.points.length)} places · ` : ''}${geoSource()}`}
           right={<div className="flex items-center gap-3">
             {coverage != null && <span className="tnum hidden text-[12px] text-muted 2xl:inline">{coverage}% located</span>}
             <span className="text-[11.5px] text-faint">Callouts</span>
@@ -332,7 +335,7 @@ function Visitors() {
         </div>
       </Card>
       <Card>
-        <CardHeader title="Countries" sub="by sessions" />
+        <CardHeader title="Countries" sub={isDemo() ? 'by sessions · simulated' : 'by sessions'} />
         {g.isPending ? <div className="space-y-2 p-4">{Array.from({ length: 8 }, (_, i) => <Skeleton key={i} className="h-7" />)}</div>
           : d?.countries.length ? <BarList color="var(--accent2)" rows={d.countries.slice(0, 10).map((c) => ({ key: c.country, label: `${flag(c.country)}  ${countryName(c.country)}`, value: c.sessions, sub: `${fmtNum(c.events)} ev`, actions: <RowActions scope="events" conditions={dimConditions('country', c.country)} /> }))} />
           : <EmptyState title="No countries yet" />}

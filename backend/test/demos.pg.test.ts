@@ -134,6 +134,13 @@ d('Instant Demo (PostgreSQL)', async () => {
     expect(s.visitors.find((v) => v.id === 'explorer')).toMatchObject({ state: 'browsing', pages: 1, path: '/pricing' });
     expect(s.feed.map((f) => f.text)).toEqual(['/pricing', 'Annual']);
     expect(JSON.stringify(s)).not.toContain('intruder');
+    // the start page's screenshot: a JPEG only, kept once
+    expect((await report({ kind: 'screenshot', jpeg: '<svg onload=alert(1)>' })).statusCode).toBe(400);
+    expect((await report({ kind: 'screenshot', jpeg: '/9j/' + 'A'.repeat(800_000) })).statusCode).toBe(400);
+    expect((await report({ kind: 'screenshot', jpeg: '/9j/4AAQ' })).statusCode).toBe(200);
+    expect((await report({ kind: 'screenshot', jpeg: '/9j/SECOND' })).statusCode).toBe(200);
+    expect((await query<{ screenshot: string }>('SELECT screenshot FROM demo_runs WHERE id = $1', [job.id]))[0].screenshot).toBe('/9j/4AAQ');
+    expect(JSON.stringify((await screen<DemoState>(demo.token, '/kiosk/v1/demo')).body)).not.toContain('/9j/'); // not in the state the dashboard polls
 
     expect((await report({ kind: 'finish', outcome: 'done', costUsd: 0.02, result: { durationMs: 61000, visitors: [{ visitor: 'explorer', pages: ['/a', '/b'], interactions: 3, reason: 'done' }] } })).statusCode).toBe(200);
     expect((await report({ kind: 'events', events: [] })).statusCode).toBe(409);
@@ -146,16 +153,19 @@ d('Instant Demo (PostgreSQL)', async () => {
   it('marks everything sent to a demo synthetic, the site\'s own events too, and still shows it live', async () => {
     vi.mocked(fanOut).mockClear();
     const ts = Date.now();
-    const batch = { k: job.writeKey, a: 'anon-x', sentAt: ts, ctx: { sdk: 'wgo-js/0.1.0', ua: 'Mozilla/5.0 (Windows NT 10.0) Chrome/131 Safari/537.36' },
+    const batch = { k: job.writeKey, a: 'anon-x', sentAt: ts, ctx: { sdk: 'wgo-js/0.1.0', ua: 'Mozilla/5.0 (Windows NT 10.0) Chrome/131 Safari/537.36', tz: 'Asia/Tokyo' },
       e: [{ id: randomUUID(), t: 'pageview', ts, s: 's-1', url: 'https://example.com/', path: '/' }] };
-    const res = (await ingest(ev('POST', '/ingest', { body: JSON.stringify(batch) }))) as Res;
+    // sent from the simulator's AWS region, by a browser running in Tokyo's time zone
+    const res = (await ingest(ev('POST', '/ingest', { body: JSON.stringify(batch), headers: { 'cloudfront-viewer-country': 'IE', 'cloudfront-viewer-city': 'Dublin', 'cloudfront-viewer-latitude': '53.3', 'cloudfront-viewer-longitude': '-6.3' } }))) as Res;
     expect(res.statusCode).toBe(202);
     expect(vi.mocked(fanOut).mock.calls.flatMap((c) => c[1] as unknown[])).toHaveLength(1);
 
-    const events = await screen<{ events: Array<{ url: string; bot: string | null }> }>(demo.token, '/kiosk/v1/events', { from: new Date(ts - 60_000).toISOString(), to: new Date(ts + 60_000).toISOString() });
+    const events = await screen<{ events: Array<{ url: string; bot: string | null; country: string | null; city: string | null }> }>(demo.token, '/kiosk/v1/events', { from: new Date(ts - 60_000).toISOString(), to: new Date(ts + 60_000).toISOString() });
     expect(events.status).toBe(200);
     // a batch that looks like any visitor's (no syn, no webdriver) is stored synthetic
     expect(events.body.events.map((e) => [e.url, e.bot])).toEqual([['https://example.com/', 'synthetic']]);
+    // located at the browser's simulated place, not the AWS region
+    expect(events.body.events.map((e) => [e.country, e.city])).toEqual([['JP', 'Tokyo']]);
     const [run] = await query<{ first_data_at: Date | null }>('SELECT first_data_at FROM demo_runs WHERE id = $1', [job.id]);
     expect(run.first_data_at).not.toBeNull();
   });
@@ -164,13 +174,14 @@ d('Instant Demo (PostgreSQL)', async () => {
     const other = await createProject('someone@example.com', 'Real shop');
     const realKiosk = await createKiosk(other.id, 'someone@example.com', { name: 'TV' });
     const ts = Date.now();
-    const batch = { k: other.writeKey, a: 'anon-real', sentAt: ts, ctx: { sdk: 'wgo-js/0.1.0', ua: 'Mozilla/5.0 (Windows NT 10.0) Chrome/131 Safari/537.36' },
+    const batch = { k: other.writeKey, a: 'anon-real', sentAt: ts, ctx: { sdk: 'wgo-js/0.1.0', ua: 'Mozilla/5.0 (Windows NT 10.0) Chrome/131 Safari/537.36', tz: 'Europe/Dublin' },
       e: [{ id: randomUUID(), t: 'pageview', ts, s: 's-real', url: 'https://shop.example/', path: '/' }] };
-    expect(((await ingest(ev('POST', '/ingest', { body: JSON.stringify(batch) }))) as Res).statusCode).toBe(202);
+    expect(((await ingest(ev('POST', '/ingest', { body: JSON.stringify(batch), headers: { 'cloudfront-viewer-country': 'IE', 'cloudfront-viewer-city': 'Dublin', 'cloudfront-viewer-latitude': '53.3', 'cloudfront-viewer-longitude': '-6.3' } }))) as Res).statusCode).toBe(202);
     const range = { from: new Date(ts - 600_000).toISOString(), to: new Date(ts + 60_000).toISOString() };
     // the real project's event is not synthetic, and the demo token never sees it, whatever it asks for
-    const real = await screen<{ events: Array<{ url: string; bot: string | null }> }>(realKiosk.token, '/kiosk/v1/events', range);
+    const real = await screen<{ events: Array<{ url: string; bot: string | null; city: string | null }> }>(realKiosk.token, '/kiosk/v1/events', range);
     expect(real.body.events.map((e) => [e.url, e.bot])).toEqual([['https://shop.example/', null]]);
+    expect(real.body.events[0].city).toBe('Dublin'); // a real project keeps the edge's location
     const mine = await screen<{ events: Array<{ url: string }> }>(demo.token, '/kiosk/v1/events', { ...range, project: other.id, projectId: other.id });
     expect(mine.body.events.map((e) => e.url)).toEqual(['https://example.com/']);
     // a real project's kiosk doesn't get the demo routes
@@ -290,6 +301,8 @@ d('Instant Demo (PostgreSQL)', async () => {
     expect(Buffer.from(card.body, 'base64').toString()).toBe('card-png');
     expect(Buffer.from((await publicShareResponse(id!, 'card', later, render)).body, 'base64').toString()).toBe('card-png');
     expect(render).toHaveBeenCalledOnce();
+    // the phone on the card shows the run's screenshot of the start page
+    expect(render.mock.calls[0][0]).toContain('src="data:image/jpeg;base64,/9j/4AAQ"');
     // through the handler: public, not indexed, no scripts
     const pageRes = (await demoApi(ev('GET', `/s/${id}`))) as Res;
     expect(pageRes.statusCode).toBe(200);
@@ -344,6 +357,7 @@ d('Instant Demo (PostgreSQL)', async () => {
     expect(await query('SELECT id FROM projects WHERE id = $1', [pid])).toHaveLength(0);
     expect(await query('SELECT id FROM kiosks WHERE project_id = $1', [pid])).toHaveLength(0);
     expect(await query('SELECT kiosk_id FROM demo_shares WHERE project_id = $1', [pid])).toHaveLength(0);
+    expect((await query<{ screenshot: string | null }>('SELECT screenshot FROM demo_runs WHERE id = $1', [job.id]))[0].screenshot).toBeNull();
     const [r] = await query<{ url: string | null; progress: unknown; host: string }>('SELECT url, progress, host FROM demo_runs WHERE id = $1', [job.id]);
     expect(r).toMatchObject({ url: null, progress: null });
     // real projects are never swept

@@ -15,8 +15,10 @@ export interface ReplayCard {
   pagesExplored: number;
   /** pageviews, clicks and other actions (custom events, errors, failed requests) per slice of the run, oldest first */
   bars: Array<{ pageview: number; click: number; other: number }>;
-  /** a path one of the visitors took (sanitized paths) */
+  /** a path one of the visitors took (sanitized paths): the phone's screen when there is no screenshot */
   path: string[];
+  /** the start page on a phone (JPEG, base64), taken during the run */
+  screenshot?: string | null;
 }
 
 const C = { bg: '#0a0a0f', raised: '#12121a', raised2: '#181822', line: 'rgba(255,255,255,.09)', fg: '#ecebe8', muted: '#a1a0ad', faint: '#6f6e7c', accent: '#8b7cf6', cyan: '#22d3ee', blue: '#5b8def', green: '#34d399', red: '#ff5f57' };
@@ -43,6 +45,8 @@ export function replayCardHtml(c: ReplayCard): string {
     return `<div class="bar">${seg(b.other, C.accent)}${seg(b.click, C.green)}${seg(b.pageview, C.blue)}</div>`;
   }).join('');
   const steps = c.path.slice(0, 4);
+  // only base64 characters get into the page
+  const shot = c.screenshot && /^[A-Za-z0-9+/]+={0,2}$/.test(c.screenshot) ? c.screenshot : null;
   const tiles: Array<[string, number]> = [['Visits', c.sessions], ['Pageviews', c.pageviews], ['Clicks', c.clicks], ['Pages explored', c.pagesExplored]];
   return `<!doctype html><html><head><meta charset="utf-8"><style>
 *{box-sizing:border-box;margin:0}
@@ -75,7 +79,9 @@ body{width:1200px;height:630px;overflow:hidden;background:${C.bg};color:${C.fg};
 .play:after{content:'';position:absolute;left:36px;top:27px;border-style:solid;border-width:19px 0 19px 30px;border-color:transparent transparent transparent #fff}
 .phone{position:absolute;left:1000px;top:318px;width:150px;height:282px;border-radius:26px;background:#0c0c11;padding:7px;box-shadow:0 0 0 1px rgba(255,255,255,.16),0 30px 50px -20px rgba(0,0,0,.9);transform:rotate(6deg)}
 .screen{height:100%;border-radius:20px;background:#f4f4f6;color:#1d1d24;padding:28px 12px 12px;position:relative;overflow:hidden}
-.island{position:absolute;left:50%;top:8px;width:44px;height:11px;margin-left:-22px;border-radius:8px;background:#0c0c11}
+.screen.shot{padding:0;background:#fff}
+.screen.shot img{display:block;width:100%;height:100%;object-fit:cover;object-position:top}
+.island{position:absolute;left:50%;top:8px;width:44px;height:11px;margin-left:-22px;border-radius:8px;background:#0c0c11;z-index:1}
 .st{font-size:11px;font-weight:700;color:#6b6b78;letter-spacing:.05em;text-transform:uppercase}
 .step{margin-top:9px;font-family:${MONO};font-size:13px;background:#fff;border:1px solid #e3e3ea;border-radius:8px;padding:7px 8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .arrow{margin:4px 0 -4px 12px;color:#9a9aa8;font-size:12px}
@@ -90,7 +96,8 @@ body{width:1200px;height:630px;overflow:hidden;background:${C.bg};color:${C.fg};
 <div class="win"><div class="bar-top"><i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i><span>Live events</span></div>
 <div class="legend"><span><i style="background:${C.blue}"></i>Pageviews</span><span><i style="background:${C.green}"></i>Clicks</span>${c.bars.some((b) => b.other) ? `<span><i style="background:${C.accent}"></i>Other events</span>` : ''}</div>
 <div class="axis"></div><div class="chart">${bars}</div><div class="play"></div></div>
-${steps.length ? `<div class="phone"><div class="screen"><div class="island"></div><div class="st">A visitor's path</div>${steps.map((s, i) => `${i ? '<div class="arrow">↓</div>' : ''}<div class="step">${esc(s)}</div>`).join('')}</div></div>` : ''}
+${shot ? `<div class="phone"><div class="screen shot"><div class="island"></div><img src="data:image/jpeg;base64,${shot}" alt=""></div></div>`
+    : steps.length ? `<div class="phone"><div class="screen"><div class="island"></div><div class="st">A visitor's path</div>${steps.map((s, i) => `${i ? '<div class="arrow">↓</div>' : ''}<div class="step">${esc(s)}</div>`).join('')}</div></div>` : ''}
 </body></html>`;
 }
 

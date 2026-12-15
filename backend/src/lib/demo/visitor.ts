@@ -18,7 +18,9 @@ export type VisitorEvent =
   | { type: 'started'; visitor: string }
   | { type: 'page'; visitor: string; path: string; title: string; status: number; loadMs: number }
   | { type: 'interaction'; visitor: string; kind: string; text: string }
-  | { type: 'left'; visitor: string; reason: LeaveReason };
+  | { type: 'left'; visitor: string; reason: LeaveReason }
+  /** the start page as a phone shows it (JPEG, base64): the shared replay's card (lib/demo/share.ts) */
+  | { type: 'screenshot'; visitor: string; jpeg: string };
 
 export type LeaveReason = 'done' | 'slow' | 'blocked' | 'robots' | 'no-links' | 'error' | 'deadline' | 'http-error';
 
@@ -34,6 +36,10 @@ export interface VisitorResult {
 
 export interface VisitorOptions {
   profile: Profile;
+  /** the IANA time zone the browser runs in: the visitor's simulated place (lib/demoPlaces.ts) */
+  timezone?: string;
+  /** true once for the run: this visitor takes the start page's screenshot (a phone, so it fits the card's phone) */
+  claimScreenshot?: () => boolean;
   startUrl: string;
   sdk: SdkSettings;
   sdkSource: string;
@@ -87,6 +93,7 @@ export async function runVisitor(browser: DemoBrowser, o: VisitorOptions): Promi
     page = await ctx.newPage();
     await page.setViewport(viewport);
     await page.setUserAgent(userAgentFor(o.baseUa, p.device, o.infoUrl));
+    if (o.timezone) await page.emulateTimezone?.(o.timezone).catch(() => undefined);
     // the site's Content-Security-Policy would stop the SDK's requests to WGO; the site itself isn't changed
     await page.setBypassCSP(true);
     await page.evaluateOnNewDocument(initScript(o.sdkSource, o.sdk));
@@ -137,6 +144,11 @@ export async function runVisitor(browser: DemoBrowser, o: VisitorOptions): Promi
       if (scan.challenge) { res.reason = 'blocked'; break; }
       if (status === 403 || status === 429) { res.reason = 'blocked'; break; }
       if (status >= 400) { res.reason = 'http-error'; break; }
+      if (res.pages.length === 1 && p.device === 'mobile' && page.screenshot && o.claimScreenshot?.()) {
+        // the first screen, banner accepted, in CSS pixels (not the phone's 3x)
+        const jpeg = await page.screenshot({ type: 'jpeg', quality: 70, encoding: 'base64', clip: { x: 0, y: 0, width: viewport.width, height: viewport.height, scale: 1 / (viewport.deviceScaleFactor ?? 1) } }).catch(() => null);
+        if (jpeg) emit({ type: 'screenshot', visitor: p.id, jpeg });
+      }
       if (loadMs > p.patienceMs) { res.reason = 'slow'; break; }
 
       // on the page: look around, scroll, open things, all within the time it stays (and before the run's deadline)

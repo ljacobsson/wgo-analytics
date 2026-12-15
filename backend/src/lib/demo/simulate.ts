@@ -1,5 +1,6 @@
 import { randomInt } from 'node:crypto';
 import { DESKTOP, guardDemoPage, launchDemoBrowser, userAgentFor, type DemoBrowser } from './browser';
+import { pickPlace } from '../demoPlaces';
 import { rng } from './explore';
 import { DEFAULT_VISITORS, PROFILES, type ProfileId } from './profiles';
 import { addressChecker, proxyArgs, startProxy } from './proxy';
@@ -108,6 +109,8 @@ export async function simulate(o: SimulationOptions): Promise<SimulationResult> 
     const seed = o.seed ?? randomInt(2 ** 31);
     const ids = o.visitors ?? DEFAULT_VISITORS;
     const b = browser;
+    let shot = false;
+    const claimScreenshot = () => !shot && (shot = true); // one screenshot per run: the first phone visitor's start page
     // Each profile is a slot that keeps visitors coming for the whole run: when one leaves, the next arrives (a
     // new browser context, so a new session and user), until time runs out or the site turns it away.
     const slot = async (id: ProfileId, i: number): Promise<VisitorResult[]> => {
@@ -116,7 +119,10 @@ export async function simulate(o: SimulationOptions): Promise<SimulationResult> 
         const visitRng = rng(seed + i * 7919 + n * 104_729);
         if (n > 0) await sleepFor(visitRng.between(...NEXT_VISIT_GAP_MS));
         const v = await runVisitor(b, {
-          profile: PROFILES[id], startUrl: start.href, sdkSource, baseUa: launched.ua, infoUrl: o.infoUrl, allowed, deadline,
+          profile: PROFILES[id], startUrl: start.href, sdkSource,
+          // its own generator, so where a visitor is doesn't change what it does
+          timezone: pickPlace(rng(seed + 1_000_003 + i * 7919 + n * 104_729), start.hostname).tz, claimScreenshot,
+          baseUa: launched.ua, infoUrl: o.infoUrl, allowed, deadline,
           sdk: { writeKey: o.writeKey, endpoint: endpoint.origin, visitor: id, run: o.run },
           rng: visitRng, onEvent: emit, sleep: o.sleep,
         });

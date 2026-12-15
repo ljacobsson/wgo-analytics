@@ -11,6 +11,7 @@ import { proxyArgs, startProxy, type DemoProxy } from '../src/lib/demo/proxy';
 import { robotsAllows } from '../src/lib/demo/robots';
 import { readRobots } from '../src/lib/demo/simulate';
 import { runVisitor, type VisitorResult } from '../src/lib/demo/visitor';
+import { placeGeo } from '../src/lib/demoPlaces';
 
 /**
  * The Instant Demo in a real Chromium, against a fixture site that does what a hostile or careless site might:
@@ -69,6 +70,11 @@ run('simulated visitors in Chromium', () => {
   try { navigator.sendBeacon('http://[::1]:${canaryPort}/beacon', 'x'); } catch (e) {}
 </script></body></html>`;
 
+  // each visitor's simulated place (lib/demoPlaces.ts), by its browser's time zone
+  const ZONES = ['Asia/Tokyo', 'America/Chicago', 'Europe/Stockholm', 'Australia/Sydney', 'America/Sao_Paulo'];
+  const shots: Array<{ visitor: string; jpeg: string }> = [];
+  let shot = false;
+  const claimScreenshot = () => !shot && (shot = true);
   beforeAll(async () => {
     canary = createServer((req, res) => { canaryHits.push(req.url ?? ''); res.end('secret'); });
     canary.on('upgrade', (req, s) => { canaryHits.push(`upgrade ${req.url}`); s.destroy(); });
@@ -121,6 +127,7 @@ run('simulated visitors in Chromium', () => {
       profile: PROFILES[id], startUrl: start.href, sdkSource, baseUa: ua, infoUrl: 'https://wgo-analytics.com/try/',
       allowed: (p) => robotsAllows(rules, p), deadline, rng: rng(1000 + i),
       sdk: { writeKey: 'wk_fixture', endpoint: endpoint.origin, visitor: id, run: 'run-1' },
+      timezone: ZONES[i], claimScreenshot, onEvent: (e) => { if (e.type === 'screenshot') shots.push(e); },
     })));
   }, 90_000);
 
@@ -147,6 +154,17 @@ run('simulated visitors in Chromium', () => {
     expect(asked).not.toContain('/decoy-accept');
   });
 
+  it('takes one screenshot of the start page, on the phone, at CSS size', () => {
+    expect(shots).toHaveLength(1);
+    expect(shots[0].visitor).toBe('mobile');
+    const jpeg = Buffer.from(shots[0].jpeg, 'base64');
+    expect(jpeg.subarray(0, 3)).toEqual(Buffer.from([0xff, 0xd8, 0xff]));
+    // a JPEG's SOF0/SOF2 header: height, then width
+    const sof = jpeg.findIndex((b, i) => b === 0xff && (jpeg[i + 1] === 0xc0 || jpeg[i + 1] === 0xc2));
+    expect([jpeg.readUInt16BE(sof + 7), jpeg.readUInt16BE(sof + 5)]).toEqual([390, 844]);
+    expect(jpeg.length).toBeLessThan(500_000);
+  });
+
   it('browses: every visitor arrives, and some go further', () => {
     for (const r of results) expect(r.pages.length, r.visitor).toBeGreaterThan(0);
     expect(results.reduce((n, r) => n + r.pages.length, 0)).toBeGreaterThan(results.length);
@@ -157,6 +175,9 @@ run('simulated visitors in Chromium', () => {
     for (const r of results) expect(r.delivered.failed, `${r.visitor}: ${JSON.stringify(r.delivered.why)}`).toBe(0);
     expect(batches.length).toBeGreaterThan(0);
     for (const b of batches) expect(b.ctx).toMatchObject({ syn: true, demo: 'run-1' });
+    // each visitor's browser runs in its simulated place's time zone (lib/demoPlaces.ts), which ingest locates it by
+    for (const b of batches) expect(b.ctx.tz, String(b.ctx.visitor)).toBe(ZONES[DEFAULT_VISITORS.indexOf(b.ctx.visitor as never)]);
+    for (const z of ZONES) expect(placeGeo(z), z).not.toBeNull();
     const events = batches.flatMap((b) => b.e);
     const types = new Set(events.map((e) => e.t));
     for (const t of ['pageview', 'click', 'scroll', 'vitals', 'error', 'http_error', 'replay']) expect(types, t).toContain(t);

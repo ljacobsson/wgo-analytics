@@ -41,7 +41,7 @@ const MAX_RECORDINGS = 24;
 
 type View = 'overview' | 'live' | 'events' | 'clicks' | 'flows' | 'funnel' | 'errors' | 'network' | 'report';
 const VIEWS: Array<{ id: View; label: string }> = [
-  { id: 'overview', label: 'Overview' }, { id: 'live', label: 'Live' }, { id: 'events', label: 'Events' }, { id: 'clicks', label: 'Clicks' },
+  { id: 'live', label: 'Live' }, { id: 'overview', label: 'Overview' }, { id: 'events', label: 'Events' }, { id: 'clicks', label: 'Clicks' },
   { id: 'flows', label: 'User flows' }, { id: 'funnel', label: 'Funnel' }, { id: 'errors', label: 'Errors' }, { id: 'network', label: 'Network' },
   { id: 'report', label: 'Report' },
 ];
@@ -109,7 +109,7 @@ export function ReplayStage() {
   const goals = useGoals(project.id);
   const goal = goals.data?.[0];
   const views = VIEWS.filter((v) => v.id !== 'funnel' || goal);
-  const [view, setView] = useState<View>('overview');
+  const [view, setView] = useState<View>('live'); // the replay opens on the live feed: events as they happened
   const range = demo.range!;
   const time = useMemo(() => ({
     range, auto: false, setAuto: () => {},

@@ -37,6 +37,8 @@ export interface DemoPage {
   setViewport(v: Viewport): Promise<void>;
   setUserAgent(ua: string): Promise<void>;
   setBypassCSP(on: boolean): Promise<void>;
+  emulateTimezone?(tz: string): Promise<void>;
+  screenshot?(o: { type: 'jpeg'; quality: number; encoding: 'base64'; clip: { x: number; y: number; width: number; height: number; scale: number } }): Promise<string>;
   setRequestInterception(on: boolean): Promise<void>;
   evaluateOnNewDocument(source: string): Promise<unknown>;
   on(event: 'request', fn: (r: DemoRequest) => void): void;

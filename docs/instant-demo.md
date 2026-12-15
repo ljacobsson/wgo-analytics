@@ -95,6 +95,14 @@ configuration reaches it 0 times.
   consent. A plain "Accept" elsewhere on the page is still skipped. The click is reported as an interaction of
   kind `consent`. Sites that load analytics only after consent then record the visit as they would a person's.
 
+**Simulated locations** (`lib/demoPlaces.ts`). The visitors all run in one AWS region, so CloudFront would place
+every one of them there. Each visitor gets a place instead, from a weighted list of cities: on a country-code domain
+(`.se`, `.co.uk`) 60% come from that country, the rest from everywhere. Its browser runs in the place's time zone,
+and ingest gives a demo project's events the place of the time zone the SDK reports (`ctx.tz`), one city per zone.
+Only demo projects get this; real projects keep CloudFront's location. The dashboard labels these locations as
+simulated (Overview map and countries, the Live map). Timings still come from the one region, so the demo never
+breaks performance down by country.
+
 **Clean environment.** Chromium starts with an allow-listed environment (paths, locale, time zone, library paths).
 It has no AWS credentials, no `AWS_LAMBDA_RUNTIME_API` and no database URL.
 
@@ -328,7 +336,10 @@ away when that day is over.
 link isn't the dashboard's `#/demo/<replay token>` itself. It is `DEMO_PUBLIC_URL/s/<id>`, a small public page
 next to the published reports' `/r/<id>`. The page has the Open Graph and Twitter tags of this run (host, visits,
 pageviews) and forwards people to the replay (`<meta http-equiv="refresh">`, plus a link). Its image,
-`/s/<id>/card.png`, shows the host, the run's counts, its pageviews and clicks over time, and one visitor's path.
+`/s/<id>/card.png`, shows the host, the run's counts, its pageviews and clicks over time, and a phone with the
+site's start page. The first phone visitor of a run takes that screenshot after accepting any cookie banner (390x844
+CSS pixels, JPEG) and sends it as a `screenshot` progress report. It is kept in `demo_runs.screenshot` until the demo
+expires. Without one, the phone shows one visitor's path.
 The card is our own HTML, rendered like the report's card (`renderPng`: no scripts, nothing loaded). It is drawn
 on the first request and kept in `demo_shares.card_png` once the run's last events are stored. Both are served
 like `/r/*`: CloudFront caches them for 5 minutes, they are not indexed, and they return 404 once the share ends
@@ -340,8 +351,8 @@ the card.
 - The bar says "Demo recording of live events on <host>", shows the replay's position, and offers "Watch again"
   at the end. Its button, "Get started to see your real visitors' behaviour and your site's performance", goes to
   the homepage's getting-started section (`links.getStarted`, `/#install` on `DEMO_INFO_URL`'s site).
-- The stage (`#/p/<pid>/replay`) has a dashboard page, scaled down, in the middle. Tabs switch between Overview,
-  Live, Events, Clicks, User flows, Funnel, Errors, Network and the report. On a phone the page uses its own phone
+- The stage (`#/p/<pid>/replay`) has a dashboard page, scaled down, in the middle. It opens on Live; tabs switch
+  between Live, Overview, Events, Clicks, User flows, Funnel, Errors, Network and the report. On a phone the page uses its own phone
   layout instead.
 - Six sessions sit on the sides, on laptops (each at its own angle, facing the middle) and phones, floating. Each
   one shows the moment the replay is at, so the visitors' actions match the numbers. When a visitor leaves or

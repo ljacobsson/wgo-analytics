@@ -1348,4 +1348,5 @@ export const SCHEMA_STATEMENTS: string[] = [
   `ALTER TABLE demo_shares ADD COLUMN IF NOT EXISTS id text`,
   `ALTER TABLE demo_shares ADD COLUMN IF NOT EXISTS card_png text`,
   `CREATE INDEX ASYNC IF NOT EXISTS demo_shares_id_idx ON demo_shares (id)`,
+  `ALTER TABLE demo_runs ADD COLUMN IF NOT EXISTS screenshot text`,
 ];
