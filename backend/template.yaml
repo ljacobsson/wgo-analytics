@@ -1779,6 +1779,10 @@ Resources:
             - Effect: Allow
               Action: [s3:PutObject, s3:DeleteObject]
               Resource: !Sub '${DataBucket.Arn}/outreach/*'
+            # competitor checks (lib/competitors/check.ts) store each check's page snapshots and drop the old ones
+            - Effect: Allow
+              Action: [s3:PutObject, s3:DeleteObject]
+              Resource: !Sub '${DataBucket.Arn}/competitors/*'
             # analysing AI search answers again (lib/aiSearch/analysis.ts) adds rows to their tables
             - Effect: Allow
               Action: s3:PutObject
