@@ -172,6 +172,12 @@ describe('Google Ads API', () => {
     expect(adsError(400, body({ queryError: 'BAD_FIELD' })).message).toBe('Google Ads: raw');
     expect(adsError(500, {}).status).toBe(502);
   });
+  it('reads searchStream errors, which come as an array of one', () => {
+    const streamed = [{ error: { code: 403, message: 'x', details: [{ errors: [{ errorCode: { authorizationError: 'DEVELOPER_TOKEN_NOT_APPROVED' }, message: 'raw' }] }] } }];
+    expect(adsError(403, streamed).message).toContain('test account access');
+    expect(adsError(403, [{ error: { code: 403, message: 'Google Ads API has not been used in project 1 before' } }])).toBeInstanceOf(AdsAuthError);
+    expect(adsError(403, []).message).toBe('Google Ads: HTTP 403');
+  });
   it('rounds budgets to whole cents in micros', () => {
     expect(budgetMicros(12.345)).toBe(12_350_000);
     expect(budgetMicros(20)).toBe(20_000_000);

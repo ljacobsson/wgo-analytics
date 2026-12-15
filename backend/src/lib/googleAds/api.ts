@@ -52,7 +52,9 @@ const KNOWN: Record<string, string> = {
 };
 const AUTH_CODES = new Set(['USER_PERMISSION_DENIED', 'CUSTOMER_NOT_ENABLED', 'NOT_ADS_USER', 'DEVELOPER_TOKEN_INVALID', 'CUSTOMER_NOT_FOUND']);
 
-export function adsError(status: number, body: AdsErrorBody): HttpError {
+export function adsError(status: number, raw: AdsErrorBody | AdsErrorBody[]): HttpError {
+  // searchStream answers an error as an array of one, like its results
+  const body: AdsErrorBody = (Array.isArray(raw) ? raw[0] : raw) ?? {};
   const errs = body.error?.details?.flatMap((d) => d.errors ?? []) ?? [];
   for (const e of errs) {
     const code = Object.values(e.errorCode ?? {})[0];
@@ -92,8 +94,8 @@ export function adsApi(cred: Credential, cacheKey: string): AdsApi {
     } catch {
       throw new HttpError(502, 'Google Ads didn’t answer. Try again');
     }
-    const json = (await res.json().catch(() => ({}))) as T & AdsErrorBody;
-    if (!res.ok) throw adsError(res.status, json);
+    const json = (await res.json().catch(() => ({}))) as T;
+    if (!res.ok) throw adsError(res.status, json as AdsErrorBody | AdsErrorBody[]);
     return json;
   }
   const mutate = (t: AdsTarget, resource: string, operations: object[]) =>

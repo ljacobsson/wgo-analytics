@@ -12,7 +12,7 @@ import { Model, type Message, type ModelStreamEvent } from '@strands-agents/sdk'
 import { Client } from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { AdsChange, AdsPlan, AdsReport, AdsSetup, Filter } from '../src/contract';
-import type { AdsApi, AdsTarget } from '../src/lib/googleAds/api';
+import { adsError, type AdsApi, type AdsTarget } from '../src/lib/googleAds/api';
 
 vi.mock('../src/lib/live', () => ({ fanOut: vi.fn(async () => {}) }));
 const invoked: Array<{ FunctionName: string; Payload: { projectId: string; id: string } }> = [];
@@ -100,6 +100,7 @@ d('Google Ads (PostgreSQL)', async () => {
     ],
     monthSpent: 1000,
     suffix: '' as string,
+    listingFails: false,
     searches: [] as Array<{ t: AdsTarget; gaql: string }>,
     writes: [] as string[],
   };
@@ -112,6 +113,7 @@ d('Google Ads (PostgreSQL)', async () => {
       const budget = (c: (typeof ads.campaigns)[number]) => ({ id: c.budget, amountMicros: String(ads.budgets.get(c.budget)), explicitlyShared: false, referenceCount: '1' });
       let rows: unknown[];
       if (gaql.includes('FROM customer_client')) {
+        if (ads.listingFails) throw adsError(403, [{ error: { code: 403, message: 'x', details: [{ errors: [{ errorCode: { authorizationError: 'DEVELOPER_TOKEN_NOT_APPROVED' } }] }] } }]);
         rows = [
           { customerClient: { id: MANAGER, descriptiveName: 'Agency', manager: true, currencyCode: 'EUR', timeZone: 'UTC', level: '0' } },
           { customerClient: { id: CLIENT, descriptiveName: 'Acme Storefront', manager: false, currencyCode: 'EUR', timeZone: 'UTC', testAccount: true, level: '1' } },
@@ -226,6 +228,12 @@ d('Google Ads (PostgreSQL)', async () => {
     const bad = await callback({ queryStringParameters: { code: 'c', state: `${state}x` }, requestContext: { domainName: 'api.example.com' } } as never) as APIGatewayProxyStructuredResultV2;
     expect(bad.statusCode).toBe(400);
 
+    // every account refused: Google's reason, not "no account with campaigns"
+    ads.listingFails = true;
+    const allRefused = await call<{ error: string }>('GET', ga('accounts'));
+    ads.listingFails = false;
+    expect(allRefused.status).toBe(400);
+    expect(allRefused.body.error).toContain('test account access');
     const accounts = (await call<Array<{ customerId: string; loginCustomerId: string | null; name: string }>>('GET', ga('accounts'))).body;
     expect(accounts).toEqual([{ customerId: CLIENT, loginCustomerId: MANAGER, name: 'Acme Storefront', currency: 'EUR', timeZone: 'UTC', testAccount: true }]);
     expect((await call('PATCH', ga(), { customerId: '555' })).status).toBe(400);

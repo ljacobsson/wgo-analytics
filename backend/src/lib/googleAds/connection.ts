@@ -225,6 +225,7 @@ export async function accounts(pid: string): Promise<AdsAccount[]> {
   const api = apiFor(c);
   const roots = (await api.accessible()).slice(0, MAX_ROOTS);
   const found = new Map<string, AdsAccount>();
+  const failures: unknown[] = [];
   const lists = await Promise.all(roots.map((root) => api.search<ClientRow>({ customerId: root, loginCustomerId: root },
     `SELECT customer_client.id, customer_client.descriptive_name, customer_client.manager, customer_client.currency_code,
             customer_client.time_zone, customer_client.test_account, customer_client.level
@@ -233,6 +234,7 @@ export async function accounts(pid: string): Promise<AdsAccount[]> {
     .catch((err) => {
       // a cancelled or unreachable account among several shouldn't hide the others
       console.warn(JSON.stringify({ msg: 'google ads: listing an account failed', project: pid, root, error: String(err) }));
+      failures.push(err);
       return { root, rows: [] as ClientRow[] };
     })));
   for (const { root, rows } of lists) {
@@ -248,6 +250,8 @@ export async function accounts(pid: string): Promise<AdsAccount[]> {
       });
     }
   }
+  // every account failed: Google's reason (a test-only developer token, the API off …), not "no campaigns"
+  if (!found.size && roots.length && failures.length === roots.length) throw failures[0];
   if (!found.size && roots.length) throw new HttpError(409, 'That Google account reaches no Google Ads account with campaigns. Connect another Google account');
   return [...found.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
