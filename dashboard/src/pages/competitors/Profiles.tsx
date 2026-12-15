@@ -1,10 +1,13 @@
+import { useState } from 'react';
 import { useQueries } from '@tanstack/react-query';
+import { X } from 'lucide-react';
 import type { CompetitorDetail, CompetitorItem, CompetitorItemKind, CompetitorWatchState } from '../../api/contract';
 import { api } from '../../api/client';
 import { useCompetitorDetail } from '../../api/competitors';
 import { useProject } from '../../lib/project';
 import { Card, CardHeader, Drawer, ErrorState, Skeleton, SkeletonRows } from '../../ui/kit';
 import { ChangeRow, day, hostOf, ItemList, KIND_LABEL, PageLink, pathOf, SOURCE } from './shared';
+import { GapMatrix, OverlapCard, RivalMap, standingRows, useAiEntities, type StandingFilter } from './StandingCharts';
 
 /** One competitor (?competitor=id): who they are, what their site says now, and what changed check by check. */
 export function ProfileDrawer({ id, onClose }: { id: string | null; onClose: () => void }) {
@@ -49,8 +52,9 @@ export function ProfileDrawer({ id, onClose }: { id: string | null; onClose: () 
 }
 
 /**
- * Where you stand: what competitors' sites say that the model judged you don't offer (gaps), next to what you share,
- * by kind. From each competitor's ledger.
+ * Where you stand: how much each competitor overlaps with you, where the gaps are and who the close rivals are
+ * (StandingCharts.tsx), then what competitors' sites say that the model judged you don't offer (gaps), next to what
+ * you share, by kind. From each competitor's ledger. A cell of the gap matrix narrows the lists.
  */
 export function Standing({ state, onCompetitor }: { state: CompetitorWatchState; onCompetitor: (id: string) => void }) {
   const { project } = useProject();
@@ -61,6 +65,8 @@ export function Standing({ state, onCompetitor }: { state: CompetitorWatchState;
       staleTime: 30_000,
     })),
   });
+  const ai = useAiEntities(state.competitors);
+  const [filter, setFilter] = useState<StandingFilter | null>(null);
   if (!qs.length) {
     return <Card className="px-4 py-6 text-center text-[13px] text-muted">Once competitors were checked, this compares what their sites offer and claim with yours.</Card>;
   }
@@ -68,8 +74,11 @@ export function Standing({ state, onCompetitor }: { state: CompetitorWatchState;
   const details = qs.map((q) => q.data).filter((d): d is CompetitorDetail => !!d);
   const all = details.flatMap((d) => d.items.map((i) => ({ ...i, competitor: d.competitor })));
   const kinds: CompetitorItemKind[] = (Object.keys(KIND_LABEL) as CompetitorItemKind[]).filter((k) => k !== 'news' && k !== 'positioning');
-  const gaps = all.filter((i) => i.you === 'lack' && kinds.includes(i.kind));
-  const shared = all.filter((i) => i.you === 'have' && kinds.includes(i.kind));
+  const rows = standingRows(details, kinds, ai);
+  const keep = (i: (typeof all)[number]) => kinds.includes(i.kind) && (!filter?.kind || i.kind === filter.kind) && (!filter?.competitorId || i.competitor.id === filter.competitorId);
+  const gaps = all.filter((i) => i.you === 'lack' && keep(i));
+  const shared = all.filter((i) => i.you === 'have' && keep(i));
+  const filterLabel = filter && [filter.competitorId && details.find((d) => d.competitor.id === filter.competitorId)?.competitor.name, filter.kind && KIND_LABEL[filter.kind]].filter(Boolean).join(' · ');
   const Group = ({ items }: { items: typeof all }) => (
     <div className="divide-y divide-line/60 border-t border-line">
       {kinds.filter((k) => items.some((i) => i.kind === k)).map((k) => (
@@ -92,6 +101,19 @@ export function Standing({ state, onCompetitor }: { state: CompetitorWatchState;
   );
   return (
     <div className="space-y-4">
+      {rows.some((x) => x.share != null) && (
+        <>
+          <OverlapCard rows={rows} onCompetitor={onCompetitor} />
+          <GapMatrix rows={rows} kinds={kinds} filter={filter} onFilter={setFilter} />
+          <RivalMap rows={rows} brand={ai?.find((e) => e.brand) ?? null} onCompetitor={onCompetitor} />
+        </>
+      )}
+      {filterLabel && (
+        <div className="flex items-center gap-2 px-1 text-[12.5px] text-muted">
+          <span>Showing <span className="text-fg">{filterLabel}</span></span>
+          <button className="inline-flex cursor-pointer items-center gap-1 text-accent hover:underline" onClick={() => setFilter(null)}><X size={12} />Show everything</button>
+        </div>
+      )}
       <Card>
         <CardHeader title="What competitors offer that you don’t" sub={gaps.length ? `${gaps.length} things on their sites the model found no sign of on yours or in your company context.` : 'Nothing on their sites that the model found missing from yours.'} />
         {gaps.length > 0 && <Group items={gaps} />}
