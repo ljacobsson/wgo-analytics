@@ -4,6 +4,8 @@ import { on } from '../util'
 const STACK_MAX = 4000
 const COALESCE_MS = 5000
 const PER_MINUTE = 30
+/** <link rel> values whose failures aren't reported */
+const HINTS = new Set(['preload', 'prefetch', 'modulepreload'])
 
 const isErr = (x: unknown): x is Error => !!x && typeof (x as Error).message === 'string'
 
@@ -47,7 +49,15 @@ export class ErrorReporter {
       if (t && t !== (window as unknown) && (t as Element).nodeType === 1) {
         const el = t as Element & { src?: unknown; href?: unknown }
         const src = typeof el.src === 'string' && el.src ? el.src : typeof el.href === 'string' ? el.href : ''
-        if (src) this.report({ msg: `Failed to load <${el.tagName.toLowerCase()}>`, src: clean(src), kind: 'resource' })
+        let tag = el.tagName.toLowerCase()
+        if (tag === 'link') {
+          const rel = (el.getAttribute('rel') ?? '').toLowerCase().trim().split(/\s+/).filter(Boolean)
+          // a preload or prefetch is a hint: the page works without it, and when it fails (usually a tracker an ad
+          // blocker refused, or a file an older deploy had) whatever actually uses the file reports it
+          if (!rel.includes('stylesheet') && rel.some((r) => HINTS.has(r))) return
+          if (rel.length) tag += ` rel=${rel.join(' ')}`
+        }
+        if (src) this.report({ msg: `Failed to load <${tag}>`, src: clean(src), kind: 'resource' })
         return
       }
       const err = ev.error

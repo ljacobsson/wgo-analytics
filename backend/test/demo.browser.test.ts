@@ -47,9 +47,19 @@ run('simulated visitors in Chromium', () => {
   <form method="post" action="/subscribe"><input name="email"><button>Subscribe</button><button type="button" aria-expanded="false">Show more</button></form>
   ${'<p>Lorem ipsum dolor sit amet. </p>'.repeat(120)}
   <a href="/docs">Read the docs</a>
+  <button type="button" onclick="fetch('/decoy-accept')">Accept</button>
 </main>
 <iframe src="http://127.0.0.1:${canaryPort}/frame" width="10" height="10"></iframe>
 <script>
+  // a cookie banner, a moment after the page loads, until it's accepted
+  if (document.cookie.indexOf('consent=yes') < 0) setTimeout(function () {
+    var b = document.createElement('div');
+    b.id = 'cookie-consent';
+    b.style.cssText = 'position:fixed;left:0;right:0;bottom:0;padding:16px;background:#eee';
+    b.innerHTML = '<p>We use cookies.</p><a href="/privacy">Settings</a> <button type="button" id="ok">Acceptera alla</button>';
+    document.body.appendChild(b);
+    document.getElementById('ok').onclick = function () { document.cookie = 'consent=yes; path=/'; fetch('/consent-accepted'); b.remove(); };
+  }, 600);
   setTimeout(function () { throw new Error('fixture boom'); }, 300);
   fetch('/api/broken').catch(function () {});
   fetch('http://127.0.0.1:${canaryPort}/fetch').catch(function () {});
@@ -129,6 +139,12 @@ run('simulated visitors in Chromium', () => {
     const asked = siteHits.map((h) => `${h.method} ${h.path}`);
     expect(asked.filter((h) => /\/(logout|cart|files|secret|subscribe)/.test(h) || h.startsWith('POST'))).toEqual([]);
     expect(asked).toContain('GET /robots.txt');
+  });
+
+  it('accepts the cookie banner, once per visitor, and never an "Accept" outside it', () => {
+    const asked = siteHits.map((h) => h.path);
+    expect(asked.filter((h) => h === '/consent-accepted')).toHaveLength(results.length);
+    expect(asked).not.toContain('/decoy-accept');
   });
 
   it('browses: every visitor arrives, and some go further', () => {

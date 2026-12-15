@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { ArrowUpRight, Hourglass } from 'lucide-react';
 import { ApiError } from '../api/client';
-import { useDemoState } from '../api/hooks';
+import { useDemoState, useGoals, useReplayEvents } from '../api/hooks';
 import type { DemoState, Project } from '../api/contract';
 import { clearDemoToken, DEMO_RANGE, DemoCtx, DEMO_TOKEN, isDemoPage } from '../lib/demo';
 import { demoTrack } from '../lib/demoTrack';
@@ -21,9 +21,12 @@ import { RecordingPlayerPage } from '../pages/RecordingPlayer';
 import { FlowsPage } from '../pages/Flows';
 import { ErrorsPage } from '../pages/Errors';
 import { NetworkPage } from '../pages/Network';
+import { GoalFunnelPage } from '../pages/GoalFunnel';
 import { DemoBar } from './DemoBar';
 import { DemoProgress } from './DemoProgress';
 import { DemoReportPage } from './DemoReport';
+import { ReplayStage } from './ReplayStage';
+import { replayRange, runRange, useReplayClock } from './replay';
 
 /**
  * The Instant Demo: the normal dashboard, read-only, for a temporary project that simulated visitors are browsing.
@@ -32,6 +35,7 @@ import { DemoReportPage } from './DemoReport';
  */
 const TRY_URL = 'https://wgo-analytics.com/try/';
 
+const NO_EVENTS: import('../api/contract').LiveEvent[] = [];
 const is401 = (e: unknown) => e instanceof ApiError && e.status === 401;
 
 export function DemoApp() {
@@ -51,17 +55,35 @@ function DemoRoot({ st }: { st: DemoState }) {
   const { project } = st;
   const route = useRoute();
   const [seg0, pid, page = 'overview', sub] = route.segments;
-  const at = seg0 === 'p' && pid === project.id && isDemoPage(page);
+  // a shared replay (DemoState.replay) opens on its stage (ReplayStage), which only it has
+  const stage = st.replay && page === 'replay';
+  const at = seg0 === 'p' && pid === project.id && (isDemoPage(page) || stage);
   const active = st.status === 'queued' || st.status === 'running';
 
-  // anything else (the #/demo/<token> link, a page a demo doesn't have) goes to the overview
+  // anything else (the #/demo/<token> link, a page a demo doesn't have) goes to the overview, or the replay's stage
   useLayoutEffect(() => {
-    if (!at) navigate(`/p/${project.id}/overview?range=${DEMO_RANGE}`, true);
-  }, [at, project.id]);
+    if (!at) navigate(st.replay ? `/p/${project.id}/replay` : `/p/${project.id}/overview?range=${DEMO_RANGE}`, true);
+  }, [at, project.id, st.replay]);
 
-  useEffect(() => { document.title = `Demo of ${st.host} · WGO`; }, [st.host]);
+  // what the pages show: the run up to the replay's position, a finished run's own window, or (while the visitors
+  // browse) the time picker's last hour
+  const clock = useReplayClock(st, st.replay);
+  const { t0, t1, at: clockAt, restart, round } = clock;
+  const replay = useMemo(() => (st.replay ? { t0, t1, at: clockAt, restart, round } : undefined), [st.replay, t0, t1, clockAt, restart, round]);
+  const finished = st.status === 'done' || st.status === 'failed';
+  const fixed = st.replay ? replayRange(st, clock.now) : finished ? runRange(st) : undefined;
+  const range = useMemo(() => fixed, [fixed?.from, fixed?.to]); // eslint-disable-line react-hooks/exhaustive-deps
+  const watchAgain = () => { restart(); demoTrack('demo_replay_restarted'); navigate(`/p/${project.id}/replay`); };
+
+  // the replay's live feed: the run's own events, played back by the clock instead of a connection
+  const events = useReplayEvents(project.id, useMemo(() => runRange(st), [st.id, st.firstDataAt, st.finishedAt]), st.replay); // eslint-disable-line react-hooks/exhaustive-deps
+  const roundRef = useRef(round);
+  roundRef.current = round;
+  const liveReplay = useMemo(() => (st.replay ? { events: events.data ?? NO_EVENTS, clock: () => ({ at: clockAt(), round: roundRef.current }) } : null), [st.replay, events.data, clockAt]);
+
+  useEffect(() => { document.title = `${st.replay ? 'Replay' : 'Demo'} of ${st.host} · WGO`; }, [st.host, st.replay]);
   const opened = useRef(false);
-  useEffect(() => { if (!opened.current) { opened.current = true; demoTrack('demo_dashboard_opened'); } }, []);
+  useEffect(() => { if (!opened.current) { opened.current = true; demoTrack(st.replay ? 'demo_replay_opened' : 'demo_dashboard_opened'); } }, [st.replay]);
   useEffect(() => { if (at) demoTrack('demo_page_viewed', { page }); }, [at, page]);
   useEffect(() => { if (at && page === 'recordings' && sub) demoTrack('demo_recording_opened'); }, [at, page, sub]);
 
@@ -70,7 +92,7 @@ function DemoRoot({ st }: { st: DemoState }) {
     project: { id: project.id, name: project.name, role: 'member', writeKey: '', createdAt: st.createdAt, retention: { days: 14, defaultDays: 14, maxDays: 14 }, devTraffic: { hosts: [] } } as Project,
     projects: [], email: '',
   }), [project.id, project.name, st.createdAt]);
-  const demoCtx = useMemo(() => ({ state: st, active }), [st, active]);
+  const demoCtx = useMemo(() => ({ state: st, active, range, replay }), [st, active, range, replay]);
 
   const body = (() => {
     switch (page) {
@@ -80,24 +102,39 @@ function DemoRoot({ st }: { st: DemoState }) {
       case 'clicks': return <ClicksPage />;
       case 'recordings': return sub ? <RecordingPlayerPage sessionId={decodeURIComponent(sub)} /> : <RecordingsPage />;
       case 'flows': return <FlowsPage />;
+      case 'goals': return <DemoFunnel goalId={sub} />;
       case 'errors': return <ErrorsPage />;
       case 'network': return <NetworkPage />;
-      default: return <><DemoProgress st={st} /><Overview /></>;
+      default: return <>{!st.replay && <DemoProgress st={st} />}<Overview /></>;
     }
   })();
 
   return (
     <DemoCtx.Provider value={demoCtx}>
       <ProjectCtx.Provider value={projectCtx}>
-        <LiveProvider pid={project.id}>
+        <LiveProvider pid={project.id} replay={liveReplay}>
           <div className="flex h-full flex-col">
-            <DemoBar st={st} />
-            <div className="min-h-0 flex-1">{at && <Shell page={page}><div key={project.id}>{body}</div></Shell>}</div>
+            <DemoBar st={st} replay={replay} now={clock.now} onAgain={watchAgain} />
+            <div className="min-h-0 flex-1">
+              {at && (stage
+                ? <ReplayStage />
+                : <Shell page={page}><div key={project.id}>{body}</div></Shell>)}
+            </div>
           </div>
         </LiveProvider>
       </ProjectCtx.Provider>
     </DemoCtx.Provider>
   );
+}
+
+/** A demo's funnel: the goal its run got when it finished (backend lib/demos.ts demoGoal), or the one asked for. */
+function DemoFunnel({ goalId }: { goalId?: string }) {
+  const { project } = useContext(ProjectCtx)!;
+  const goals = useGoals(project.id);
+  const id = goalId ? decodeURIComponent(goalId) : goals.data?.[0]?.id;
+  if (id) return <GoalFunnelPage goalId={id} />;
+  if (goals.isPending) return <Skeleton className="h-64" />;
+  return <p className="text-[13px] text-muted">The visitors saw only the start page, so this demo has no funnel.</p>;
 }
 
 /** The demo is over (or the link is wrong): the only way forward is a new one. */

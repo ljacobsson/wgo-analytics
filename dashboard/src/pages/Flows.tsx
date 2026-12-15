@@ -1,10 +1,11 @@
-import { useMemo } from 'react';
+import { useContext, useMemo } from 'react';
 import { Bug, ListTree, MousePointerClick, Play, Split, X } from 'lucide-react';
 import { FLOW_OTHER, type Filter, type FlowExitPage, type FlowNode } from '../api/contract';
 import { useFlows } from '../api/hooks';
 import { FlowChart, flowNodeName, NodeSummary } from '../charts/FlowChart';
 import { cn, fmtNum } from '../lib/format';
 import { currentFilters, FILTER_PARAM, mergeFilters } from '../lib/filters';
+import { DemoCtx } from '../lib/demo';
 import { useProject } from '../lib/project';
 import { navigate, pageHref, useRoute, useSetParams } from '../lib/router';
 import { useTime } from '../lib/time';
@@ -32,6 +33,7 @@ export function FlowsPage() {
   const highlight = route.params.get('errors') === '1';
   const mode = route.params.get('mode') === 'clicks' ? 'clicks' : 'pages';
   const flows = useFlows(project.id, range, start, Number(steps), mode);
+  const replay = !!useContext(DemoCtx)?.replay;
   const data = flows.data;
   // the start node: a click target in clicks mode is named by its label, not its selector
   const startNode = start ? data?.nodes.find((n) => n.step === 0 && n.key === start) : undefined;
@@ -127,7 +129,8 @@ export function FlowsPage() {
                 action={start ? <Button onClick={() => startFrom(null)}>Start from any entry page</Button> : undefined}>
                 Flows are built from pageviews. Try a longer range or fewer filters.
               </EmptyState>)
-            : <div className={cn('transition-opacity', flows.isFetching && 'opacity-60')}><FlowChart data={data} highlightErrors={highlight} panel={panel} /></div>}
+            // a replay moves its window every few seconds: dimming on each refetch would make the chart flicker
+            : <div className={cn('transition-opacity', flows.isFetching && !replay && 'opacity-60')}><FlowChart data={data} highlightErrors={highlight} panel={panel} /></div>}
         </div>
         {data && data.sessions > 0 && <p className="px-4 pb-3 text-[11.5px] text-faint">{mode === 'clicks' ? 'Pages in violet, clicks in cyan. Click a step for its errors, or to follow the paths from there.' : 'Click a page for its errors, or to follow the paths from there.'}</p>}
       </Card>

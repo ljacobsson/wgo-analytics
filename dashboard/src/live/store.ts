@@ -44,6 +44,9 @@ export class LiveStore {
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   private pingTimer: ReturnType<typeof setInterval> | undefined;
   private stopped = false;
+  private replaySrc: { events: LiveEvent[]; clock: () => { at: number; round: number } } | null = null;
+  private replayAt = { i: 0, round: -1 };
+  private replayTimer: ReturnType<typeof setInterval> | undefined;
   private persistTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(pid: string) {
@@ -92,8 +95,36 @@ export class LiveStore {
   }
 
   // ---- connection ----
+  /**
+   * A shared demo's replay (demo/replay.ts): instead of connecting, plays back the run's stored events (oldest first)
+   * as the replay's clock reaches them, from the start again when the replay starts over.
+   */
+  replay(events: LiveEvent[], clock: () => { at: number; round: number }) {
+    this.replaySrc = { events, clock };
+    this.replayAt = { i: 0, round: -1 };
+  }
+  private replayStep() {
+    const src = this.replaySrc!;
+    const { at, round } = src.clock();
+    if (round !== this.replayAt.round) {
+      this.replayAt = { i: 0, round };
+      this.feed = []; this.frozen = this.frozen && []; this.recent = []; this.counts = {}; this.perSec = {}; this.lastFired = {}; this.eventsSeen = 0;
+      this.bump();
+    }
+    const batch: LiveEvent[] = [];
+    while (this.replayAt.i < src.events.length && Date.parse(src.events[this.replayAt.i].ts) <= at) batch.push(src.events[this.replayAt.i++]);
+    if (batch.length) this.ingest(batch);
+  }
+
   start() {
     this.stopped = false;
+    if (this.replaySrc) {
+      this.status = 'connected';
+      clearInterval(this.replayTimer);
+      this.replayTimer = setInterval(() => this.replayStep(), 250);
+      this.replayStep();
+      return;
+    }
     // read again: the store this one replaces (onboarding's, say) saves its last events when it stops,
     // which happens after this one was created
     if (!KIOSK_API_TOKEN && this.eventsSeen === 0) this.recent = loadRecent(this.pid);
@@ -101,7 +132,7 @@ export class LiveStore {
   }
   stop() {
     this.stopped = true;
-    clearTimeout(this.reconnectTimer); clearInterval(this.pingTimer); clearTimeout(this.notifyTimer);
+    clearTimeout(this.reconnectTimer); clearInterval(this.pingTimer); clearTimeout(this.notifyTimer); clearInterval(this.replayTimer);
     if (this.persistTimer) { clearTimeout(this.persistTimer); this.persistTimer = undefined; this.saveRecent(); }
     const ws = this.ws; this.ws = null;
     if (ws) { ws.onclose = null; ws.close(); }
@@ -156,7 +187,8 @@ export class LiveStore {
         this.onFire?.(w, ev);
       }
     }
-    if (this.fh.size > 0) {
+    // a replay keeps its feed from the start, so the Live page shows the run so far whenever it's opened
+    if (this.fh.size > 0 || this.replaySrc) {
       const items = events.map((ev) => ({ ev, at: now })).reverse();
       this.feed = [...items, ...this.feed].slice(0, FEED_CAP);
       this.recent = [...items.map((it) => ({ ev: slim(it.ev), at: it.at })), ...this.recent].slice(0, RECENT_CAP);

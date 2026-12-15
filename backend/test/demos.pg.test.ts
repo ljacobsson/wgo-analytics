@@ -102,6 +102,7 @@ d('Instant Demo (PostgreSQL)', async () => {
     expect(s.body).toMatchObject({ id: demo.id, status: 'queued', queuePosition: 0, host: 'example.com', pages: 0, project: { id: job.projectId } });
     expect(s.body.visitors.map((v) => v.state)).toEqual(['waiting', 'waiting', 'waiting', 'waiting', 'waiting']);
     expect(s.body.links.realTracking).toMatch(/^https:\/\//);
+    expect(s.body.links.getStarted).toBe('https://wgo-analytics.com/#install'); // the homepage's getting-started section
   });
 
   it('refuses addresses that are not public websites', async () => {
@@ -249,6 +250,84 @@ d('Instant Demo (PostgreSQL)', async () => {
     (globalThis as { __report?: string }).__report = (await publishReport(job.projectId, later, render)).id;
   });
 
+  it('shares the finished run as a replay link that reads the demo and changes nothing', async () => {
+    const pid = job.projectId;
+    const share = (token: string | undefined, method = 'POST') =>
+      demoApi(ev(method, '/demo/v1/share', { headers: token ? { authorization: `Bearer ${token}` } : {} })) as Promise<Res>;
+    const body = (r: Res) => JSON.parse(r.body as string);
+    expect((await share(undefined)).statusCode).toBe(401);
+    const other = await createProject('owner3@example.com', 'Real');
+    expect((await share((await createKiosk(other.id, 'owner3@example.com', { name: 'TV' })).token)).statusCode).toBe(404);
+
+    // not while the visitors are still browsing
+    await query(`UPDATE demo_runs SET status = 'running', first_data_at = now() WHERE id = $1`, [job.id]);
+    expect((await share(demo.token)).statusCode).toBe(409);
+    await query(`UPDATE demo_runs SET status = 'done', finished_at = now() WHERE id = $1`, [job.id]);
+    const [run] = await query<{ created_at: Date }>('SELECT created_at FROM demo_runs WHERE id = $1', [job.id]);
+
+    const r = await share(demo.token);
+    expect(r.statusCode).toBe(200);
+    const s = body(r) as import('../src/contract').DemoShared;
+    // the link is the share's public page: the preview's tags and card, then on to the replay
+    const id = /\/s\/([A-Za-z0-9_-]{12})$/.exec(s.url)?.[1];
+    expect(id).toBeTruthy();
+    expect(s.imageUrl).toBe(`${s.url}/card.png`);
+    const { publicShareResponse } = await import('../src/lib/demo/share');
+    const later = new Date(Date.now() + 120_000);
+    const html = await publicShareResponse(id!, 'page', later);
+    expect(html).toMatchObject({ status: 200, type: expect.stringContaining('text/html') });
+    expect(html.body).toContain('<meta property="og:image" content="' + s.imageUrl + '">');
+    expect(html.body).toContain('summary_large_image');
+    expect(html.body).toContain('example.com');
+    expect(html.body).not.toMatch(/SECRET|<script/);
+    const replayToken = /<meta http-equiv="refresh" content="0;url=[^"]*#\/demo\/(ks_\w+)">/.exec(html.body)?.[1];
+    expect(replayToken).toMatch(/^ks_/);
+    expect(replayToken).not.toBe(demo.token);
+    // the card: drawn once the run's last events are stored, then kept
+    const render = vi.fn(async (h: string) => Buffer.from(h.includes('example.com') ? 'card-png' : 'wrong'));
+    const card = await publicShareResponse(id!, 'card', later, render);
+    expect(card).toMatchObject({ status: 200, type: 'image/png', base64: true });
+    expect(Buffer.from(card.body, 'base64').toString()).toBe('card-png');
+    expect(Buffer.from((await publicShareResponse(id!, 'card', later, render)).body, 'base64').toString()).toBe('card-png');
+    expect(render).toHaveBeenCalledOnce();
+    // through the handler: public, not indexed, no scripts
+    const pageRes = (await demoApi(ev('GET', `/s/${id}`))) as Res;
+    expect(pageRes.statusCode).toBe(200);
+    expect(pageRes.headers).toMatchObject({ 'x-robots-tag': 'noindex', 'content-security-policy': expect.stringContaining("default-src 'none'") });
+    for (const bad of ['/s/nope', `/s/${id}/other.png`, '/s/' + 'x'.repeat(12)]) expect(((await demoApi(ev('GET', bad))) as Res).statusCode).toBe(404);
+    // the demo now lasts 30 days from its start
+    expect(new Date(s.expiresAt).getTime()).toBe(run.created_at.getTime() + 30 * 86_400_000);
+    // again: the same link
+    expect(body(await share(demo.token)).url).toBe(s.url);
+    expect(await query('SELECT kiosk_id FROM demo_shares WHERE project_id = $1', [pid])).toHaveLength(1);
+
+    // the owner sees the link; the replay reads the same demo, knows it is one, and sees no link
+    const owner = (await screen<DemoState>(demo.token, '/kiosk/v1/demo')).body;
+    expect(owner).toMatchObject({ replay: false, shared: { url: s.url } });
+    const replay = await screen<DemoState>(replayToken!, '/kiosk/v1/demo');
+    expect(replay.status).toBe(200);
+    expect(replay.body).toMatchObject({ id: job.id, replay: true, shared: null, host: 'example.com' });
+    expect((await screen(replayToken!, '/kiosk/v1/recordings')).status).toBe(200);
+    expect((await screen(replayToken!, '/kiosk/v1/demo/report')).status).toBe(200);
+    // but can't share, unshare or publish
+    expect((await share(replayToken)).statusCode).toBe(403);
+    expect((await share(replayToken, 'DELETE')).statusCode).toBe(403);
+    expect(((await demoApi(ev('POST', '/demo/v1/report', { headers: { authorization: `Bearer ${replayToken}` } }))) as Res).statusCode).toBe(403);
+
+    // unsharing ends the link and the extra days
+    expect((await share(demo.token, 'DELETE')).statusCode).toBe(200);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31_000); // past the token cache
+    expect((await screen(replayToken!, '/kiosk/v1/demo')).status).toBe(401);
+    clock.mockRestore();
+    const [p] = await query<{ expires_at: Date }>('SELECT expires_at FROM projects WHERE id = $1', [pid]);
+    expect(p.expires_at.getTime()).toBe(run.created_at.getTime() + 24 * 3600_000);
+    expect((await screen<DemoState>(demo.token, '/kiosk/v1/demo')).body.shared).toBeNull();
+    expect((await publicShareResponse(id!, 'page', later)).status).toBe(404);
+
+    // shared again for the expiry test below
+    expect((await share(demo.token)).statusCode).toBe(200);
+  });
+
   it('ends the token when the demo expires, and the sweep deletes the project', async () => {
     const pid = job.projectId;
     await query('UPDATE projects SET expires_at = $1 WHERE id = $2', [new Date(Date.now() - 1000), pid]);
@@ -264,6 +343,7 @@ d('Instant Demo (PostgreSQL)', async () => {
     expect((await demos.expireDemos(Date.now() + 10_000)).expired).toBe(1);
     expect(await query('SELECT id FROM projects WHERE id = $1', [pid])).toHaveLength(0);
     expect(await query('SELECT id FROM kiosks WHERE project_id = $1', [pid])).toHaveLength(0);
+    expect(await query('SELECT kiosk_id FROM demo_shares WHERE project_id = $1', [pid])).toHaveLength(0);
     const [r] = await query<{ url: string | null; progress: unknown; host: string }>('SELECT url, progress, host FROM demo_runs WHERE id = $1', [job.id]);
     expect(r).toMatchObject({ url: null, progress: null });
     // real projects are never swept

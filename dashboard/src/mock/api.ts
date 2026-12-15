@@ -789,8 +789,10 @@ function mockDemoState(pid: string, name: string): DemoState {
     finishedAt: status === 'done' ? new Date(start + QUEUED_MS + RUN_MS).toISOString() : null,
     endsAt: status === 'running' ? new Date(start + QUEUED_MS + RUN_MS).toISOString() : null, expiresAt: new Date(start + 3 * 3600e3).toISOString(),
     visitors, feed: feed.slice(-40), pages, interactions: pages * 2,
-    links: { realTracking: 'https://wgo-analytics.com/', selfHost: 'https://github.com/ljacobsson/wgo' },
+    links: { realTracking: 'https://wgo-analytics.com/', selfHost: 'https://github.com/ljacobsson/wgo', getStarted: 'https://wgo-analytics.com/#install' },
     published: null,
+    replay: false,
+    shared: null,
   };
 }
 

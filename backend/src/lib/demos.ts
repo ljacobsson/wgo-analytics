@@ -1,14 +1,16 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { isIP } from 'node:net';
-import type { DemoOutcome, DemoStarted, DemoState, DemoStatus } from '../contract';
+import type { DemoOutcome, DemoStarted, DemoState, DemoStatus, GoalInput } from '../contract';
 import { query } from './db';
 import { applyEvents, emptyProgress, type DemoProgress } from './demo/progress';
-import { runDetails } from './demo/report';
-import { publishedFor } from './demo/publish';
+import { runDetails, type RunDetails } from './demo/report';
+import { publishedFor, tryUrl } from './demo/publish';
+import { sharedFor } from './demo/share';
 import { DEFAULT_VISITORS, type ProfileId } from './demo/profiles';
 import { addressChecker } from './demo/proxy';
 import { normalizeStartUrl } from './demo/simulate';
 import { HttpError } from './http';
+import { createGoal } from './goals';
 import { createKiosk } from './kiosks';
 import { createProject, removeProject } from './projects';
 import { saveSettings } from './recordings';
@@ -169,7 +171,7 @@ interface RunRow {
 /** The simulator's reports, checked against the run's secret. `start` claims a queued run once (a redelivered message gets 409). */
 export async function recordProgress(id: string, secret: unknown, body: ProgressBody, now = new Date()): Promise<{ ok: true }> {
   if (!/^[0-9a-f-]{36}$/i.test(id) || typeof secret !== 'string' || secret.length > 200) throw new HttpError(404, 'Not found');
-  const [row] = await query<RunRow>('SELECT id, status, secret_hash, progress FROM demo_runs WHERE id = $1', [id]);
+  const [row] = await query<RunRow>('SELECT id, project_id, url, host, status, secret_hash, progress FROM demo_runs WHERE id = $1', [id]);
   const given = Buffer.from(sha(secret)), stored = Buffer.from(row?.secret_hash ?? '');
   if (!row || given.length !== stored.length || !timingSafeEqual(given, stored)) throw new HttpError(404, 'Not found');
   if (body?.kind === 'start') {
@@ -194,9 +196,41 @@ export async function recordProgress(id: string, secret: unknown, body: Progress
     const details = runDetails(body.result);
     await query('UPDATE demo_runs SET progress = $2 WHERE id = $1', [id, JSON.stringify({ ...(row.progress ?? emptyProgress(VISITORS)), details })]);
     await finishRun(id, outcome === 'done' ? 'done' : 'failed', outcome, typeof body.error === 'string' ? body.error.slice(0, 300) : null, cost, summary(body.result));
+    // the funnel the demo shows: a goal on a page the visitors reached (only a definition: the numbers are the run's events)
+    const goal = outcome === 'done' ? demoGoal(details, row.url ?? `https://${row.host}/`) : null;
+    if (goal) await createGoal(row.project_id, DEMO_OWNER, goal).catch((e) => console.warn('demo: no goal', e));
     return { ok: true };
   }
   throw new HttpError(400, 'Unknown progress report');
+}
+
+/** Pages a site's visitors come for: where a funnel usually ends. */
+const KEY_PAGE = /pric|plan|product|feature|solution|contact|demo|sign-?up|register|book|shop|cart|buy|order|download|start/i;
+
+/**
+ * The goal a demo's funnel is built on: from the start page, through a click, to the page most of the visitors
+ * reached (one a site's visitors usually come for, when they reached one). Null when they saw no other page.
+ */
+export function demoGoal(details: RunDetails, startUrl: string): GoalInput | null {
+  let start = '/';
+  try { start = new URL(startUrl).pathname || '/'; } catch { /* the site's root */ }
+  const reached = new Map<string, number>();
+  for (const list of Object.values(details.paths)) {
+    // masked paths ("/order/…") don't match a real one
+    for (const p of new Set(list)) if (p !== start && !p.includes('…')) reached.set(p, (reached.get(p) ?? 0) + 1);
+  }
+  const key = (p: string) => (KEY_PAGE.test(p) ? 1 : 0);
+  const [target] = [...reached].sort((a, b) => key(b[0]) - key(a[0]) || b[1] - a[1] || a[0].localeCompare(b[0]))[0] ?? [];
+  if (!target) return null;
+  const page = (path: string) => [{ field: 'type', op: 'eq' as const, value: 'pageview' }, { field: 'path', op: 'eq' as const, value: path }];
+  return {
+    name: `Reached ${target}`.slice(0, 120),
+    filters: page(target),
+    steps: [
+      { name: `Landed on ${start}`.slice(0, 80), filters: page(start) },
+      { name: 'Clicked something', filters: [{ field: 'type', op: 'eq', value: 'click' }] },
+    ],
+  };
 }
 
 /** What's kept of a run's result: counts only (no paths of the site, which outlive the demo in demo_runs). */
@@ -221,8 +255,13 @@ async function finishRun(id: string, status: DemoStatus, outcome: DemoOutcome, e
   );
 }
 
+/** The homepage's getting-started section, next to the try page (DEMO_INFO_URL): where a replay's viewer goes next. */
+function getStartedUrl(): string {
+  try { return new URL('/#install', tryUrl()).href; } catch { return 'https://wgo-analytics.com/#install'; }
+}
+
 /** GET /kiosk/v1/demo: the demo of the token's project. */
-export async function demoState(projectId: string, now = new Date(), env: NodeJS.ProcessEnv = process.env): Promise<DemoState> {
+export async function demoState(projectId: string, now = new Date(), env: NodeJS.ProcessEnv = process.env, viewer: 'owner' | 'replay' = 'owner'): Promise<DemoState> {
   const cfg = demoConfig(env);
   const [row] = await query<RunRow & { name: string; expires_at: Date }>(
     `SELECT r.id, r.project_id, r.url, r.host, r.status, r.outcome, r.progress, r.error, r.created_at, r.started_at, r.first_data_at, r.finished_at,
@@ -249,8 +288,10 @@ export async function demoState(projectId: string, now = new Date(), env: NodeJS
     endsAt: status === 'running' && row.started_at && p.durationMs ? new Date(row.started_at.getTime() + p.durationMs).toISOString() : null,
     expiresAt: row.expires_at.toISOString(),
     visitors: p.visitors, feed: p.feed, pages: p.pages, interactions: p.interactions,
-    links: { realTracking: cfg.signupUrl, selfHost: cfg.selfHostUrl },
+    links: { realTracking: cfg.signupUrl, selfHost: cfg.selfHostUrl, getStarted: getStartedUrl() },
     published: await publishedFor(projectId, now),
+    replay: viewer === 'replay',
+    shared: viewer === 'owner' ? await sharedFor(projectId, env) : null,
   };
 }
 
@@ -265,6 +306,7 @@ export async function expireDemos(deadline: number, now = new Date()): Promise<{
     if (!rows.length) break;
     for (const r of rows) {
       await removeProject(r.id, r.write_key, DEMO_OWNER);
+      await query('DELETE FROM demo_shares WHERE project_id = $1', [r.id]);
       await query('UPDATE demo_runs SET url = NULL, progress = NULL WHERE project_id = $1', [r.id]);
       expired++;
     }

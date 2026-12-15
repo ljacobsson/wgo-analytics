@@ -3,7 +3,7 @@ import { runCost, runDuration } from '../src/handlers/demosim';
 import { nextVisit } from '../src/lib/demo/simulate';
 import { applyEvents, emptyProgress } from '../src/lib/demo/progress';
 import { DEFAULT_VISITORS } from '../src/lib/demo/profiles';
-import { demoConfig, ipKey } from '../src/lib/demos';
+import { demoConfig, demoGoal, ipKey } from '../src/lib/demos';
 
 const at = new Date('2026-12-14T12:00:00Z');
 
@@ -104,5 +104,23 @@ describe('a 90-second run', () => {
       { type: 'started', visitor: 'impatient' }, { type: 'page', visitor: 'impatient', path: '/about' },
     ], at);
     expect(p.visitors.find((v) => v.id === 'impatient')).toMatchObject({ visits: 2, pages: 2, state: 'browsing', reason: null, path: '/about' });
+  });
+});
+
+describe('the goal a demo funnel ends in', () => {
+  const page = (path: string) => [{ field: 'type', op: 'eq', value: 'pageview' }, { field: 'path', op: 'eq', value: path }];
+  it('goes from the start page, through a click, to a page visitors come for', () => {
+    const g = demoGoal({ paths: { explorer: ['/en/', '/blog/', '/pricing/'], customer: ['/en/', '/blog/'], curious: ['/en/', '/blog/', '/blog/'] }, broken: [] }, 'https://shop.example/en/');
+    expect(g).toEqual({
+      name: 'Reached /pricing/', filters: page('/pricing/'),
+      steps: [{ name: 'Landed on /en/', filters: page('/en/') }, { name: 'Clicked something', filters: [{ field: 'type', op: 'eq', value: 'click' }] }],
+    });
+  });
+  it('otherwise the page most visitors reached, never a masked one', () => {
+    const g = demoGoal({ paths: { explorer: ['/', '/about-us', '/order/…'], customer: ['/', '/news', '/order/…'], curious: ['/', '/news'] }, broken: [] }, 'https://x.example/');
+    expect(g?.filters).toEqual(page('/news'));
+  });
+  it('makes none when the visitors saw only the start page', () => {
+    expect(demoGoal({ paths: { impatient: ['/', '/'] }, broken: [] }, 'https://x.example/')).toBeNull();
   });
 });

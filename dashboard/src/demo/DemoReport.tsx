@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useContext, useEffect, useState } from 'react';
 import { ArrowUpRight, CircleAlert, CircleCheck, Globe, Loader, Monitor, MonitorPlay, Share2, Smartphone, TriangleAlert } from 'lucide-react';
 import type { DemoFinding, DemoPublicReport, DemoReport, DemoVitals } from '../api/contract';
 import { useDemoReport, usePublishDemoReport } from '../api/hooks';
+import { DemoCtx } from '../lib/demo';
 import { demoTrack } from '../lib/demoTrack';
 import { cn, fmtMs } from '../lib/format';
 import { useProject } from '../lib/project';
@@ -181,6 +182,7 @@ function Share({ report }: { report: DemoReport }) {
 
 export function DemoReportPage() {
   const report = useDemoReport();
+  const replay = !!useContext(DemoCtx)?.state?.replay;
   const { project } = useProject();
   const route = useRoute();
   useEffect(() => { demoTrack('demo_report_viewed'); }, []);
@@ -198,7 +200,8 @@ export function DemoReportPage() {
           <div className="text-[12.5px] text-faint">{plural(o.sessions, 'visit')} · {plural(o.pageviews, 'pageview')} · {plural(o.pagesExplored, 'page')} explored</div>
         </div>
       </div>
-      <div className="mt-4"><Share report={r} /></div>
+      {/* a shared replay is for watching: only the person who ran the demo publishes */}
+      {!replay && <div className="mt-4"><Share report={r} /></div>}
 
       <Section kicker="Observed" title="What the browsers measured" note="Technical measurements from real browser sessions on the site. They hold for anyone loading these pages under similar conditions.">
         <Findings items={o.findings} />

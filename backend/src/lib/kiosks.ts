@@ -177,6 +177,8 @@ export interface KioskAuth {
   projectId: string;
   /** an Instant Demo's token (lib/demos.ts): the project expires, and its token with it */
   demo: boolean;
+  /** a shared demo's replay token (lib/demo/share.ts): reads the demo like its owner, changes nothing */
+  replay: boolean;
 }
 
 // token -> kiosk, cached briefly per container. A deleted kiosk or rotated URL stops working within
@@ -189,13 +191,15 @@ export async function authenticateKiosk(token: string | undefined): Promise<Kios
   if (!token || !TOKEN_RE.test(token)) throw new HttpError(401, 'Missing or malformed kiosk token');
   const hit = tokenCache.get(token);
   if (hit && hit.exp > Date.now()) return hit;
-  const [row] = await query<{ id: string; project_id: string; expires_at: Date | null }>(
-    'SELECT k.id, k.project_id, p.expires_at FROM kiosks k JOIN projects p ON p.id = k.project_id WHERE k.token = $1', [token]);
+  const [row] = await query<{ id: string; project_id: string; expires_at: Date | null; replay: boolean }>(
+    `SELECT k.id, k.project_id, p.expires_at, (s.kiosk_id IS NOT NULL) AS replay
+       FROM kiosks k JOIN projects p ON p.id = k.project_id LEFT JOIN demo_shares s ON s.project_id = k.project_id AND s.kiosk_id = k.id
+      WHERE k.token = $1`, [token]);
   if (!row) throw new HttpError(401, 'This kiosk link was removed or replaced. Get the current one from the dashboard.');
   // a demo's token works until the demo expires, to the second, even before the maintenance job deletes it
   const expires = row.expires_at?.getTime() ?? Infinity;
   if (expires <= Date.now()) throw new HttpError(401, 'This demo has expired.');
-  const entry = { id: row.id, projectId: row.project_id, demo: row.expires_at !== null, exp: Math.min(Date.now() + TOKEN_CACHE_MS, expires) };
+  const entry = { id: row.id, projectId: row.project_id, demo: row.expires_at !== null, replay: row.expires_at !== null && !!row.replay, exp: Math.min(Date.now() + TOKEN_CACHE_MS, expires) };
   tokenCache.set(token, entry);
   if (tokenCache.size > 1000) tokenCache.delete(tokenCache.keys().next().value!);
   return entry;

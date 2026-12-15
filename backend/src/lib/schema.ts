@@ -1337,4 +1337,15 @@ export const SCHEMA_STATEMENTS: string[] = [
    )`,
   `CREATE INDEX ASYNC IF NOT EXISTS demo_reports_project_idx ON demo_reports (project_id)`,
   `CREATE INDEX ASYNC IF NOT EXISTS demo_reports_expires_idx ON demo_reports (expires_at)`,
+  // a demo shared as a replay (lib/demo/share.ts): the kiosk whose token only replays the run, at most one per demo
+  `CREATE TABLE IF NOT EXISTS demo_shares (
+     project_id uuid NOT NULL,
+     kiosk_id uuid NOT NULL,
+     created_at timestamptz NOT NULL DEFAULT now(),
+     PRIMARY KEY (project_id, kiosk_id)
+   )`,
+  // the share's public address (/s/<id>, its link preview) and the preview's card, drawn on its first request
+  `ALTER TABLE demo_shares ADD COLUMN IF NOT EXISTS id text`,
+  `ALTER TABLE demo_shares ADD COLUMN IF NOT EXISTS card_png text`,
+  `CREATE INDEX ASYNC IF NOT EXISTS demo_shares_id_idx ON demo_shares (id)`,
 ];

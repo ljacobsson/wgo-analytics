@@ -159,7 +159,10 @@ export function Shell({ page, children }: { page: string; children: ReactNode })
   const collapsed = mobile ? false : forceOpen === null ? narrow : !forceOpen;
 
   const paramsKey = route.params.toString();
-  const range = useMemo(() => resolveRange(route.params, Date.now()), [paramsKey, tick, page]); // eslint-disable-line react-hooks/exhaustive-deps
+  const picked = useMemo(() => resolveRange(route.params, Date.now()), [paramsKey, tick, page]); // eslint-disable-line react-hooks/exhaustive-deps
+  // a finished demo shows its run's window, a shared replay the run up to where the replay is (demo/replay.ts)
+  const fixedRange = demoRun?.range;
+  const range = fixedRange ?? picked;
   useEffect(() => { if (!auto) return; const t = setInterval(() => setTick((x) => x + 1), 15_000); return () => clearInterval(t); }, [auto]);
   const refresh = () => { setTick((x) => x + 1); void qc.invalidateQueries(); };
   const timeCtx = useMemo(() => ({ range, refresh, auto, setAuto }), [range, auto]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -341,11 +344,11 @@ export function Shell({ page, children }: { page: string; children: ReactNode })
                 <Search size={14} />Jump to…<span className="ml-4 flex gap-1"><Kbd>⌘</Kbd><Kbd>K</Kbd></span>
               </button>
               {!mobile && !demo && <ShowOnKioskButton page={page} />}
-              <TimePicker />
-              <div className="flex h-8 items-center gap-2 rounded-lg border border-line bg-[var(--hl)] px-1 sm:pr-2.5">
+              {!fixedRange && <TimePicker />}
+              {!fixedRange && <div className="flex h-8 items-center gap-2 rounded-lg border border-line bg-[var(--hl)] px-1 sm:pr-2.5">
                 <button onClick={refresh} title="Refresh now" className="rounded-md p-1.5 text-muted hover:text-fg cursor-pointer"><RefreshCw size={14} /></button>
                 <span className="hidden sm:contents"><Switch checked={auto} onChange={setAuto} label="Auto" /></span>
-              </div>
+              </div>}
               {!mobile && <button onClick={toggleTheme} title="Toggle theme" className="grid h-8 w-8 place-items-center rounded-lg border border-line bg-[var(--hl)] text-muted hover:text-fg cursor-pointer">{theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}</button>}
               {!mobile && <a href={DOCS_URL} target="_blank" rel="noopener noreferrer" title="Docs" aria-label="Docs" className="grid h-8 w-8 place-items-center rounded-lg border border-line bg-[var(--hl)] text-muted hover:text-fg"><BookOpen size={15} /></a>}
             </div>

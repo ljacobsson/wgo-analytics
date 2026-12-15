@@ -1,6 +1,7 @@
 import type { APIGatewayProxyEventV2, APIGatewayProxyResultV2 } from 'aws-lambda';
 import { publicReportResponse, publishReport, unpublishReport } from '../lib/demo/publish';
-import { recordProgress, startDemo, type ProgressBody } from '../lib/demos';
+import { publicShareResponse, shareDemo, unshareDemo } from '../lib/demo/share';
+import { demoConfig, recordProgress, startDemo, type ProgressBody } from '../lib/demos';
 import { handleError, header, HttpError, json, jsonBody } from '../lib/http';
 import { authenticateKiosk } from '../lib/kiosks';
 
@@ -11,7 +12,10 @@ import { authenticateKiosk } from '../lib/kiosks';
  *   POST /demo/v1/runs/{id}/progress     ProgressBody -> {ok: true}    the simulator, with the run's secret (x-demo-secret)
  *   POST /demo/v1/report                 -> DemoPublished              the demo's token holder (Authorization: Bearer)
  *   DELETE /demo/v1/report               -> {ok: true}                 same
+ *   POST /demo/v1/share                  -> DemoShared                 same: a link that replays the run (lib/demo/share.ts)
+ *   DELETE /demo/v1/share                -> {ok: true}                 same
  *   GET /r/{id}, GET /r/{id}/card.png    a published report's page and share card (public, cached by CloudFront)
+ *   GET /s/{id}, GET /s/{id}/card.png    a shared replay's link preview, which forwards to the replay, and its card (same)
  *
  * The demo itself is then read through the kiosk API with the token DemoStarted returns (handlers/kiosk.ts).
  */
@@ -20,23 +24,29 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     const method = event.requestContext.http.method;
     const parts = event.rawPath.split('/').filter(Boolean);
 
-    if (parts[0] === 'r') {
+    if (parts[0] === 'r' || parts[0] === 's') {
       if (method !== 'GET' && method !== 'HEAD') throw new HttpError(405, 'Method not allowed');
       const [, id, file, ...more] = parts;
       if (!id || more.length || (file !== undefined && file !== 'card.png')) return page({ status: 404, type: 'text/plain', body: 'Not found' });
-      return page(await publicReportResponse(id, file ? 'card' : 'page'));
+      const what = file ? 'card' : 'page';
+      return page(parts[0] === 'r' ? await publicReportResponse(id, what) : await publicShareResponse(id, what));
     }
 
     const [d, v, resource, id, progress, ...rest] = parts;
     if (d !== 'demo' || v !== 'v1') throw new HttpError(404, 'Not found');
 
-    if (resource === 'report' && !id) {
+    if ((resource === 'report' || resource === 'share') && !id) {
       if (method !== 'POST' && method !== 'DELETE') throw new HttpError(405, 'Method not allowed');
       const token = header(event, 'authorization')?.match(/^Bearer\s+(\S+)$/i)?.[1];
       if (!token) throw new HttpError(401, 'Missing token');
       const auth = await authenticateKiosk(token);
       if (!auth.demo) throw new HttpError(404, 'Not found');
-      return json(200, method === 'POST' ? await publishReport(auth.projectId) : await unpublishReport(auth.projectId), { 'cache-control': 'no-store' });
+      // a replay link is for watching: only the demo's own token publishes or shares
+      if (auth.replay) throw new HttpError(403, 'Only the person who ran this demo can change it.');
+      const result = resource === 'report'
+        ? method === 'POST' ? await publishReport(auth.projectId) : await unpublishReport(auth.projectId)
+        : method === 'POST' ? await shareDemo(auth.projectId) : await unshareDemo(auth.projectId, demoConfig().retentionHours);
+      return json(200, result, { 'cache-control': 'no-store' });
     }
 
     if (method !== 'POST') throw new HttpError(405, 'Method not allowed');

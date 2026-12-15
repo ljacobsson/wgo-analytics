@@ -1613,6 +1613,10 @@ Resources:
         ReportPage:
           Type: HttpApi
           Properties: { ApiId: !Ref HttpApi, Path: '/r/{proxy+}', Method: GET }
+        # shared replays' link previews (lib/demo/share.ts), through CloudFront (/s/*) too
+        SharePage:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Path: '/s/{proxy+}', Method: GET }
     Metadata:
       BuildMethod: esbuild
       BuildProperties:
@@ -1788,7 +1792,7 @@ Resources:
     Properties:
       ServiceToken: !GetAtt MigrateFunction.Arn
       SchemaVersion: !Ref SchemaVersion
-      SchemaHash: '2026-12-14-3' # bump when src/lib/schema.ts changes
+      SchemaHash: '2026-12-15-2' # bump when src/lib/schema.ts changes
 
   # ---------------------------------------------------------------- dashboard + SDK hosting
   WebBucket:
@@ -1983,6 +1987,17 @@ Resources:
           - !If
             - IsInstantDemo
             - PathPattern: /r/*
+              TargetOriginId: api
+              ViewerProtocolPolicy: redirect-to-https
+              AllowedMethods: [GET, HEAD]
+              CachedMethods: [GET, HEAD]
+              CachePolicyId: !FindInMap [CloudFront, Managed, CachingOptimized]
+              Compress: true
+            - !Ref AWS::NoValue
+          # ... and shared replays' link previews and their cards (lib/demo/share.ts)
+          - !If
+            - IsInstantDemo
+            - PathPattern: /s/*
               TargetOriginId: api
               ViewerProtocolPolicy: redirect-to-https
               AllowedMethods: [GET, HEAD]

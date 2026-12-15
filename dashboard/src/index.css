@@ -270,3 +270,29 @@ select.field optgroup { background: var(--raised); color: var(--muted); font-sty
 .topo-ghost { background: rgba(255,255,255,0.015); border: 1px dashed rgba(255,255,255,0.24); box-shadow: none; backdrop-filter: none; }
 .topo-ghost .topo-icon { color: #8d8c9c; background: rgba(255,255,255,0.04); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.1); }
 @media (prefers-reduced-motion: reduce) { .topo-ping { animation: none; } }
+
+/* the shared demo's landing stage (demo/ReplayStage.tsx): the overview rises into the middle, the recordings slide in from the sides */
+@keyframes stage-rise { from { opacity: 0; transform: translateY(28px) scale(.94); filter: blur(6px); } 60% { filter: blur(0); } to { opacity: 1; transform: none; filter: none; } }
+@keyframes stage-side { from { opacity: 0; transform: translateX(var(--from, 0)) scale(.96); } to { opacity: 1; transform: none; } }
+@keyframes stage-glow { 0%, 100% { opacity: .55; transform: scale(1); } 50% { opacity: .85; transform: scale(1.04); } }
+.stage-rise { animation: stage-rise .9s cubic-bezier(.2,1.1,.3,1) both; }
+.stage-side { animation: stage-side .8s cubic-bezier(.2,1.15,.35,1) both; }
+.stage-glow { animation: stage-glow 6s ease-in-out infinite; }
+/* the devices on the sides: each at its own angle (--tilt), floating at its own pace; a session taking over a screen swaps in */
+@keyframes stage-float { 0%, 100% { transform: translateY(0) rotate(0); } 50% { transform: translateY(-9px) rotate(.4deg); } }
+@keyframes stage-shadow { 0%, 100% { transform: scale(1); opacity: .55; } 50% { transform: scale(.82); opacity: .32; } }
+@keyframes stage-swap { from { opacity: 0; transform: scale(.86) translateY(10px); filter: blur(8px); } to { opacity: 1; transform: none; filter: none; } }
+@keyframes stage-view { from { opacity: 0; transform: translateY(10px); filter: blur(4px); } to { opacity: 1; transform: none; filter: none; } }
+.stage-float { animation: stage-float var(--float-dur, 6s) ease-in-out var(--float-delay, 0s) infinite; }
+.stage-shadow { animation: stage-shadow var(--float-dur, 6s) ease-in-out var(--float-delay, 0s) infinite; }
+/* the perspective is part of the device's own transform: the frame and the page in it turn as one flat surface
+   (a perspective on an ancestor doesn't reach through the floating layers, and preserve-3d lets Chrome draw the
+   page's iframe on its own, untilted) */
+.stage-device { transform: perspective(900px) var(--tilt); transition: transform .6s cubic-bezier(.2,1,.3,1); backface-visibility: hidden; }
+a:hover .stage-device { transform: perspective(900px) rotateY(0) rotateX(0) rotateZ(0) scale(1.06); }
+.stage-swap { animation: stage-swap .7s cubic-bezier(.2,1.1,.3,1) both; }
+.stage-view { animation: stage-view .45s cubic-bezier(.2,1,.3,1) both; }
+@media (prefers-reduced-motion: reduce) {
+  .stage-rise, .stage-side, .stage-glow, .stage-float, .stage-shadow, .stage-swap, .stage-view { animation: none; }
+  .stage-device, a:hover .stage-device { transition: none; }
+}

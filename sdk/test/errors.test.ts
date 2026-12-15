@@ -41,6 +41,34 @@ describe('error capture', () => {
     expect(eventsOf(f)[0].d).toMatchObject({ kind: 'resource', src: 'http://localhost:3000/missing.png' })
   })
 
+  it('names a failed link by its rel', async () => {
+    const f = mockFetch()
+    A.init(cfg({ autocapture: on }))
+    const link = document.createElement('link')
+    link.rel = 'Stylesheet'
+    link.href = 'http://localhost:3000/app-1a2b.css'
+    document.head.appendChild(link)
+    link.dispatchEvent(new Event('error'))
+    await A.flush()
+    expect(eventsOf(f)[0].d).toMatchObject({ kind: 'resource', msg: 'Failed to load <link rel=stylesheet>', src: 'http://localhost:3000/app-1a2b.css' })
+    link.remove()
+  })
+
+  it('ignores failed preloads and prefetches', async () => {
+    const f = mockFetch()
+    A.init(cfg({ autocapture: on }))
+    for (const rel of ['preload', 'prefetch', 'modulepreload']) {
+      const link = document.createElement('link')
+      link.rel = rel
+      link.href = `https://www.googletagmanager.com/gtag/js?${rel}`
+      document.head.appendChild(link)
+      link.dispatchEvent(new Event('error'))
+      link.remove()
+    }
+    await A.flush()
+    expect(eventsOf(f)).toHaveLength(0)
+  })
+
   it('captures unhandled rejections (Error and non-Error reasons)', async () => {
     const f = mockFetch()
     A.init(cfg({ autocapture: on }))

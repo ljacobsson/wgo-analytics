@@ -1,5 +1,6 @@
 import { createContext } from 'react';
 import type { DemoState } from '../api/contract';
+import type { TimeRange } from './time';
 
 /**
  * Instant Demo: the dashboard opened at #/demo/<token> shows a temporary demo project, read-only (demo/DemoApp.tsx).
@@ -40,9 +41,25 @@ export function clearDemoToken() {
 }
 
 /** The pages a demo shows; everything else is hidden from the menu and sent back to the overview. */
-export const DEMO_PAGES = ['overview', 'report', 'live', 'events', 'clicks', 'recordings', 'flows', 'errors', 'network'] as const;
+export const DEMO_PAGES = ['overview', 'report', 'live', 'events', 'clicks', 'recordings', 'flows', 'goals', 'errors', 'network'] as const;
 export const isDemoPage = (page: string): boolean => (DEMO_PAGES as readonly string[]).includes(page);
 export const DEMO_RANGE = '1h';
 
-/** What the shell needs to know about the run: `active` while the visitors are still browsing. */
-export const DemoCtx = createContext<{ state: DemoState | null; active: boolean } | null>(null);
+/**
+ * What the shell needs to know about the run: `active` while the visitors are still browsing, and the time window
+ * every page shows instead of the time picker's (`range`): a finished run's own window, or on a shared replay the
+ * run up to the replay's position (demo/replay.ts).
+ */
+export const DemoCtx = createContext<{ state: DemoState | null; active: boolean; range?: TimeRange; replay?: ReplayClock } | null>(null);
+
+/** A shared replay's position: the run plays back at its own speed from `t0` to `t1` (epoch ms), then holds. */
+export interface ReplayClock {
+  t0: number;
+  t1: number;
+  /** where the replay is now (between t0 and t1) */
+  at: () => number;
+  /** starts it over */
+  restart: () => void;
+  /** changes when it starts over */
+  round: number;
+}

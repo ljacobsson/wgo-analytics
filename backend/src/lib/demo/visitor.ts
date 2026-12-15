@@ -1,5 +1,5 @@
 import { DESKTOP, MOBILE, guardDemoPage, initScript, userAgentFor, type Box, type DemoBrowser, type DemoPage, type SdkSettings } from './browser';
-import { chooseLink, locate, pageKey, safeControl, SCAN, type PageScan, type Rng } from './explore';
+import { ACCEPT_COOKIES, chooseLink, locate, pageKey, safeControl, SCAN, type PageScan, type Rng } from './explore';
 import type { Profile } from './profiles';
 
 /**
@@ -49,6 +49,9 @@ export interface VisitorOptions {
 
 const NAV_TIMEOUT_MS = 15_000;
 const SETTLE_MS = 700;
+/** how long the first page is watched for a cookie banner to show up: COOKIE_TRIES looks, COOKIE_POLL_MS apart */
+const COOKIE_TRIES = 4;
+const COOKIE_POLL_MS = 500;
 const DRAIN_TIMEOUT_MS = 6_000;
 const sleepReal = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
@@ -104,6 +107,7 @@ export async function runVisitor(browser: DemoBrowser, o: VisitorOptions): Promi
     const visited = new Set<string>();
     const target = r.int(...p.pages);
     let pointer = { x: viewport.width / 2, y: viewport.height / 3 };
+    let consented = false;
 
     // the first page
     let started = Date.now();
@@ -113,6 +117,17 @@ export async function runVisitor(browser: DemoBrowser, o: VisitorOptions): Promi
       const status = response?.status() ?? (res.pages.length ? 200 : 0); // a click within a single-page app has no response
       if (!response && !res.pages.length) { res.reason = 'error'; break; }
       await sleep(SETTLE_MS);
+      // a cookie banner: accepted, like most people do, once it shows (on the first page it may take a moment)
+      for (let i = 0; !consented && i < (res.pages.length ? 1 : COOKIE_TRIES); i++) {
+        const banner = await page.evaluate<(Box & { text: string }) | null>(ACCEPT_COOKIES).catch(() => null);
+        if (!banner) { if (!res.pages.length && i < COOKIE_TRIES - 1) await sleep(COOKIE_POLL_MS); continue; }
+        await sleep(r.between(500, 1_400)); // reading it
+        pointer = await press(page, p.device, banner, pointer, r, sleep);
+        consented = true;
+        res.interactions++;
+        emit({ type: 'interaction', visitor: p.id, kind: 'consent', text: banner.text });
+        await sleep(SETTLE_MS); // some banners reload the page
+      }
       const scan = await page.evaluate<PageScan>(SCAN).catch(() => null);
       if (!scan) { res.reason = 'error'; break; }
       const path = pathOf(scan.href);

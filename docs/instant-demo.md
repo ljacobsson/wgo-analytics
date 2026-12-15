@@ -88,6 +88,12 @@ configuration reaches it 0 times.
 - They also skip action query parameters (`add-to-cart`, `_wpnonce`, …) and links or buttons whose label sounds
   like an action ("Log out", "Buy", "Subscribe", "Get started", "Accept", …).
 - Dialogs are dismissed, popups closed, downloads denied at the context.
+- One exception to "Accept": the cookie banner. On its first page a visitor looks for one for about 2 s
+  (`ACCEPT_COOKIES`), and on later pages once, until it has accepted. It knows the usual consent managers (OneTrust,
+  Cookiebot, Didomi, Usercentrics, CookieYes, Complianz and others), including in open shadow roots. Otherwise it
+  takes a short "Accept all"-style button (in several languages) inside an element whose id or class says cookie or
+  consent. A plain "Accept" elsewhere on the page is still skipped. The click is reported as an interaction of
+  kind `consent`. Sites that load analytics only after consent then record the visit as they would a person's.
 
 **Clean environment.** Chromium starts with an allow-listed environment (paths, locale, time zone, library paths).
 It has no AWS credentials, no `AWS_LAMBDA_RUNTIME_API` and no database URL.
@@ -296,6 +302,71 @@ Measured locally: publishing takes about 0.6 s, including the render.
   automated, not indexed, and expire. Site owners can keep the visitors out with robots.txt, but can't remove a
   report someone else published, short of asking the install's operator.
 - Mobile numbers come from an emulated phone screen on the same network as the desktop, not a phone network.
+
+## Shared replays
+
+The person who ran a demo can share it as a replay: "Share replay" in the demo's bar, once the visitors are done.
+Whoever opens the link watches the run play back, at its own speed.
+
+| File | What it does |
+|---|---|
+| `backend/src/lib/demo/share.ts` | Sharing (a second kiosk on the demo's project, in `demo_shares`), unsharing, the link's page and card |
+| `backend/src/lib/demo/shareHtml.ts` | The link's page (preview tags, then on to the replay) and its 1200x630 card |
+| `dashboard/src/demo/replay.ts` | The replay's clock and the time window every page shows |
+| `dashboard/src/demo/ReplayStage.tsx` | The landing page: the overview in the middle, six recordings on the sides |
+
+**API.** `POST /demo/v1/share` returns `DemoShared` (`{url, imageUrl, createdAt, expiresAt}`), and `DELETE` stops
+sharing.
+Only the demo's own token can call them, and only it can publish the report. The replay's token gets 403 there.
+`GET /kiosk/v1/demo` returns `replay: true` to the replay's token, and `shared` (the link) to the owner's.
+
+**How long.** Sharing keeps the demo 30 days after the run started (`SHARE_DAYS`), which is how long the
+recordings are kept. Unsharing deletes the replay's kiosk, and the demo expires a day after it ran again, or right
+away when that day is over.
+
+**The link and its preview.** Link previews (Slack, LinkedIn, X, iMessage) never see what comes after `#`, so the
+link isn't the dashboard's `#/demo/<replay token>` itself. It is `DEMO_PUBLIC_URL/s/<id>`, a small public page
+next to the published reports' `/r/<id>`. The page has the Open Graph and Twitter tags of this run (host, visits,
+pageviews) and forwards people to the replay (`<meta http-equiv="refresh">`, plus a link). Its image,
+`/s/<id>/card.png`, shows the host, the run's counts, its pageviews and clicks over time, and one visitor's path.
+The card is our own HTML, rendered like the report's card (`renderPng`: no scripts, nothing loaded). It is drawn
+on the first request and kept in `demo_shares.card_png` once the run's last events are stored. Both are served
+like `/r/*`: CloudFront caches them for 5 minutes, they are not indexed, and they return 404 once the share ends
+or the demo expires. The replay address uses `DEMO_DASHBOARD_URL`, or `DEMO_PUBLIC_URL` when that is unset. Locally
+it is `http://localhost:5173` by default; set it when the dashboard runs on another port. The share dialog shows
+the card.
+
+**What the receiver sees.**
+- The bar says "Demo recording of live events on <host>", shows the replay's position, and offers "Watch again"
+  at the end. Its button, "Get started to see your real visitors' behaviour and your site's performance", goes to
+  the homepage's getting-started section (`links.getStarted`, `/#install` on `DEMO_INFO_URL`'s site).
+- The stage (`#/p/<pid>/replay`) has a dashboard page, scaled down, in the middle. Tabs switch between Overview,
+  Live, Events, Clicks, User flows, Funnel, Errors, Network and the report. On a phone the page uses its own phone
+  layout instead.
+- Six sessions sit on the sides, on laptops (each at its own angle, facing the middle) and phones, floating. Each
+  one shows the moment the replay is at, so the visitors' actions match the numbers. When a visitor leaves or
+  switches to another tab, the screen goes to a session that is active at that moment. With none, it stays on the
+  last frame the visitor saw. Sessions never start over.
+- "Open the dashboard" opens the chosen page in the full dashboard, still replaying.
+
+**The funnel.** A demo has no goals of its own, so when a run finishes, `demoGoal` (`lib/demos.ts`) adds one from
+the pages the visitors reached: start page → a click → the page most of them reached. It prefers a page that
+visitors usually come for (pricing, product, contact, sign-up and the like) and never picks a masked path. Only
+the definition is made up; the funnel's numbers are the run's events. A run whose visitors saw only the start page
+gets no goal, and the Funnel tab is hidden. The demo's token reads `GET /kiosk/v1/goals` and
+`GET /kiosk/v1/goals/{id}/funnel`.
+
+**How the replay works.** Nothing is simulated again, and no data is made up. The pages read the run's real data
+through a time window that ends at the replay's position. The window moves in 3-second steps, from 15 s before
+the first data. When the replay ends, the window covers the whole run plus 30 s. The Live page plays back the run's
+stored events by the same clock (`LiveStore.replay`) and doesn't connect a socket. Watches don't fire in a replay,
+because matching happens on the server.
+
+A finished demo, shared or not, now shows the run's own window instead of "last hour". Before, a demo opened more
+than an hour after its run was empty. The time picker is hidden then.
+
+Tracking: `demo_replay_dialog_opened`, `demo_replay_shared`, `demo_replay_unshared`, `demo_replay_link_copied`,
+`demo_replay_opened`, `demo_replay_dashboard_opened`, `demo_replay_view`, `demo_replay_restarted`.
 
 ## Next phases (planned)
 

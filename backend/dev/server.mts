@@ -37,6 +37,7 @@ const kiosk = (await import('../src/handlers/kiosk')).handler;
 process.env.DEMO_ENDPOINT ??= `http://localhost:${PORT}`;
 process.env.DEMO_TRUST_ENDPOINT ??= '1';
 process.env.DEMO_PUBLIC_URL ??= `http://localhost:${PORT}`; // published reports: /r/<id>
+process.env.DEMO_DASHBOARD_URL ??= 'http://localhost:5173'; // shared replays (lib/demo/share.ts): the dashboard's dev server
 process.env.WRITE_BUFFER_SECONDS ??= '5';
 const demo = (await import('../src/handlers/demo')).handler;
 const replay = (await import('../src/handlers/replay')).handler;
@@ -125,7 +126,7 @@ createServer(async (req, res) => {
     // kiosk screens: kiosk-token auth, as deployed (open http://localhost:5173/#/kiosk/<token> with `npm run dev:local`)
     if (url.pathname.startsWith('/kiosk/')) return send(res, (await kiosk(toEvent(req, url, raw))) as APIGatewayProxyStructuredResultV2);
     // Instant Demo: POST /demo/v1/runs {url}; the demo is then read with its kiosk token (open http://localhost:5173/#/demo/<token>)
-    if (url.pathname.startsWith('/demo/') || url.pathname.startsWith('/r/')) return send(res, (await demo(toEvent(req, url, raw))) as APIGatewayProxyStructuredResultV2);
+    if (url.pathname.startsWith('/demo/') || url.pathname.startsWith('/r/') || url.pathname.startsWith('/s/')) return send(res, (await demo(toEvent(req, url, raw))) as APIGatewayProxyStructuredResultV2);
     // MCP server without OAuth: every call acts as DEV_EMAIL (`claude mcp add --transport http wgo-local http://localhost:8787/mcp`)
     if (url.pathname === '/mcp') return sendFetch(res, await mcpFetch(toRequest(req, url, raw), { publicOrigin: `http://localhost:${PORT}`, auth: null, devEmail: DEV_EMAIL }));
 

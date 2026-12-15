@@ -5,6 +5,8 @@ import { buildReport } from '../lib/demo/report';
 import { publishedFor } from '../lib/demo/publish';
 import { authenticateKiosk, kioskState } from '../lib/kiosks';
 import { getRecording, listRecordings } from '../lib/recordings';
+import { goalFunnel } from '../lib/funnel';
+import { listGoals } from '../lib/goals';
 import { handleError, header, HttpError, json } from '../lib/http';
 import { READ_ROUTES } from '../lib/readRoutes';
 
@@ -17,7 +19,8 @@ import { READ_ROUTES } from '../lib/readRoutes';
  *   GET /kiosk/v1/dashboards/{id}                a custom dashboard of the kiosk's project
  *   GET /kiosk/v1/dashboards/{id}/tiles/{tileId}/data   the result of one of its SQL tiles
  *
- * An Instant Demo's token (lib/demos.ts) also reads GET /kiosk/v1/demo and the recordings, and synthetic traffic.
+ * An Instant Demo's token (lib/demos.ts) also reads GET /kiosk/v1/demo, the recordings, its goals and their funnels,
+ * and synthetic traffic.
  */
 export function kioskToken(event: APIGatewayProxyEventV2): string | undefined {
   return header(event, 'authorization')?.match(/^Bearer\s+(\S+)$/i)?.[1];
@@ -33,7 +36,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     const q = auth.demo ? { ...event.queryStringParameters, bots: '1' } : event.queryStringParameters ?? {};
 
     let result: unknown;
-    if (auth.demo && resource === 'demo' && !rest.length) result = await demoState(auth.projectId);
+    if (auth.demo && resource === 'demo' && !rest.length) result = await demoState(auth.projectId, new Date(), process.env, auth.replay ? 'replay' : 'owner');
     else if (auth.demo && resource === 'demo' && rest.length === 1 && rest[0] === 'report') {
       const [report, published] = await Promise.all([buildReport(auth.projectId), publishedFor(auth.projectId)]);
       result = { ...report, published };
@@ -41,6 +44,9 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     // recordings are never on kiosks (a wall display of real visitors' sessions), but a demo's are its point
     else if (auth.demo && resource === 'recordings' && !rest.length) result = await listRecordings(auth.projectId, q);
     else if (auth.demo && resource === 'recordings' && rest.length === 1) result = await getRecording(auth.projectId, rest[0], q);
+    // a demo's funnel (the goal its run got, lib/demos.ts demoGoal)
+    else if (auth.demo && resource === 'goals' && !rest.length) result = await listGoals(auth.projectId);
+    else if (auth.demo && resource === 'goals' && rest.length === 2 && rest[1] === 'funnel') result = await goalFunnel(auth.projectId, rest[0], q);
     else if (resource === 'state' && !rest.length) result = await kioskState(auth, q);
     else if (resource === 'dashboards' && rest.length === 1) result = await getDashboard(auth.projectId, rest[0]);
     else if (resource === 'dashboards' && rest.length === 4 && rest[1] === 'tiles' && rest[3] === 'data') result = await tileData(auth.projectId, rest[0], rest[2], q);

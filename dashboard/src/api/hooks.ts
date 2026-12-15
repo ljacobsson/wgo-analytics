@@ -610,10 +610,13 @@ export function useRecordings(pid: string, r: TimeRange, f: RecordingFilters = {
 }
 /** A whole recording: the API sends it in parts of a few MB, fetched one after another. */
 export function useRecording(pid: string, sessionId: string, enabled = true) {
-  return useQuery({
-    enabled,
-    queryKey: ['recording', pid, sessionId],
-    queryFn: async ({ signal }) => {
+  return useQuery({ enabled, ...recordingQuery(pid, sessionId) });
+}
+/** The query of a whole recording, for useQueries (the replay's stage loads several). */
+export function recordingQuery(pid: string, sessionId: string) {
+  return {
+    queryKey: ['recording', pid, sessionId] as const,
+    queryFn: async ({ signal }: { signal: AbortSignal }) => {
       const first = await api<RecordingResponse>(`${base(pid)}/recordings/${encodeURIComponent(sessionId)}`, { signal });
       let next = first.nextAfter;
       for (let i = 0; next && i < 40; i++) {
@@ -623,8 +626,8 @@ export function useRecording(pid: string, sessionId: string, enabled = true) {
       }
       return { ...first, nextAfter: next };
     },
-    staleTime: 60_000, retry: (n, e) => (e as { status?: number }).status !== 404 && n < 2,
-  });
+    staleTime: 60_000, retry: (n: number, e: unknown) => (e as { status?: number }).status !== 404 && n < 2,
+  };
 }
 export const useRecordingSettings = (pid: string) =>
   useQuery({ queryKey: ['recording-settings', pid], queryFn: () => api<RecordingSettingsResponse>(`${base(pid)}/recording-settings`), staleTime: 15_000, enabled: !isDemo() });
@@ -1578,5 +1581,34 @@ export function usePublishDemoReport() {
   return useMutation({
     mutationFn: (publish: boolean) => api<import('./contract').DemoPublished | { ok: true }>('/demo/v1/report', { method: publish ? 'POST' : 'DELETE' }),
     onSuccess: () => { void qc.invalidateQueries({ queryKey: ['demo-report'] }); void qc.invalidateQueries({ queryKey: ['demo-state'] }); },
+  });
+}
+
+/** Shares (POST) the demo as a replay link, or stops sharing it (DELETE). */
+export function useShareDemo() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (share: boolean) => api<import('./contract').DemoShared | { ok: true }>('/demo/v1/share', { method: share ? 'POST' : 'DELETE' }),
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ['demo-state'] }); },
+  });
+}
+
+/** Every event of a shared demo's run, oldest first, for the replay's live feed (LiveStore.replay). */
+export function useReplayEvents(pid: string, r: import('../lib/time').TimeRange, enabled: boolean) {
+  return useQuery({
+    enabled,
+    queryKey: ['replay-events', pid, r.from, r.to],
+    queryFn: async ({ signal }) => {
+      const out: import('./contract').LiveEvent[] = [];
+      let before: string | undefined;
+      for (let i = 0; i < 10; i++) {
+        const page = await api<EventsResponse>(`${base(pid)}/events`, { params: { from: r.from, to: r.to, limit: 500, before }, signal });
+        out.push(...page.events.map((e) => ({ ...e, matches: [] })));
+        if (!page.nextBefore) break;
+        before = page.nextBefore;
+      }
+      return out.sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts));
+    },
+    staleTime: Infinity,
   });
 }

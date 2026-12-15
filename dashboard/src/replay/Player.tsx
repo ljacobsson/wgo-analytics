@@ -137,7 +137,8 @@ function applyState(f: Frame, st: FrameState) {
  * pointer and clicks drawn on top. Two iframes take turns: a new snapshot loads in the hidden one and is shown
  * once ready, so page changes don't flash.
  */
-export function Viewport({ tl, pb, className }: { tl: Timeline; pb: Playback; className?: string }) {
+/** `bare`: only the page, without the browser bar (for a device frame around it). */
+export function Viewport({ tl, pb, className, bare }: { tl: Timeline; pb: Playback; className?: string; bare?: boolean }) {
   const box = useRef<HTMLDivElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const ifr = [useRef<HTMLIFrameElement>(null), useRef<HTMLIFrameElement>(null)];
@@ -226,15 +227,15 @@ export function Viewport({ tl, pb, className }: { tl: Timeline; pb: Playback; cl
   }, [tl, pb]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
-    <div className={cn('flex min-h-0 flex-col overflow-hidden rounded-xl border border-line bg-[var(--hl)]', className)}>
-      <div className="flex items-center gap-3 border-b border-line px-3 py-2 text-[12px]">
+    <div className={cn('flex min-h-0 flex-col overflow-hidden', !bare && 'rounded-xl border border-line bg-[var(--hl)]', className)}>
+      <div className={cn('flex items-center gap-3 border-b border-line px-3 py-2 text-[12px]', bare && 'hidden')}>
         <span className="flex gap-1.5"><i className="h-2.5 w-2.5 rounded-full bg-[var(--line-strong)]" /><i className="h-2.5 w-2.5 rounded-full bg-[var(--line-strong)]" /><i className="h-2.5 w-2.5 rounded-full bg-[var(--line-strong)]" /></span>
         <span ref={urlRef} className="min-w-0 flex-1 truncate rounded-md bg-[var(--bg)] px-2.5 py-1 font-mono text-[11.5px] text-muted" />
         <span ref={sizeRef} className="tnum text-faint" />
       </div>
       <div ref={box} className="relative min-h-0 flex-1 overflow-hidden">
         <div className="absolute inset-0 grid place-items-center">
-          <div ref={stage} className="relative overflow-hidden bg-white shadow-lg">
+          <div ref={stage} className={cn('relative overflow-hidden bg-white', !bare && 'shadow-lg')}>
             {ifr.map((r, i) => (
               <iframe key={i} ref={r} title="Recorded page" sandbox="allow-same-origin" tabIndex={-1}
                 className="pointer-events-none absolute left-0 top-0 origin-top-left border-0 bg-white" style={{ visibility: 'hidden' }} />

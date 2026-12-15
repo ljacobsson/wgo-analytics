@@ -1,5 +1,6 @@
 import { clickLabel } from '../lib/events';
 import { useEffect, useMemo, type ReactNode } from 'react';
+import type { LiveEvent } from '../api/contract';
 import { LiveCtx, LiveStore } from './store';
 import { useToast } from '../ui/kit';
 
@@ -8,9 +9,14 @@ export function readPrefs(): { toasts: boolean; notify: boolean } {
   try { return { toasts: false, notify: false, ...JSON.parse(localStorage.getItem(LIVE_PREFS) ?? '{}') }; } catch { return { toasts: false, notify: false }; }
 }
 
-export function LiveProvider({ pid, children }: { pid: string; children: ReactNode }) {
+/** `replay`: play back these events by a demo replay's clock instead of connecting (LiveStore.replay). */
+export function LiveProvider({ pid, replay, children }: { pid: string; replay?: { events: LiveEvent[]; clock: () => { at: number; round: number } } | null; children: ReactNode }) {
   const toast = useToast();
-  const store = useMemo(() => new LiveStore(pid), [pid]);
+  const store = useMemo(() => {
+    const s = new LiveStore(pid);
+    if (replay) s.replay(replay.events, replay.clock);
+    return s;
+  }, [pid, replay]);
   useEffect(() => {
     store.onFire = (w, e) => {
       const p = readPrefs();

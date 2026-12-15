@@ -2017,8 +2017,22 @@ export interface DemoState {
   feed: DemoFeedItem[]; // newest last, at most 40
   pages: number; // pages viewed, all visitors
   interactions: number;
-  links: { realTracking: string; selfHost: string }; // "Start tracking real visitors": Managed BYOC sign-up, and self-hosting
+  links: { realTracking: string; selfHost: string; getStarted: string }; // "Start tracking real visitors": Managed BYOC sign-up, and self-hosting; a replay's "Get started": the homepage's getting-started section
   published: DemoPublished | null; // the report's public page, once the token holder published it
+  replay: boolean; // read with a shared replay link (DemoShared): the run is played back, nothing can be changed
+  shared: DemoShared | null; // the owner's replay link, once shared (always null on the replay itself)
+}
+
+// POST /demo/v1/share    (Authorization: Bearer <demo token>) -> DemoShared   a link that replays the finished run to
+//      anyone who opens it, and keeps the demo 30 days after it started (409 while the visitors are still browsing).
+//      Idempotent. A replay link's own token can't share, unshare or publish.
+// DELETE /demo/v1/share  (same)                               -> {ok: true}   the link stops working; the demo
+//      expires a day after it started again (now, when that has passed)
+export interface DemoShared {
+  url: string; // the link to pass around: https://<demo install>/s/<id>, its preview, which forwards to the replay
+  imageUrl: string; // the preview's 1200x630 card (og:image)
+  createdAt: string;
+  expiresAt: string; // when the demo, and the link with it, expires
 }
 
 /**

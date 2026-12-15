@@ -34,6 +34,11 @@ export async function publishedFor(projectId: string, now = new Date()): Promise
 
 /** Renders the share card: our own HTML, nothing loaded from anywhere, no scripts. */
 export async function renderCard(report: DemoPublicReport): Promise<Buffer> {
+  return renderPng(cardHtml(report));
+}
+
+/** A 1200x630 PNG of our own HTML: JavaScript off, every request but data: URLs aborted, a proxy that goes nowhere. */
+export async function renderPng(html: string): Promise<Buffer> {
   const { launchBrowser } = await import('../screenshot');
   const { browser } = await launchBrowser({ width: 1200, height: 630, deviceScaleFactor: 1, isMobile: false, hasTouch: false, isLandscape: true }, { args: ['--proxy-server=127.0.0.1:9', '--proxy-bypass-list=<-loopback>'] });
   try {
@@ -48,7 +53,7 @@ export async function renderCard(report: DemoPublicReport): Promise<Buffer> {
     await page.setJavaScriptEnabled(false);
     await page.setRequestInterception(true);
     page.on('request', (r) => void (r.url().startsWith('data:') ? r.continue() : r.abort()));
-    await page.setContent(cardHtml(report), { waitUntil: 'load', timeout: 10_000 });
+    await page.setContent(html, { waitUntil: 'load', timeout: 10_000 });
     return Buffer.from(await page.screenshot({ type: 'png', clip: { x: 0, y: 0, width: 1200, height: 630 } }));
   } finally {
     await browser.close().catch(() => undefined);
