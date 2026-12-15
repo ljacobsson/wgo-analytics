@@ -50,11 +50,13 @@ const check = <T,>(q: { data?: T; isError: boolean; isPending: boolean; fetchSta
 
 /** Has the project received anything in the last 30 days: browser events of any kind (bots and localhost too), or spans. */
 function useReceived(pid: string, enabled: boolean) {
-  const r = useMemo(() => resolveRange(new URLSearchParams('range=30d'), Date.now()), [pid]); // eslint-disable-line react-hooks/exhaustive-deps
   return useQuery({
-    queryKey: ['get-started', 'received', pid, r.from] as const,
+    queryKey: ['get-started', 'received', pid] as const,
     enabled,
     queryFn: async ({ signal }) => {
+      // the window ends now on every fetch: the menu mounts this before the snippet is installed, and a window fixed
+      // then would never contain the first event, however often it's asked again
+      const r = resolveRange(new URLSearchParams('range=30d'), Date.now());
       const p = { from: r.from, to: r.to };
       const [stats, services] = await Promise.all([
         api<StatsResponse>(`/api/projects/${pid}/stats`, { params: { ...p, compare: '0', bots: '1', dev: '1' }, signal }),
