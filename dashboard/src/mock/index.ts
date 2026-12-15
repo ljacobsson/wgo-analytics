@@ -4,6 +4,7 @@
  */
 import { handleApi, handleKiosk, MockHttpError } from './api';
 import { MockWebSocket } from './ws';
+import { MOCK_BILLING_URL, mockWorkspacesOn } from './workspaces';
 import { reloadTokens } from '../auth/cognito';
 
 const b64 = (o: unknown) => btoa(JSON.stringify(o)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -39,6 +40,11 @@ export function installMock() {
     if (url.hostname.startsWith('cognito-idp.')) {
       const target = new Headers(init?.headers).get('X-Amz-Target')?.split('.').pop() ?? '';
       return cognito(target, JSON.parse(String(init?.body ?? '{}')));
+    }
+    // ?mock_workspaces: the install runs in Workspaces mode, with a billing page
+    if (url.pathname.endsWith('/config.json') && mockWorkspacesOn()) {
+      const c = await (await realFetch(input, init)).json();
+      return json({ ...c, workspaces: true, billingUrl: MOCK_BILLING_URL });
     }
     if (url.pathname.startsWith('/kiosk/v1/')) {
       await delay(60 + Math.random() * 140);

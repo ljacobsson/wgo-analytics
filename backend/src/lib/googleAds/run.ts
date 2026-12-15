@@ -45,7 +45,7 @@ export async function runPlan(pid: string, id: string, deps: Deps = DEFAULT_DEPS
   const started = await execute(`UPDATE google_ads_plans SET status = 'running', started_at = now() WHERE project_id = $1 AND id = $2 AND status = 'queued'`, [pid, id]);
   if (!started) return;
   const t0 = Date.now();
-  const cfg = await effectiveConfig();
+  const cfg = await effectiveConfig(pid);
   const steps: FixStep[] = [];
   const usage: Usage = { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheWriteInputTokens: 0 };
   const cancel = new AbortController();

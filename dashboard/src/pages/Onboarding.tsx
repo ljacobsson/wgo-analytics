@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { ArrowRight, Check, Radio, Rocket } from 'lucide-react';
 import { useCreateProject } from '../api/hooks';
+import { useCreateProjectIn, useWorkspaces, workspacesMode } from '../api/workspaces';
 import type { Project } from '../api/contract';
 import { LogoLockup } from '../ui/Logo';
 import { Button, Card } from '../ui/kit';
@@ -30,9 +31,20 @@ function Waiting({ onDone }: { project: Project; onDone: () => void }) {
   );
 }
 
-export function Onboarding({ first, onBack, project, setProject, onDone }: { first: boolean; onBack?: () => void; project: Project | null; setProject: (p: Project | null) => void; onDone: (p: Project) => void }) {
+export function Onboarding({ first, onBack, project, setProject, onDone, workspaceId }: { first: boolean; onBack?: () => void; project: Project | null; setProject: (p: Project | null) => void; onDone: (p: Project) => void; workspaceId?: string | null }) {
   const [name, setName] = useState('');
-  const create = useCreateProject();
+  const plain = useCreateProject();
+  const inWorkspace = useCreateProjectIn();
+  // Workspaces mode: the project goes into a workspace the caller administers (?w=, else the first one)
+  const ws = workspacesMode();
+  const mine = useWorkspaces().filter((w) => w.role !== 'member');
+  const [wid, setWid] = useState(() => mine.find((w) => w.id === workspaceId)?.id ?? mine[0]?.id ?? '');
+  const create = ws ? inWorkspace : plain;
+  const submit = () => {
+    if (!name.trim()) return;
+    if (ws) inWorkspace.mutate({ name: name.trim(), workspaceId: wid || undefined }, { onSuccess: setProject });
+    else plain.mutate(name.trim(), { onSuccess: setProject });
+  };
   return (
     <div className="bg-atmos min-h-full overflow-y-auto">
       <div className="mx-auto max-w-[720px] px-6 py-14">
@@ -43,11 +55,20 @@ export function Onboarding({ first, onBack, project, setProject, onDone }: { fir
             <div className="mb-5 inline-grid h-12 w-12 place-items-center rounded-2xl grad-bg text-white"><Rocket size={22} /></div>
             <h1 className="text-[30px] font-semibold tracking-tight">{first ? <>Create your <span className="grad-text">first project</span></> : 'Create a new project'}</h1>
             <p className="mt-2 text-[14px] text-muted">A project is one site or app. You will get a write key and ready-to-paste snippets in a moment.</p>
-            <form className="mt-8 flex gap-3" onSubmit={(e) => { e.preventDefault(); if (name.trim()) create.mutate(name.trim(), { onSuccess: setProject }); }}>
+            {ws && !mine.length ? (
+              <p className="mt-8 text-[13.5px] text-muted">Only a workspace’s owners and admins add projects to it. Ask one of them, or <a className="text-accent hover:underline" href="#/projects">go back</a>.</p>
+            ) : <>
+            {ws && mine.length > 1 && (
+              <label className="mt-8 block text-[12.5px] text-muted">In workspace
+                <select className="field mt-1.5 !w-72" value={wid} onChange={(e) => setWid(e.target.value)}>{mine.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}</select>
+              </label>
+            )}
+            <form className={`${ws && mine.length > 1 ? 'mt-4' : 'mt-8'} flex gap-3`} onSubmit={(e) => { e.preventDefault(); submit(); }}>
               <input autoFocus className="field !py-2.5 text-[14px]" placeholder="e.g. Acme storefront" value={name} onChange={(e) => setName(e.target.value)} />
               <Button variant="primary" className="!px-5" disabled={!name.trim() || create.isPending}>{create.isPending ? 'Creating…' : 'Create project'}</Button>
             </form>
             {create.isError && <p className="mt-3 text-[13px] text-bad">{(create.error as Error).message}</p>}
+            </>}
           </div>
         ) : (
           <LiveProvider pid={project.id}>

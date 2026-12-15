@@ -1,6 +1,8 @@
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { api, ApiError } from './client';
 import { isDemo } from '../lib/demo';
+import { useContext } from 'react';
+import { ProjectCtx } from '../lib/project';
 import type {
   Device, DeviceCreated, Kiosk, KioskConfig,
   AiProviderId, AiProviderInput, AiProviderTest, AiSearchInstall, AiTrafficReport, BreakdownRow, ClickRow, ErrorGroup, EventsResponse, GeoResponse, HttpErrorGroup, LogsResponse, Me, Member, MetricInfo,
@@ -946,8 +948,18 @@ export const useFixTarget = (pid: string, t: Extract<FixTarget, { kind: 'span' |
 
 // ---------- install-wide switches (admins turn them on in the dashboard) ----------
 const NO_FEATURES: InstallFeatures = { fixAgent: false, mcp: false, slackApp: false, siteReview: false, googleAds: false, aiSearch: false };
-/** What admins turned on for the whole install. */
-export const useFeatures = (): InstallFeatures => useMe().data?.features ?? NO_FEATURES;
+/**
+ * What admins turned on for the whole install. In Workspaces mode, inside a project: also what its workspace's limits
+ * allow (Workspace.features).
+ */
+export function useFeatures(): InstallFeatures {
+  const me = useMe().data;
+  const wid = useContext(ProjectCtx)?.project?.workspaceId;
+  const f = me?.features ?? NO_FEATURES;
+  const w = wid ? me?.workspaces?.find((x) => x.id === wid) : undefined;
+  if (!w) return f;
+  return { ...f, fixAgent: f.fixAgent && w.features.fixAgent, siteReview: f.siteReview && w.features.siteReview, googleAds: f.googleAds && w.features.googleAds, aiSearch: f.aiSearch && w.features.aiSearch };
+}
 export const useInstall = (enabled = true) =>
   useQuery({ queryKey: ['install'] as const, queryFn: () => api<InstallSettings>('/api/install'), enabled, staleTime: 30_000, retry: false });
 function useInstallMutation<T>(fn: (b: T) => Promise<InstallSettings>) {
@@ -963,23 +975,29 @@ export const useDeleteSlackApp = () => useInstallMutation((_: void) => api<Insta
 
 // ---------- AI search (admins: the switch, provider keys and budgets) ----------
 const AI_INSTALL = '/api/install/ai-search';
-export const useAiSearchInstall = (enabled = true) =>
-  useQuery({ queryKey: ['ai-search-install'] as const, queryFn: () => api<AiSearchInstall>(AI_INSTALL), enabled, staleTime: 30_000, retry: false });
-function useAiInstallMutation<T>(fn: (b: T) => Promise<AiSearchInstall>) {
+/** The install's AI search providers (admins), or a workspace's (`wid`, Workspaces mode: its owners and admins). */
+const aiInstall = (wid?: string) => (wid ? `/api/workspaces/${wid}/ai-search` : AI_INSTALL);
+const aiInstallKey = (wid?: string) => (wid ? ['ai-search-install', wid] as const : ['ai-search-install'] as const);
+export const useAiSearchInstall = (enabled = true, wid?: string) =>
+  useQuery({ queryKey: aiInstallKey(wid), queryFn: () => api<AiSearchInstall>(aiInstall(wid)), enabled, staleTime: 30_000, retry: false });
+function useAiInstallMutation<T>(fn: (b: T) => Promise<AiSearchInstall>, wid?: string) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: fn,
-    onSuccess: (d) => { qc.setQueryData(['ai-search-install'], d); void qc.invalidateQueries({ queryKey: keys.me }); },
+    onSuccess: (d) => {
+      qc.setQueryData(aiInstallKey(wid), d); void qc.invalidateQueries({ queryKey: keys.me });
+      if (wid) void qc.invalidateQueries({ queryKey: ['workspace-ai', wid] });
+    },
   });
 }
 export const useSetAiSearch = () => useAiInstallMutation((enabled: boolean) => api<AiSearchInstall>(AI_INSTALL, { method: 'PATCH', body: { enabled } }));
-export const useSaveAiProvider = () =>
-  useAiInstallMutation(({ provider, input }: { provider: AiProviderId; input: AiProviderInput }) => api<AiSearchInstall>(`${AI_INSTALL}/providers/${provider}`, { method: 'PUT', body: input }));
-export const useDeleteAiProvider = () => useAiInstallMutation((provider: AiProviderId) => api<AiSearchInstall>(`${AI_INSTALL}/providers/${provider}`, { method: 'DELETE' }));
-export const useTestAiProvider = () =>
+export const useSaveAiProvider = (wid?: string) =>
+  useAiInstallMutation(({ provider, input }: { provider: AiProviderId; input: AiProviderInput }) => api<AiSearchInstall>(`${aiInstall(wid)}/providers/${provider}`, { method: 'PUT', body: input }), wid);
+export const useDeleteAiProvider = (wid?: string) => useAiInstallMutation((provider: AiProviderId) => api<AiSearchInstall>(`${aiInstall(wid)}/providers/${provider}`, { method: 'DELETE' }), wid);
+export const useTestAiProvider = (wid?: string) =>
   useMutation({
     mutationFn: ({ provider, ...body }: { provider: AiProviderId; apiKey?: string; useGithubAgentKey?: boolean }) =>
-      api<AiProviderTest>(`${AI_INSTALL}/providers/${provider}/test`, { method: 'POST', body }),
+      api<AiProviderTest>(`${aiInstall(wid)}/providers/${provider}/test`, { method: 'POST', body }),
   });
 
 // ---------- AI search (a project's settings, questions, runs and what the answers say) ----------

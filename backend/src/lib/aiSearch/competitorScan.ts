@@ -127,7 +127,7 @@ export async function runCompetitorScan(pid: string, runId: string, deps: Deps =
     `SELECT name, aliases, domains FROM ai_search_competitor_suggestions WHERE project_id = $1 AND status <> 'open'`, [pid]))
     .map((r): Named => ({ name: r.name, aliases: r.aliases ?? [], domains: r.domains ?? [] }));
 
-  const cfg = await effectiveConfig();
+  const cfg = await effectiveConfig(pid);
   const per = estimateCost(cfg.modelId, SCAN_ESTIMATE) ?? 0;
   const month = monthOf(Date.now());
   if (per && !(await reserveProjectUsd(pid, per, Date.now()))) {

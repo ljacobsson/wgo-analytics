@@ -1349,4 +1349,38 @@ export const SCHEMA_STATEMENTS: string[] = [
   `ALTER TABLE demo_shares ADD COLUMN IF NOT EXISTS card_png text`,
   `CREATE INDEX ASYNC IF NOT EXISTS demo_shares_id_idx ON demo_shares (id)`,
   `ALTER TABLE demo_runs ADD COLUMN IF NOT EXISTS screenshot text`,
+  // Workspaces mode (lib/tenancy.ts, lib/workspaces.ts): a team's projects and people. `limits` (WorkspaceLimits,
+  // null = none) is set by the platform's admins or a billing service through the platform API; `usage` is this
+  // month's volume (lib/limits.ts); `billing` is what that service wants shown (plan name, status), opaque to WGO.
+  `CREATE TABLE IF NOT EXISTS workspaces (
+     id uuid PRIMARY KEY,
+     name text NOT NULL,
+     limits jsonb,
+     usage jsonb,
+     paused_reason text,
+     billing jsonb,
+     created_by text NOT NULL,
+     created_at timestamptz NOT NULL DEFAULT now()
+   )`,
+  `CREATE TABLE IF NOT EXISTS workspace_members (
+     workspace_id uuid NOT NULL,
+     email text NOT NULL,
+     role text NOT NULL,
+     created_at timestamptz NOT NULL DEFAULT now(),
+     PRIMARY KEY (workspace_id, email)
+   )`,
+  `CREATE INDEX ASYNC IF NOT EXISTS workspace_members_email_idx ON workspace_members (email)`,
+  `CREATE TABLE IF NOT EXISTS workspace_invites (
+     id uuid PRIMARY KEY,
+     workspace_id uuid NOT NULL,
+     email text NOT NULL,
+     role text NOT NULL,
+     invited_by text NOT NULL,
+     created_at timestamptz NOT NULL DEFAULT now(),
+     expires_at timestamptz NOT NULL
+   )`,
+  `CREATE INDEX ASYNC IF NOT EXISTS workspace_invites_email_idx ON workspace_invites (email)`,
+  `CREATE INDEX ASYNC IF NOT EXISTS workspace_invites_workspace_idx ON workspace_invites (workspace_id)`,
+  `ALTER TABLE projects ADD COLUMN IF NOT EXISTS workspace_id uuid`,
+  `CREATE INDEX ASYNC IF NOT EXISTS projects_workspace_idx ON projects (workspace_id)`,
 ];

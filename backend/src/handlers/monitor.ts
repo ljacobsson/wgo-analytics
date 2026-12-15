@@ -5,6 +5,7 @@ import { sweep as aiSearchSweep } from '../lib/aiSearch/runs';
 import { sweepDeployments } from '../lib/deployments';
 import { autoSweep, sweepPrStates } from '../lib/fixes';
 import { runMonitor } from '../lib/monitor';
+import { sweepUsage } from '../lib/limits';
 import { sweep as siteReviewSweep } from '../lib/siteReviews';
 
 /**
@@ -35,6 +36,8 @@ export async function handler(): Promise<object> {
     dispatchOpportunityChecks().catch((err) => console.warn(JSON.stringify({ msg: 'handing over ai search opportunity checks failed', error: String(err) }))),
     // the businesses in the latest finished AI search run's answers that aren't named as competitors yet
     dispatchCompetitorScans().catch((err) => console.warn(JSON.stringify({ msg: 'handing over ai search competitor scans failed', error: String(err) }))),
+    // Workspaces mode: each workspace's volume this month, its limit warnings and pauses (every 15 minutes)
+    sweepUsage().catch((err) => console.warn(JSON.stringify({ msg: 'workspace usage sweep failed', error: String(err) }))),
   ]);
   if (result.evaluated || result.failed || fixes.started) console.log(JSON.stringify({ ...result, fixRunsStarted: fixes.started }));
   return { ...result, fixRunsStarted: fixes.started };

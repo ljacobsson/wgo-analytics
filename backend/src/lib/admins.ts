@@ -1,5 +1,6 @@
 import { query } from './db';
 import { HttpError } from './http';
+import { workspacesOn } from './tenancy';
 
 /**
  * Admins see what the whole install costs and manage cost budgets (which can stop every project collecting data).
@@ -15,6 +16,8 @@ export async function isAdmin(email: string): Promise<boolean> {
   const listed = adminEmails();
   const me = email.trim().toLowerCase();
   if (listed.length) return listed.includes(me);
+  // Workspaces mode: the oldest project is some customer's, so its owners are nobody's admins (the template requires AdminEmails)
+  if (workspacesOn()) return false;
   const rows = await query<{ email: string }>(
     `SELECT m.email FROM project_members m
       WHERE m.role = 'owner' AND m.project_id = (SELECT id FROM projects ORDER BY created_at, id LIMIT 1)`,

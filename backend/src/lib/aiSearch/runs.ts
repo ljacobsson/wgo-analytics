@@ -14,10 +14,11 @@ import { isUuid } from '../projects';
 import { lastSlot } from '../siteReviews';
 import { chargeOf } from './budget';
 import { reservation } from './cost';
-import { monthOf, providerRows, providerUsable, usedThisMonth, type ProviderRow } from './install';
+import { monthOf, providerRows, providerScopeOf, providerUsable, usedThisMonth, type ProviderRow } from './install';
 import { enqueueRunClassification } from './analysis';
 import { promptRows, type PromptRow } from './prompts';
 import { isProviderId } from './providers';
+import { requireFeature } from '../limits';
 
 /**
  * Runs: one scheduled slot or one Run now asks every chosen prompt of every enabled provider model in the project's
@@ -54,7 +55,7 @@ async function plan(pid: string, promptIds: string[] | undefined, now: number): 
   const [[settings], prompts, rows] = await Promise.all([
     query<SettingsRow>('SELECT enabled, brand, providers, project_cap_usd, month, month_spent_usd FROM ai_search_settings WHERE project_id = $1', [pid]),
     promptRows(pid),
-    providerRows(),
+    providerScopeOf(pid).then(providerRows),
   ]);
   let chosen = prompts.filter((p) => p.enabled);
   if (promptIds) {
@@ -109,6 +110,7 @@ export async function startRun(
   pid: string, by: string | null, trigger: AiSearchRun['trigger'], opts: { promptIds?: unknown; slot?: number } = {}, now = Date.now(),
 ): Promise<AiSearchRun> {
   if (!(await aiSearchOn())) throw new HttpError(409, 'AI search is off for this WGO: an admin turns it on');
+  await requireFeature(pid, 'aiSearch');
   const p = await plan(pid, parseIds(opts.promptIds), now);
   if (!p.settings?.enabled) throw new HttpError(409, 'AI search is off for this project: turn it on in its settings');
   if (await collectionPaused(pid)) throw new HttpError(409, 'A cost budget stopped this project, so AI search doesn’t run either');

@@ -7,6 +7,9 @@ import { appRow, fixAgentEnabled } from './github';
 import { setSetting, siteReviewOn } from './installSettings';
 import { HttpError } from './http';
 import { listProjects } from './projects';
+import { workspacesOn } from './tenancy';
+import { workspaceOfProject } from './workspaceAccess';
+import { workspaceKey, workspaceKeyInfo } from './workspaceKeys';
 
 /**
  * Which model the GitHub Agent uses, for every project: Claude on Amazon Bedrock in this AWS account (the default), or
@@ -15,6 +18,10 @@ import { listProjects } from './projects';
  *
  * The Claude API key is kept in Secrets Manager (FIX_SECRET_NAME), readable by the agent's function only; the API
  * can write and delete it but never returns it. Only its last 4 characters are stored in DSQL, for display.
+ *
+ * In Workspaces mode (lib/tenancy.ts) each workspace has its own: always the Claude API with the workspace's own key
+ * (lib/workspaceKeys.ts), its model and effort in the fix_agent_config row `ws:<workspace id>`. Bedrock, which bills
+ * the platform's AWS account, is never used then.
  */
 
 export const MODELS: FixModelOption[] = [
@@ -27,7 +34,25 @@ export const MODELS: FixModelOption[] = [
 
 const MODEL_ID = /^[A-Za-z0-9._:\/-]{3,120}$/;
 
-export interface EffectiveConfig { provider: FixProvider; modelId: string; effort: FixEffort | null }
+/** `scope`: whose settings and key (configScope); absent: the install's. */
+export interface EffectiveConfig { provider: FixProvider; modelId: string; effort: FixEffort | null; scope?: string }
+
+const INSTALL = 'config';
+/** The Claude API models a workspace can pick (Workspaces mode has no Bedrock). */
+export const WORKSPACE_MODELS = MODELS.filter((m) => m.provider === 'anthropic');
+
+/**
+ * Whose model settings and Claude key project `projectId`'s AI features use: the install's, or in Workspaces mode its
+ * workspace's (`ws:<id>`; `ws:none` for a project without one, which has no key and so can't run AI features).
+ */
+export async function configScope(projectId: string | null): Promise<string> {
+  if (!workspacesOn()) return INSTALL;
+  const wid = projectId ? await workspaceOfProject(projectId) : null;
+  return `ws:${wid ?? 'none'}`;
+}
+
+/** The workspace of a `ws:<id>` scope. */
+const workspaceOfScope = (scope: string): string | null => (scope.startsWith('ws:') && scope !== 'ws:none' ? scope.slice(3) : null);
 
 interface Row {
   provider: FixProvider;
@@ -41,8 +66,8 @@ interface Row {
   updated_at: Date;
 }
 
-async function row(): Promise<Row | null> {
-  return (await query<Row>(`SELECT * FROM fix_agent_config WHERE id = 'config'`))[0] ?? null;
+async function row(scope = INSTALL): Promise<Row | null> {
+  return (await query<Row>('SELECT * FROM fix_agent_config WHERE id = $1', [scope]))[0] ?? null;
 }
 
 function deployDefaults(): EffectiveConfig {
@@ -50,10 +75,23 @@ function deployDefaults(): EffectiveConfig {
   return { provider: 'bedrock', modelId: process.env.FIX_MODEL_ID || MODELS[0].modelId, effort: e && FIX_EFFORTS.includes(e) ? e : 'high' };
 }
 
-/** What runs use now. */
-export async function effectiveConfig(): Promise<EffectiveConfig> {
-  const r = await row();
-  return r ? { provider: r.provider, modelId: r.model_id, effort: r.effort } : deployDefaults();
+/** What AI features of project `projectId` use now (null: the install's settings, e.g. outside any project). */
+export async function effectiveConfig(projectId: string | null): Promise<EffectiveConfig> {
+  const scope = await configScope(projectId);
+  const r = await row(scope);
+  if (scope === INSTALL) return r ? { provider: r.provider, modelId: r.model_id, effort: r.effort } : deployDefaults();
+  return { provider: 'anthropic', modelId: r?.provider === 'anthropic' ? r.model_id : WORKSPACE_MODELS[0].modelId, effort: r?.effort ?? 'high', scope };
+}
+
+/** A workspace's model settings row (lib/workspaceAi.ts), and saving them. */
+export const workspaceModelRow = (wid: string) => row(`ws:${wid}`);
+export async function saveWorkspaceModel(wid: string, modelId: string, effort: FixEffort, by: string): Promise<void> {
+  await query(
+    `INSERT INTO fix_agent_config (id, provider, model_id, effort, updated_by, updated_at) VALUES ($1, 'anthropic', $2, $3, $4, now())
+     ON CONFLICT (id) DO UPDATE SET provider = EXCLUDED.provider, model_id = EXCLUDED.model_id, effort = EXCLUDED.effort,
+       updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at`,
+    [`ws:${wid}`, modelId, effort, by],
+  );
 }
 
 export function modelLabel(provider: FixProvider, modelId: string): string {
@@ -76,8 +114,15 @@ let sm: SecretsManagerClient | undefined;
 const secretName = () => process.env.FIX_SECRET_NAME || null;
 let keyCache: { key: string | null; exp: number } | null = null;
 
-/** The saved Claude API key (the agent; the API too, to copy it to AI search: fresh, skipping the cache). */
-export async function apiKey(fresh = false): Promise<string | null> {
+/**
+ * The saved Claude API key (the agent; the API too, to copy it to AI search: fresh, skipping the cache), of `scope`:
+ * the install's, or a workspace's. In Workspaces mode only a workspace's: the install's key is never used there.
+ */
+export async function apiKey(fresh = false, scope = INSTALL): Promise<string | null> {
+  if (workspacesOn() || scope !== INSTALL) {
+    const wid = workspaceOfScope(scope);
+    return wid ? workspaceKey(wid, 'anthropic') : null;
+  }
   if (!fresh && keyCache && keyCache.exp > Date.now()) return keyCache.key;
   let key: string | null = null;
   const name = secretName();
@@ -95,8 +140,12 @@ export async function apiKey(fresh = false): Promise<string | null> {
   return key;
 }
 
-/** The last 4 characters of the saved Claude API key, or null. */
-export async function apiKeyHint(): Promise<string | null> {
+/** The last 4 characters of the saved Claude API key of `scope`, or null. */
+export async function apiKeyHint(scope = INSTALL): Promise<string | null> {
+  if (workspacesOn() || scope !== INSTALL) {
+    const wid = workspaceOfScope(scope);
+    return wid ? (await workspaceKeyInfo(wid)).anthropic?.hint ?? null : null;
+  }
   return (await row())?.key_hint ?? null;
 }
 

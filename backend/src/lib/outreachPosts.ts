@@ -18,6 +18,7 @@ import { isUuid } from './projects';
 import { siteOrigin } from './siteReviews';
 import { contextFor } from './companyContext';
 import { CONTEXT_RULE } from './companyContext/format';
+import { requireFeature } from './limits';
 
 /**
  * Suggested posts. The agents' model (lib/fixConfig.ts) reads topics a post can speak to: the project's open AI search
@@ -301,7 +302,7 @@ export const live = (r: BatchRow, now: number) => (r.status === 'queued' || r.st
 
 export async function toBatch(r: BatchRow, now = Date.now()): Promise<OutreachBatch> {
   const stale = (r.status === 'queued' || r.status === 'running') && !live(r, now);
-  const cfg = await effectiveConfig();
+  const cfg = await effectiveConfig(r.project_id);
   return {
     id: r.id, kind: r.kind ?? 'findings', status: stale ? 'failed' : r.status, trigger: r.trigger === 'auto' ? 'auto' : 'manual', requestedBy: r.requested_by,
     brief: r.brief, angles: r.angles, model: r.model_id ? modelLabel(cfg.provider, r.model_id) : null,
@@ -362,7 +363,8 @@ export async function startInsertedBatch(pid: string, id: string, now = Date.now
 }
 
 export async function insertBatch(pid: string, b: { email: string | null; trigger: 'manual' | 'auto'; kind: OutreachBatchKind; findingIds?: string[]; topics?: Topic[]; channels: BufferChannelRow[]; brief?: OutreachBrief }, now: number): Promise<string> {
-  const cfg = await effectiveConfig();
+  await requireFeature(pid, 'outreach');
+  const cfg = await effectiveConfig(pid);
   const id = randomUUID();
   await execute(
     `INSERT INTO outreach_batches (project_id, id, status, trigger, kind, requested_by, model_id, finding_ids, channels, brief, created_at, topics)
@@ -533,7 +535,7 @@ export async function runBatch(pid: string, id: string, deps: Deps = DEFAULT_DEP
   const started = await execute(`UPDATE outreach_batches SET status = 'running' WHERE project_id = $1 AND id = $2 AND status = 'queued'`, [pid, id]);
   if (!started) return;
   const row = await batchRow(pid, id);
-  const cfg = await effectiveConfig();
+  const cfg = await effectiveConfig(pid);
   const usage = newUsage();
   try {
     const kind = row.kind ?? 'findings';
@@ -636,7 +638,7 @@ const DrawingSchema = z.object({ svg: z.string().describe('The SVG markup'), alt
 
 /** For an owner's "draw …" (in the image's background job): the model draws it for the post. Usage is logged. */
 export async function writeDrawing(pid: string, id: string, ask: string, deps: Deps = DEFAULT_DEPS): Promise<{ svg: string; alt: string }> {
-  const [r, s, settings, cfg] = await Promise.all([postRow(pid, id), aiSettings(pid), outreachSettings(pid), effectiveConfig()]);
+  const [r, s, settings, cfg] = await Promise.all([postRow(pid, id), aiSettings(pid), outreachSettings(pid), effectiveConfig(pid)]);
   const company = await contextFor(pid, 'image', { paths: r.finding_path ? [r.finding_path] : [], text: [r.text, ask] });
   const rival = rivalPattern([...s.competitors.flatMap((c) => [c.name, ...c.aliases]), ...company.competitorNames].filter((n) => n.trim().length >= 3));
   const usage = newUsage();
@@ -701,7 +703,7 @@ export async function getState(pid: string, now = Date.now()): Promise<OutreachP
     query<PostRow>(
       `SELECT * FROM outreach_posts WHERE project_id = $1 AND (status IN ('open', 'sending') OR updated_at > $2) ORDER BY created_at DESC, suggestion_id, channel_name LIMIT 300`,
       [pid, new Date(now - REPEAT_DAYS * DAY)]),
-    eligible(pid, now), effectiveConfig(),
+    eligible(pid, now), effectiveConfig(pid),
   ]);
   let channels = 0;
   try { channels = textChannels((await chosenChannels(pid)).channels).length; } catch { /* not connected, or Buffer refused: Settings shows why */ }

@@ -73,7 +73,7 @@ export async function listCompetitorCrawls(pid: string, now = Date.now()): Promi
   const [[s], rows, cfg] = await Promise.all([
     query<Pick<SettingsRow, 'competitors'>>('SELECT competitors FROM ai_search_settings WHERE project_id = $1', [pid]),
     query<Row>('SELECT * FROM ai_search_competitor_crawls WHERE project_id = $1 ORDER BY created_at DESC LIMIT 200', [pid]),
-    effectiveConfig(),
+    effectiveConfig(pid),
   ]);
   const ids = new Set((s?.competitors ?? []).map((c) => c.id));
   const latestOf = new Map<string, Row>();
@@ -245,7 +245,7 @@ async function crawl(pid: string, id: string, deps: Deps): Promise<void> {
   const loaded = (b: boolean) => ordered.filter((p) => p.signals && p.text && planned.find((x) => x.ref === p.ref)!.brand === b);
   if (!loaded(false).length) return finish(pid, id, 'failed', result, null, 'Couldn’t load any of their cited pages');
 
-  const cfg = await effectiveConfig();
+  const cfg = await effectiveConfig(pid);
   const per = estimateCost(cfg.modelId, CRAWL_ESTIMATE) ?? 0;
   const month = monthOf(Date.now());
   if (per && !(await reserveProjectUsd(pid, per, Date.now()))) {

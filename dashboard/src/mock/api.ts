@@ -31,6 +31,7 @@ import * as LH from './lighthouse';
 import { aiTraffic } from './aiTraffic';
 import * as AIS from './aiSearchInstall';
 import * as AIP from './aiSearch';
+import * as WSM from './workspaces';
 
 interface Db { budgets?: Budget[]; suppressions?: Record<string, ErrorSuppression[]>; projects: Project[]; members: Record<string, Member[]>; devices?: Device[]; triggers?: Record<string, Trigger[]>; integrations?: Record<string, SlackIntegration[]>; kiosks?: Record<string, Kiosk[]>; views?: Record<string, SavedView[]>; goals?: Record<string, Goal[]>; clickAliases?: Record<string, ClickAlias[]>; uptime?: Record<string, UP.MockCheck[]>; recordingSettings?: Record<string, RecordingSettings>; destinations?: MockDestination[] }
 /** A saved destination: a project's (projectId) or an account's (owner). Slack channels note their workspace. */
@@ -124,7 +125,20 @@ export function handleApi(method: string, url: URL, body: unknown, email: string
   const limit = Number(qp('limit') ?? 100);
 
   // ?mock_nonadmin: sign in as someone who isn't an admin (no Costs page)
-  if (parts[0] === 'me') return { email, projects: db.projects, admin: !new URLSearchParams(location.search).has('mock_nonadmin'), features: FIX.features() };
+  if (parts[0] === 'me') {
+    const me = { email, projects: db.projects, admin: !new URLSearchParams(location.search).has('mock_nonadmin'), features: FIX.features() };
+    return WSM.mockWorkspacesOn() ? { ...me, ...WSM.workspaceMe(email, db.projects) } : me;
+  }
+  // ?mock_workspaces: Workspaces mode (mock/workspaces.ts)
+  if (WSM.mockWorkspacesOn() && (parts[0] === 'workspaces' || parts[0] === 'invites' || (parts[0] === 'install' && (parts[1] === 'workspaces' || parts[1] === 'workspace-defaults')))) {
+    try {
+      if (parts[0] === 'workspaces' && parts[2] === 'ai-search') return AIS.aiSearchInstallApi(method, ['install', 'ai-search', ...parts.slice(3)], body, email, true);
+      return parts[0] === 'install' ? WSM.platformApi(method, parts, body, email, db.projects) : WSM.workspacesApi(method, parts, body, email, db.projects);
+    } catch (e) {
+      if (e instanceof WSM.WorkspaceMockError || e instanceof AIS.AiInstallMockError) throw new MockHttpError(e.status, e.message);
+      throw e;
+    }
+  }
   if (parts[0] === 'install' && parts[1] === 'google-ads') {
     try {
       return ADS.adsAppApi(method, body, !new URLSearchParams(location.search).has('mock_nonadmin'));
@@ -216,8 +230,14 @@ export function handleApi(method: string, url: URL, body: unknown, email: string
   }
   if (parts[0] !== 'projects') throw new MockHttpError(404, 'Not found');
   if (parts.length === 1 && method === 'POST') {
+    let wid: string | undefined;
+    if (WSM.mockWorkspacesOn()) {
+      try { wid = WSM.placeNewProject(email, db.projects, body as { workspaceId?: string }); } catch (e) { if (e instanceof WSM.WorkspaceMockError) throw new MockHttpError(e.status, e.message); throw e; }
+    }
     const p: Project = { id: 'prj_' + hex(8, Date.now()), name: String((body as { name: string }).name), writeKey: newKey(), role: 'owner', createdAt: new Date().toISOString(), retention: { ...RETENTION }, devTraffic: { ...DEV_TRAFFIC } };
-    db.projects.push(p); db.members[p.id] = [{ email, role: 'owner', createdAt: p.createdAt }]; save(db); return p;
+    db.projects.push(p); db.members[p.id] = wid ? [] : [{ email, role: 'owner', createdAt: p.createdAt }]; save(db);
+    if (wid) { WSM.setProjectWorkspace(email, p.id, wid); return { ...p, workspaceId: wid }; }
+    return p;
   }
   const pid = parts[1];
   const project = db.projects.find((p) => p.id === pid);

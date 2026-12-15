@@ -8,7 +8,7 @@ import { query } from './db';
  * this table.
  */
 
-export type SettingKey = 'fix_agent' | 'site_review' | 'mcp' | 'slack_app' | 'google_app' | 'ai_search';
+export type SettingKey = 'fix_agent' | 'site_review' | 'mcp' | 'slack_app' | 'google_app' | 'ai_search' | 'workspace_defaults';
 export interface McpSetting { enabled: boolean; userPoolId?: string; scopes?: string[] }
 export interface SlackAppSetting { clientId: string }
 

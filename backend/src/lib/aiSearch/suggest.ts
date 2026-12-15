@@ -230,7 +230,7 @@ const num = (v: string | number | null) => (v == null ? null : Number(v));
 
 async function toBatch(r: BatchRow, now = Date.now()): Promise<AiSuggestionBatch> {
   const stale = (r.status === 'queued' || r.status === 'running') && !live(r, now);
-  const cfg = await effectiveConfig();
+  const cfg = await effectiveConfig(r.project_id);
   return {
     id: r.id, status: stale ? 'failed' : r.status, requestedBy: r.requested_by, createdAt: r.created_at.toISOString(), finishedAt: r.finished_at?.toISOString() ?? null,
     model: r.model_id ? modelLabel(cfg.provider, r.model_id) : null,
@@ -249,7 +249,7 @@ async function batchRow(pid: string, id: string): Promise<BatchRow> {
 /** GET …/ai-search/suggestions[?inputs=1] (members): the latest batch, and what a new one would cost and read. */
 export async function getState(pid: string, q: Record<string, string | undefined> = {}, now = Date.now()): Promise<AiSuggestionState> {
   const [r] = await query<BatchRow>('SELECT * FROM ai_search_suggestions WHERE project_id = $1 ORDER BY created_at DESC LIMIT 1', [pid]);
-  const cfg = await effectiveConfig();
+  const cfg = await effectiveConfig(pid);
   return {
     latest: r ? await toBatch(r, now) : null,
     model: modelLabel(cfg.provider, cfg.modelId),
@@ -268,7 +268,7 @@ export async function startSuggestions(pid: string, email: string, body: { count
   const recent = await query<BatchRow>('SELECT * FROM ai_search_suggestions WHERE project_id = $1 AND created_at > $2', [pid, new Date(now - DAY)]);
   if (recent.some((r) => live(r, now))) throw new HttpError(409, 'Questions are being suggested already');
   if (recent.length >= MAX_PER_DAY) throw new HttpError(429, `At most ${MAX_PER_DAY} batches of suggestions a day. Try again tomorrow`);
-  const cfg = await effectiveConfig();
+  const cfg = await effectiveConfig(pid);
   const reserve = estimateCost(cfg.modelId, ESTIMATE) ?? 0;
   if (reserve && !(await reserveProjectUsd(pid, reserve, now))) {
     throw new HttpError(402, `This would go over the project’s monthly cap ($${s.usage.spentUsd.toFixed(2)} of $${s.usage.capUsd?.toFixed(2)} used). Raise it in Setup, or wait for next month`);
@@ -309,7 +309,7 @@ export async function runSuggestions(pid: string, id: string, deps: Deps = DEFAU
   const started = await execute(`UPDATE ai_search_suggestions SET status = 'running' WHERE project_id = $1 AND id = $2 AND status = 'queued'`, [pid, id]);
   if (!started) return;
   const row = await batchRow(pid, id);
-  const cfg = await effectiveConfig();
+  const cfg = await effectiveConfig(pid);
   const usage: Usage = { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheWriteInputTokens: 0 };
   /** the agent's usage covers all its invocations so far: each result's replaces the one before */
   const setUsage = (u?: Partial<Usage>) => {

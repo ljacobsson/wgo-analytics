@@ -5,12 +5,19 @@ import { query } from '../db';
 import { apiKey as githubAgentKey, apiKeyHint as githubAgentKeyHint } from '../fixConfig';
 import { HttpError } from '../http';
 import { aiSearchOn, getSecret, putSecret, setSetting } from '../installSettings';
+import { workspacesOn } from '../tenancy';
+import { requireWorkspace, workspaceOfProject } from '../workspaceAccess';
+import { setWorkspaceKey, workspaceKey, workspaceKeyInfo } from '../workspaceKeys';
 import { builtinPrices, isProviderId, providerInfo, providerModule, ProviderError } from './providers';
 import { redactSecrets } from './redact';
 
 /**
  * AI search for the whole install (admins): the switch, and per provider the API key (Secrets Manager, never returned:
  * only its last 4 characters), the models projects may use with their prices, and the required monthly budget.
+ *
+ * In Workspaces mode (lib/tenancy.ts) each workspace has its own, with its own keys (lib/workspaceKeys.ts), managed by
+ * its owners and admins: rows of ai_search_providers named `<workspace id>/<provider>` (the install's are named by
+ * provider), so the budget ledger (budget.ts) works the same for both.
  */
 
 export const DEFAULT_ALERT_AT = [0.5, 0.8, 1];
@@ -22,8 +29,26 @@ export const secretName = (p: AiProviderId) => `ai-search/${p}`;
 /** The calendar month (UTC) budgets count in, YYYY-MM. */
 export const monthOf = (t: number) => new Date(t).toISOString().slice(0, 7);
 
+/** Whose providers: the install's (null), or a workspace's (its id). */
+export type ProviderScope = string | null;
+/** The ai_search_providers key of provider `p` of `ws`: its budget ledger. */
+export const ledgerKey = (ws: ProviderScope, p: string) => (ws ? `${ws}/${p}` : p);
+const NO_WORKSPACE = '00000000-0000-0000-0000-000000000000';
+
+/** Whose providers project `pid` asks: the install's, or in Workspaces mode its workspace's (none: an empty scope). */
+export async function providerScopeOf(pid: string): Promise<ProviderScope> {
+  if (!workspacesOn()) return null;
+  return (await workspaceOfProject(pid)) ?? NO_WORKSPACE;
+}
+
+/** The API key of provider `p` of `ws`. */
+export async function providerKey(ws: ProviderScope, p: AiProviderId): Promise<string | null> {
+  return ws ? workspaceKey(ws, p) : getSecret(secretName(p));
+}
+
 export interface ProviderRow {
-  provider: string;
+  provider: string; // the provider's id (AiProviderId)
+  ledger: string; // its row's key: the provider's id, or `<workspace id>/<provider>` (ledgerKey)
   enabled: boolean;
   models: Array<{ id: string; prices: AiModelPrices | null }>;
   budget_unit: AiBudgetUnit;
@@ -41,8 +66,25 @@ export interface ProviderRow {
   updated_at: Date | null;
 }
 
-export async function providerRows(): Promise<ProviderRow[]> {
-  return query<ProviderRow>('SELECT * FROM ai_search_providers ORDER BY provider');
+type DbRow = Omit<ProviderRow, 'ledger'>;
+const fromDb = (r: DbRow): ProviderRow => ({ ...r, ledger: r.provider, provider: r.provider.slice(r.provider.lastIndexOf('/') + 1) });
+
+export async function providerRows(ws: ProviderScope = null): Promise<ProviderRow[]> {
+  const rows = ws
+    ? await query<DbRow>('SELECT * FROM ai_search_providers WHERE provider LIKE $1 ORDER BY provider', [`${ws}/%`])
+    : await query<DbRow>(`SELECT * FROM ai_search_providers WHERE provider NOT LIKE '%/%' ORDER BY provider`);
+  return rows.map(fromDb);
+}
+
+export async function providerRow(ws: ProviderScope, p: string): Promise<ProviderRow | undefined> {
+  const [r] = await query<DbRow>('SELECT * FROM ai_search_providers WHERE provider = $1', [ledgerKey(ws, p)]);
+  return r ? fromDb(r) : undefined;
+}
+
+/** The install's providers: its admins; a workspace's: its owners and admins. */
+async function access(email: string, ws: ProviderScope): Promise<void> {
+  if (ws) await requireWorkspace(email, ws, 'admin');
+  else await requireAdmin(email);
 }
 
 /** A model with the price WGO uses for it: the admin's, else WGO's list. */
@@ -63,7 +105,7 @@ function suspension(r: ProviderRow, now: number): AiProviderConfig['suspended'] 
   return { at: r.suspended_at.toISOString(), reason };
 }
 
-function toConfig(p: AiProviderId, r: ProviderRow | undefined, now: number, reserved = 0): AiProviderConfig {
+function toConfig(p: AiProviderId, r: ProviderRow | undefined, now: number, reserved = 0, wsKey?: AiProviderConfig['key']): AiProviderConfig {
   const label = providerInfo(p).label;
   const mod = providerModule(p);
   const listPrices = { checkedOn: mod.pricesCheckedOn, models: mod.prices };
@@ -72,7 +114,8 @@ function toConfig(p: AiProviderId, r: ProviderRow | undefined, now: number, rese
   }
   return {
     provider: p, label, configured: true, enabled: r.enabled,
-    key: r.key_hint && r.key_set_by && r.key_set_at ? { hint: r.key_hint, setBy: r.key_set_by, setAt: r.key_set_at.toISOString() } : null,
+    // a workspace's keys are its own (lib/workspaceKeys.ts), shared with its other AI features
+    key: wsKey !== undefined ? wsKey : r.key_hint && r.key_set_by && r.key_set_at ? { hint: r.key_hint, setBy: r.key_set_by, setAt: r.key_set_at.toISOString() } : null,
     models: (r.models ?? []).map((m) => modelOf(p, m)),
     listPrices,
     budget: { unit: r.budget_unit, limit: Number(r.budget_limit) },
@@ -89,23 +132,25 @@ function toConfig(p: AiProviderId, r: ProviderRow | undefined, now: number, rese
 /** Whether a provider can be asked now: configured, on, not suspended. */
 export const providerUsable = (r: ProviderRow, now = Date.now()) => r.enabled && !suspension(r, now);
 
-export async function getInstall(email: string, now = Date.now()): Promise<AiSearchInstall> {
-  await requireAdmin(email);
-  const [enabled, rows, reserved, agentHint] = await Promise.all([aiSearchOn(), providerRows(), reservedNow(), githubAgentKeyHint()]);
+export async function getInstall(email: string, now = Date.now(), ws: ProviderScope = null): Promise<AiSearchInstall> {
+  await access(email, ws);
+  const [enabled, rows, reserved, agentHint, wsKeys] = await Promise.all([
+    aiSearchOn(), providerRows(ws), reservedNow(ws), githubAgentKeyHint(ws ? `ws:${ws}` : undefined), ws ? workspaceKeyInfo(ws) : null,
+  ]);
   const by = new Map(rows.map((r) => [r.provider, r]));
   return {
-    enabled, providers: AI_PROVIDERS.map((p) => toConfig(p.id, by.get(p.id), now, reserved.get(p.id) ?? 0)),
+    enabled, providers: AI_PROVIDERS.map((p) => toConfig(p.id, by.get(p.id), now, reserved.get(p.id) ?? 0, wsKeys ? wsKeys[p.id] ?? null : undefined)),
     githubAgentKey: agentHint ? { hint: agentHint } : null,
   };
 }
 
-/** What calls in flight hold of each provider's budget: the reservations of active runs' executions. */
-async function reservedNow(): Promise<Map<string, number>> {
+/** What calls in flight hold of each provider's budget: the reservations of active runs' executions (of `ws`'s projects). */
+async function reservedNow(ws: ProviderScope): Promise<Map<string, number>> {
   const rows = await query<{ provider: string; reserved: number }>(
     `SELECT e.provider, SUM(e.reserved) AS reserved
        FROM ai_search_runs r JOIN ai_search_executions e ON e.project_id = r.project_id AND e.run_id = r.id
-      WHERE r.status IN ('queued', 'running') AND e.reserved IS NOT NULL
-      GROUP BY e.provider`);
+      WHERE r.status IN ('queued', 'running') AND e.reserved IS NOT NULL${ws ? ' AND r.project_id IN (SELECT id FROM projects WHERE workspace_id = $1)' : ''}
+      GROUP BY e.provider`, ws ? [ws] : []);
   return new Map(rows.map((r) => [r.provider, Number(r.reserved)]));
 }
 
@@ -170,23 +215,23 @@ function validAlertAt(v: unknown): number[] {
   return [...new Set(v.map((x: number) => Math.round(x * 100) / 100))].sort((a, b) => a - b);
 }
 
-function validKey(p: AiProviderId, v: unknown): string {
+export function validKey(p: AiProviderId, v: unknown): string {
   const key = typeof v === 'string' ? v.trim() : '';
   if (!providerModule(p).keyPattern.test(key)) throw new HttpError(400, `That doesn’t look like a valid ${providerInfo(p).label} API key (${providerInfo(p).keyPlaceholder})`);
   return key;
 }
 
-/** useGithubAgentKey: the GitHub Agent's saved Claude API key, for Anthropic. */
-async function sharedKey(p: AiProviderId, body: { apiKey?: unknown; useGithubAgentKey?: unknown }): Promise<string> {
+/** useGithubAgentKey: the GitHub Agent's saved Claude API key (a workspace's: its own Claude key), for Anthropic. */
+async function sharedKey(p: AiProviderId, body: { apiKey?: unknown; useGithubAgentKey?: unknown }, ws: ProviderScope): Promise<string> {
   if (p !== 'anthropic') throw new HttpError(400, 'Only Anthropic can use the GitHub Agent’s key');
   if (body.apiKey !== undefined && body.apiKey !== null && body.apiKey !== '') throw new HttpError(400, 'Send either apiKey or useGithubAgentKey, not both');
-  const key = await githubAgentKey(true);
+  const key = await githubAgentKey(true, ws ? `ws:${ws}` : undefined);
   if (!key) throw new HttpError(400, 'The GitHub Agent has no Claude API key saved');
   return validKey(p, key);
 }
 
 /** Ask the provider whether the key works (a free call); the model ids it can use. */
-async function checkKey(p: AiProviderId, key: string): Promise<string[]> {
+export async function checkKey(p: AiProviderId, key: string): Promise<string[]> {
   try {
     return await providerModule(p).listModels(key);
   } catch (err) {
@@ -197,14 +242,16 @@ async function checkKey(p: AiProviderId, key: string): Promise<string[]> {
 }
 
 /** PUT /api/install/ai-search/providers/{provider} */
-export async function saveProvider(email: string, provider: string, body: Partial<AiProviderInput>, now = Date.now()): Promise<AiSearchInstall> {
-  await requireAdmin(email);
+export async function saveProvider(email: string, provider: string, body: Partial<AiProviderInput>, now = Date.now(), ws: ProviderScope = null): Promise<AiSearchInstall> {
+  await access(email, ws);
   const p = providerOf(provider);
-  const [cur] = await query<ProviderRow>('SELECT * FROM ai_search_providers WHERE provider = $1', [p]);
+  const cur = await providerRow(ws, p);
 
   if (body.useGithubAgentKey !== undefined && typeof body.useGithubAgentKey !== 'boolean') throw new HttpError(400, 'useGithubAgentKey must be true or false');
-  const key = body.useGithubAgentKey ? await sharedKey(p, body) : body.apiKey !== undefined ? validKey(p, body.apiKey) : null;
-  if (!cur && !key) throw new HttpError(400, `${providerInfo(p).label} needs an API key`);
+  const key = body.useGithubAgentKey ? await sharedKey(p, body, ws) : body.apiKey !== undefined ? validKey(p, body.apiKey) : null;
+  // a workspace may have saved the key already (Workspace settings → AI)
+  const saved = ws && !key ? await workspaceKey(ws, p) : null;
+  if (!cur && !key && !saved) throw new HttpError(400, `${providerInfo(p).label} needs an API key`);
   if (body.enabled !== undefined && typeof body.enabled !== 'boolean') throw new HttpError(400, 'enabled must be true or false');
   const models = validModels(body.models);
   const budget = validBudget(body.budget);
@@ -226,7 +273,8 @@ export async function saveProvider(email: string, provider: string, body: Partia
   if (reason === 'key_rejected' && key) suspendedAt = reason = null;
   if (reason === 'quota') suspendedAt = reason = null;
 
-  if (key) await putSecret(secretName(p), key, email, `WGO AI search: ${providerInfo(p).label} API key`);
+  if (key && ws) await setWorkspaceKey(ws, p, key, email);
+  else if (key) await putSecret(secretName(p), key, email, `WGO AI search: ${providerInfo(p).label} API key`);
   await query(
     `INSERT INTO ai_search_providers (provider, enabled, models, budget_unit, budget_limit, month, month_used, alert_at, alerts_sent,
        suspended_at, suspended_reason, key_hint, key_set_by, key_set_at, updated_by, updated_at)
@@ -240,28 +288,29 @@ export async function saveProvider(email: string, provider: string, body: Partia
        suspended_at = EXCLUDED.suspended_at, suspended_reason = EXCLUDED.suspended_reason, key_hint = EXCLUDED.key_hint,
        key_set_by = EXCLUDED.key_set_by, key_set_at = EXCLUDED.key_set_at, updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at`,
     [
-      p, body.enabled ?? cur?.enabled ?? true, JSON.stringify(models), budget.unit, budget.limit, month, 0, JSON.stringify(alertAt),
+      ledgerKey(ws, p), body.enabled ?? cur?.enabled ?? true, JSON.stringify(models), budget.unit, budget.limit, month, 0, JSON.stringify(alertAt),
       '[]', suspendedAt, reason,
-      key ? key.slice(-4) : cur!.key_hint, key ? email : cur!.key_set_by, key ? new Date(now) : cur!.key_set_at, email, unitChanged,
+      key ? key.slice(-4) : cur?.key_hint ?? null, key ? email : cur?.key_set_by ?? null, key ? new Date(now) : cur?.key_set_at ?? null, email, unitChanged,
     ],
   );
-  return getInstall(email, now);
+  return getInstall(email, now, ws);
 }
 
 /** DELETE /api/install/ai-search/providers/{provider}: the key and settings go; recorded answers stay. */
-export async function deleteProvider(email: string, provider: string): Promise<AiSearchInstall> {
-  await requireAdmin(email);
+export async function deleteProvider(email: string, provider: string, ws: ProviderScope = null): Promise<AiSearchInstall> {
+  await access(email, ws);
   const p = providerOf(provider);
-  await putSecret(secretName(p), null, email);
-  await query('DELETE FROM ai_search_providers WHERE provider = $1', [p]);
-  return getInstall(email);
+  // a workspace's key stays: it is managed in Workspace settings → AI, and may run its other AI features
+  if (!ws) await putSecret(secretName(p), null, email);
+  await query('DELETE FROM ai_search_providers WHERE provider = $1', [ledgerKey(ws, p)]);
+  return getInstall(email, Date.now(), ws);
 }
 
 /** POST /api/install/ai-search/providers/{provider}/test {apiKey?, useGithubAgentKey?}: the given key, else the GitHub Agent's, else the saved one. Never throws for a bad key. */
-export async function testProvider(email: string, provider: string, body: { apiKey?: unknown; useGithubAgentKey?: unknown }): Promise<AiProviderTest> {
-  await requireAdmin(email);
+export async function testProvider(email: string, provider: string, body: { apiKey?: unknown; useGithubAgentKey?: unknown }, ws: ProviderScope = null): Promise<AiProviderTest> {
+  await access(email, ws);
   const p = providerOf(provider);
-  const key = body.useGithubAgentKey === true ? await sharedKey(p, body) : body.apiKey !== undefined && body.apiKey !== null && body.apiKey !== '' ? validKey(p, body.apiKey) : await getSecret(secretName(p));
+  const key = body.useGithubAgentKey === true ? await sharedKey(p, body, ws) : body.apiKey !== undefined && body.apiKey !== null && body.apiKey !== '' ? validKey(p, body.apiKey) : await providerKey(ws, p);
   if (!key) throw new HttpError(400, `No ${providerInfo(p).label} API key is saved`);
   try {
     return { ok: true, models: await providerModule(p).listModels(key) };

@@ -8,7 +8,7 @@ import { aiSearchOn } from '../installSettings';
 import { lastSlot, nextSlot, siteOrigin, validTz } from '../siteReviews';
 import { CLASSIFY_ESTIMATE } from './classify';
 import { SCAN_ESTIMATE } from './scan';
-import { monthOf, providerRows, providerUsable } from './install';
+import { monthOf, providerRows, providerScopeOf, providerUsable } from './install';
 import { isProviderId, providerInfo } from './providers';
 
 /**
@@ -85,7 +85,7 @@ const scheduleOf = (s: Input) => ({ schedule: s.schedule, weekday: s.weekday, mo
 
 /** GET …/ai-search/settings */
 export async function getSettings(pid: string, now = Date.now()): Promise<AiSearchSettings> {
-  const [r, installEnabled, providers, host, cfg] = await Promise.all([rowOf(pid), aiSearchOn(), providerRows(), siteHost(pid), effectiveConfig()]);
+  const [r, installEnabled, providers, host, cfg] = await Promise.all([rowOf(pid), aiSearchOn(), providerScopeOf(pid).then(providerRows), siteHost(pid), effectiveConfig(pid)]);
   const s = r ? inputOf(r) : { ...DEFAULTS, domains: host ? [host] : [] };
   const month = monthOf(now);
   const next = s.enabled && installEnabled ? nextSlot(scheduleOf(s), now) : null;
@@ -216,7 +216,7 @@ export async function saveSettings(pid: string, email: string, body: Partial<AiS
     next.projectCapUsd = c === null ? null : Math.round(c * 100) / 100;
   }
 
-  const installed = await providerRows();
+  const installed = await providerScopeOf(pid).then(providerRows);
   if (body.providers !== undefined) {
     next.providers = list(body.providers, 'providers', MAX_PROVIDERS, (x) => {
       const o = (x ?? {}) as { provider?: unknown; model?: unknown; enabled?: unknown };

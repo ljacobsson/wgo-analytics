@@ -30,6 +30,10 @@ export interface RuntimeConfig {
   commitDate?: string;
   /** False turns off the dashboard's check for newer commits on GitHub (UPDATE_CHECK=false). Absent = on. */
   updateCheck?: boolean;
+  /** True when the install runs in Workspaces mode (template parameter Workspaces, docs/workspaces.md). Absent = off. */
+  workspaces?: boolean;
+  /** Workspaces mode: an external page for a workspace's plan and billing (BillingUrl); "Plan & billing" opens it with a hand-off token. */
+  billingUrl?: string;
   /** Where AI assistants connect over MCP (the McpUrl stack output, e.g. https://wgo.example.com/mcp). Whether MCP is on is Me.features.mcp. */
   mcpUrl?: string;
   /**
@@ -65,6 +69,7 @@ export interface Project {
   retention: { days: number; defaultDays: number; maxDays: number };
   // which hosts count as development traffic besides the built-in ones
   devTraffic: DevTrafficSettings;
+  workspaceId?: string | null; // Workspaces mode only: the workspace the project belongs to
 }
 
 // PATCH /api/projects/{pid} {devTraffic} (owners only). Development traffic is stored with AnalyticsEvent.bot =
@@ -169,7 +174,121 @@ export interface Me {
   projects: Project[];
   admin: boolean; // can see what the install costs and manage budgets (ADMIN_EMAILS; unset: the first project's owners)
   features: InstallFeatures;
+  // Workspaces mode only (RuntimeConfig.workspaces): the caller's workspaces and the invites waiting for them
+  workspaces?: Workspace[];
+  invites?: WorkspaceInvite[];
 }
+
+// ---------- workspaces (Workspaces mode, docs/workspaces.md) ----------
+// Every project belongs to a workspace; its members see all of its projects. Workspace owners and admins are owners
+// of every project in it. `admin` in Me is then the platform's operators (ADMIN_EMAILS) only.
+export type WorkspaceRole = 'owner' | 'admin' | 'member';
+export interface Workspace {
+  id: string;
+  name: string;
+  role: WorkspaceRole; // caller's role
+  createdAt: string;
+  pausedReason: string | null; // collection is paused for every project in it ('limit': the monthly volume is used up; or set by the platform)
+  limits: WorkspaceLimits; // what applies now (its own, else the platform's defaults); null fields: no limit
+  usage: WorkspaceUsage;
+  features: Record<WorkspaceFeature, boolean>; // what its projects can use: on for the install and allowed by its limits
+  billing: WorkspaceBilling | null; // set by the platform's billing service (platform API), shown as is
+}
+// What a workspace may use, set by the platform's admins or its billing service (PATCH /platform/workspaces/{wid}).
+export type WorkspaceFeature = 'fixAgent' | 'siteReview' | 'aiSearch' | 'googleAds' | 'outreach' | 'recordings';
+export const WORKSPACE_FEATURES: WorkspaceFeature[] = ['fixAgent', 'siteReview', 'aiSearch', 'googleAds', 'outreach', 'recordings'];
+export interface WorkspaceLimits {
+  monthlySignals: number | null; // events, recordings, spans, logs and metric points per UTC month; collection pauses when reached
+  projects: number | null;
+  seats: number | null; // members and pending invites
+  retentionDays: number | null; // the longest raw-data retention its projects can keep
+  features: Partial<Record<WorkspaceFeature, boolean>>; // false: not allowed (absent: allowed)
+}
+export interface WorkspaceUsage {
+  month: string; // YYYY-MM (UTC)
+  signals: number; // this month so far, from the hourly rollups (up to about an hour behind)
+  projects: number;
+  seats: number; // members and pending invites
+  checkedAt: string | null; // when `signals` was last counted
+}
+export interface WorkspaceBilling {
+  plan: string | null; // e.g. "Pro"
+  status: string | null; // e.g. "Payment failed: update your card"
+  manageable: boolean; // "Plan & billing" opens the billing page (RuntimeConfig.billingUrl) for owners
+}
+export interface WorkspaceMember { email: string; role: WorkspaceRole; createdAt: string }
+export interface WorkspaceInvite {
+  id: string;
+  workspaceId: string;
+  workspaceName: string;
+  email: string;
+  role: WorkspaceRole;
+  invitedBy: string;
+  createdAt: string;
+  expiresAt: string;
+}
+export interface WorkspaceMembers { members: WorkspaceMember[]; invites: WorkspaceInvite[] }
+// GET    /api/workspaces                                  -> Workspace[]
+// POST   /api/workspaces              {name}              -> Workspace        (the caller becomes its owner)
+// GET    /api/workspaces/{wid}                            -> Workspace
+// PATCH  /api/workspaces/{wid}        {name}              -> Workspace        (owner or admin)
+// DELETE /api/workspaces/{wid}                            -> {ok: true}       (owner; deletes every project in it)
+// GET    /api/workspaces/{wid}/members                    -> WorkspaceMembers
+// PATCH  /api/workspaces/{wid}/members/{email} {role}     -> WorkspaceMember  (owner)
+// DELETE /api/workspaces/{wid}/members/{email}            -> {ok: true}       (owner or admin, or yourself to leave; not the last owner)
+// POST   /api/workspaces/{wid}/invites {email, role?}     -> WorkspaceInvite  (owner or admin; only owners invite owners; emails the invitee)
+// DELETE /api/workspaces/{wid}/invites/{id}               -> {ok: true}       (owner or admin)
+// POST   /api/invites/{id}/accept                         -> Workspace        (the invited email only)
+// DELETE /api/invites/{id}                                -> {ok: true}       (the invited email declines)
+// POST   /api/workspaces/{wid}/billing-link                -> {url}            (owner; RuntimeConfig.billingUrl with a 10-minute hand-off token)
+
+// ---------- platform API (Workspaces mode, docs/workspaces.md) ----------
+// For whatever runs the platform around WGO, e.g. a billing service: /platform/... on the API, authorized with AWS IAM
+// (SigV4, execute-api:Invoke in this account), not Cognito.
+export interface PlatformWorkspace {
+  id: string;
+  name: string;
+  createdAt: string;
+  createdBy: string;
+  owners: string[];
+  members: number;
+  limits: WorkspaceLimits | null; // its own (null: the defaults apply)
+  effectiveLimits: WorkspaceLimits;
+  usage: WorkspaceUsage;
+  pausedReason: string | null;
+  billing: WorkspaceBilling | null;
+}
+export interface PlatformWorkspacePatch {
+  limits?: Partial<WorkspaceLimits> | null; // merged into its own limits (null: back to the defaults)
+  billing?: Partial<WorkspaceBilling> | null; // shown to its members as is
+  pausedReason?: string | null; // pause collection for another reason than its volume (e.g. 'billing'); null resumes
+}
+export interface PlatformHandoff { workspaceId: string; workspaceName: string; email: string; role: WorkspaceRole }
+// GET   /platform/workspaces                 -> PlatformWorkspace[]
+// GET   /platform/workspaces/{wid}           -> PlatformWorkspace
+// PATCH /platform/workspaces/{wid} PlatformWorkspacePatch -> PlatformWorkspace
+// GET   /platform/defaults                   -> WorkspaceLimits      (what workspaces without their own limits get)
+// PUT   /platform/defaults WorkspaceLimits   -> WorkspaceLimits
+// GET   /platform/handoff/{token}            -> PlatformHandoff      (the token of a billing link: who opened it, for which workspace; 10 minutes)
+// The platform's admins (Me.admin) have the same in the dashboard: GET /api/install/workspaces[/{wid}], PATCH /api/install/workspaces/{wid},
+// GET|PUT /api/install/workspace-defaults.
+// POST   /api/projects {name, workspaceId?}: workspaceId is required unless the caller administers exactly one workspace
+
+// A workspace's own AI (Workspaces mode): every AI feature runs on the workspace's own Claude API key, never on the
+// platform's account; OpenAI and Gemini keys are for AI search only. Keys are never returned, only their last 4 characters.
+export interface AiKeyInfo { hint: string; setBy: string; setAt: string }
+export interface WorkspaceAi {
+  keys: Partial<Record<AiProviderId, AiKeyInfo>>;
+  model: { modelId: string; effort: FixEffort; updatedBy: string | null; updatedAt: string | null }; // the Claude model AI features use
+  models: FixModelOption[]; // Claude API models to pick from
+}
+// GET    /api/workspaces/{wid}/ai                            -> WorkspaceAi (any member)
+// PUT    /api/workspaces/{wid}/ai/keys/{provider} {apiKey}   -> WorkspaceAi (owner or admin; the provider checks the key first)
+// DELETE /api/workspaces/{wid}/ai/keys/{provider}            -> WorkspaceAi (owner or admin)
+// PATCH  /api/workspaces/{wid}/ai/model {modelId?, effort?}  -> WorkspaceAi (owner or admin)
+// The workspace's AI search providers (models, budgets) work like the install's, with the workspace's keys:
+// GET /api/workspaces/{wid}/ai-search, PUT|DELETE /api/workspaces/{wid}/ai-search/providers/{provider},
+// POST /api/workspaces/{wid}/ai-search/providers/{provider}/test -> AiSearchInstall / AiProviderTest (owner or admin)
 /** What admins turned on for the whole install (dashboard, not deploy settings). */
 export interface InstallFeatures {
   fixAgent: boolean; // the GitHub Agent

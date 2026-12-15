@@ -54,6 +54,10 @@ import * as OUTP from '../lib/outreachPosts';
 import * as OUTS from '../lib/outreachStats';
 import * as ADP from '../lib/googleAds/plans';
 import * as ADR from '../lib/googleAds/report';
+import { workspacesOn } from '../lib/tenancy';
+import * as WS from '../lib/workspaces';
+import * as WAI from '../lib/workspaceAi';
+import * as PL from '../lib/platform';
 
 type Q = Record<string, string | undefined>;
 
@@ -69,7 +73,49 @@ async function route(method: string, parts: string[], q: Q, email: string, event
 
   if (resource === 'me' && method === 'GET') {
     const [projects, admin, features] = await Promise.all([P.listProjects(email), isAdmin(email), INS.features()]);
-    return { email, projects, admin, features };
+    if (!workspacesOn()) return { email, projects, admin, features };
+    const [workspaces, invites] = await Promise.all([WS.listWorkspaces(email), WS.pendingInvites(email)]);
+    return { email, projects, admin, features, workspaces, invites };
+  }
+  // Workspaces mode (lib/workspaces.ts checks it is on): workspaces, their members and invites (`pid` is the workspace id)
+  if (resource === 'workspaces') {
+    const wid = pid, [target] = rest;
+    if (!wid && method === 'GET') return WS.listWorkspaces(email);
+    if (!wid && method === 'POST') return WS.createWorkspace(email, WS.workspaceName(jsonBody<{ name?: unknown }>(event).name));
+    if (wid && !sub && method === 'GET') return WS.getWorkspace(email, wid);
+    if (wid && !sub && method === 'PATCH') return WS.renameWorkspace(email, wid, WS.workspaceName(jsonBody<{ name?: unknown }>(event).name));
+    if (wid && !sub && method === 'DELETE') { await WS.deleteWorkspace(email, wid); return { ok: true }; }
+    if (wid && sub === 'members' && !target && method === 'GET') return WS.listMembers(email, wid);
+    if (wid && sub === 'members' && target && method === 'PATCH') return WS.setMemberRole(email, wid, decodeURIComponent(target), jsonBody<{ role?: unknown }>(event).role);
+    if (wid && sub === 'members' && target && method === 'DELETE') { await WS.removeMember(email, wid, decodeURIComponent(target)); return { ok: true }; }
+    if (wid && sub === 'invites' && !target && method === 'POST') return WS.invite(email, wid, jsonBody(event), T.dashboardOrigin(event.headers?.origin));
+    if (wid && sub === 'invites' && target && method === 'DELETE') { await WS.revokeInvite(email, wid, target); return { ok: true }; }
+    if (wid && sub === 'billing-link' && method === 'POST') return PL.billingLink(email, wid);
+    // the workspace's own AI: keys and model (lib/workspaceAi.ts), and its AI search providers (lib/aiSearch/install.ts)
+    if (wid && sub === 'ai') {
+      const [what, provider] = rest;
+      if (!what && method === 'GET') return WAI.getWorkspaceAi(email, wid);
+      if (what === 'keys' && provider && method === 'PUT') return WAI.saveWorkspaceKey(email, wid, provider, jsonBody(event));
+      if (what === 'keys' && provider && method === 'DELETE') return WAI.deleteWorkspaceKey(email, wid, provider);
+      if (what === 'model' && !provider && method === 'PATCH') return WAI.saveModel(email, wid, jsonBody(event));
+      throw new HttpError(405, 'Method not allowed');
+    }
+    if (wid && sub === 'ai-search') {
+      if (!workspacesOn()) throw new HttpError(404, 'Not found');
+      const [what, provider, action] = rest;
+      if (!what && method === 'GET') return AIS.getInstall(email, Date.now(), wid);
+      if (what === 'providers' && provider && !action && method === 'PUT') return AIS.saveProvider(email, provider, jsonBody(event), Date.now(), wid);
+      if (what === 'providers' && provider && !action && method === 'DELETE') return AIS.deleteProvider(email, provider, wid);
+      if (what === 'providers' && provider && action === 'test' && method === 'POST') return AIS.testProvider(email, provider, jsonBody(event), wid);
+      throw new HttpError(405, 'Method not allowed');
+    }
+    throw new HttpError(405, 'Method not allowed');
+  }
+  // the caller's own invites (`pid` is the invite id)
+  if (resource === 'invites' && pid) {
+    if (sub === 'accept' && method === 'POST') return WS.acceptInvite(email, pid);
+    if (!sub && method === 'DELETE') { await WS.declineInvite(email, pid); return { ok: true }; }
+    throw new HttpError(405, 'Method not allowed');
   }
   // your own trigger destinations (`pid` holds the destination id)
   if (resource === 'destinations') {
@@ -115,6 +161,21 @@ async function route(method: string, parts: string[], q: Q, email: string, event
       if (sub === 'providers' && provider && !action && method === 'PUT') return AIS.saveProvider(email, provider, jsonBody(event));
       if (sub === 'providers' && provider && !action && method === 'DELETE') return AIS.deleteProvider(email, provider);
       if (sub === 'providers' && provider && action === 'test' && method === 'POST') return AIS.testProvider(email, provider, jsonBody(event));
+      throw new HttpError(405, 'Method not allowed');
+    }
+    // Workspaces mode: the platform's admins (ADMIN_EMAILS) see every workspace and set limits, like the platform API
+    if (pid === 'workspaces') {
+      await requireAdmin(email);
+      const [wid] = [sub];
+      if (!wid && method === 'GET') return PL.listPlatformWorkspaces();
+      if (wid && method === 'GET') return PL.getPlatformWorkspace(wid);
+      if (wid && method === 'PATCH') return PL.patchPlatformWorkspace(wid, jsonBody(event), email);
+      throw new HttpError(405, 'Method not allowed');
+    }
+    if (pid === 'workspace-defaults') {
+      await requireAdmin(email);
+      if (method === 'GET') return PL.getDefaults();
+      if (method === 'PUT') return PL.putDefaults(jsonBody(event), email);
       throw new HttpError(405, 'Method not allowed');
     }
     if (pid === 'google') {
@@ -163,7 +224,10 @@ async function route(method: string, parts: string[], q: Q, email: string, event
 
   if (!pid) {
     if (method === 'GET') return P.listProjects(email);
-    if (method === 'POST') return P.createProject(email, projectName(jsonBody(event)));
+    if (method === 'POST') {
+      const body = jsonBody<{ name?: unknown; workspaceId?: unknown }>(event);
+      return P.createProject(email, projectName(body), typeof body.workspaceId === 'string' ? body.workspaceId : undefined);
+    }
     throw new HttpError(405, 'Method not allowed');
   }
 

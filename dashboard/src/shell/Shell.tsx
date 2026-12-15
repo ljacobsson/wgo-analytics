@@ -1,6 +1,6 @@
 import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { ChevronsUpDown, Check, Plus, LayoutGrid, Search, RefreshCw, Sun, Moon, BookOpen, LogOut, PanelLeft, History, Menu, X, UserRound, ChevronDown } from 'lucide-react';
+import { ChevronsUpDown, Check, Plus, LayoutGrid, Search, RefreshCw, Sun, Moon, BookOpen, LogOut, PanelLeft, History, Menu, X, UserRound, ChevronDown, Users } from 'lucide-react';
 import { LogoLockup, LogoMark } from '../ui/Logo';
 import { NAV_GROUPS, PAGES, useProject } from '../lib/project';
 import { navigate, pageHref, useRoute } from '../lib/router';
@@ -28,6 +28,10 @@ import { useGuideState } from '../lib/getStarted';
 import { GetStartedNav } from '../pages/GetStarted';
 import { ROLES, pageForRole, setNavRole, useNavRole } from '../lib/navRoles';
 import { DemoCtx, isDemo, isDemoPage } from '../lib/demo';
+import { useProjectWorkspace, useWorkspaces, workspacesMode } from '../api/workspaces';
+import { PausedNote, workspaceHref } from '../pages/Workspace';
+import { useFeatures } from '../api/hooks';
+import type { Project } from '../api/contract';
 
 const DOCS_URL = 'https://wgo-analytics.com/docs/';
 
@@ -40,8 +44,20 @@ export function useTheme() {
   return [t, toggle] as const;
 }
 
+/** Projects by workspace (Workspaces mode), in the workspaces' order; one group of all of them otherwise. */
+function useProjectGroups(projects: Project[]): Array<{ id: string | null; name: string; projects: Project[] }> {
+  const workspaces = useWorkspaces();
+  if (!workspacesMode() || !workspaces.length) return [{ id: null, name: '', projects }];
+  const known = new Set(workspaces.map((w) => w.id));
+  const groups = workspaces.map((w) => ({ id: w.id as string | null, name: w.name, projects: projects.filter((p) => p.workspaceId === w.id) })).filter((g) => g.projects.length);
+  const rest = projects.filter((p) => !p.workspaceId || !known.has(p.workspaceId));
+  return rest.length ? [...groups, { id: null, name: 'Shared with you', projects: rest }] : groups;
+}
+
 function ProjectSwitcher({ collapsed }: { collapsed: boolean }) {
   const { project, projects } = useProject();
+  const groups = useProjectGroups(projects);
+  const workspace = useProjectWorkspace();
   const route = useRoute();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -54,18 +70,24 @@ function ProjectSwitcher({ collapsed }: { collapsed: boolean }) {
     <div ref={ref} className="relative">
       <button onClick={() => setOpen(!open)} className="flex w-full items-center gap-2.5 rounded-xl border border-line bg-[var(--hl)] p-2 text-left transition-colors hover:border-[var(--line-strong)] cursor-pointer">
         <ProjectAvatar project={project} size="sm" />
-        {!collapsed && <><span className="min-w-0 flex-1"><span className="block truncate text-[13px] font-medium">{project.name}</span><span className="block text-[11px] text-faint">{project.role}</span></span><ChevronsUpDown size={14} className="text-faint" /></>}
+        {!collapsed && <><span className="min-w-0 flex-1"><span className="block truncate text-[13px] font-medium">{project.name}</span><span className="block truncate text-[11px] text-faint">{workspace?.name ?? project.role}</span></span><ChevronsUpDown size={14} className="text-faint" /></>}
       </button>
       {open && (
         <div className="anim-pop absolute left-0 top-12 z-40 w-60 rounded-xl border border-line bg-[var(--raised)] p-1.5 shadow-2xl">
           <button onClick={() => { setOpen(false); navigate(projectsHref(route.params)); }} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] text-muted hover:bg-[var(--hl)] hover:text-fg cursor-pointer"><LayoutGrid size={14} />All projects</button>
           <div className="my-1 border-t border-line" />
-          {projects.map((p) => (
-            <button key={p.id} onClick={() => { setOpen(false); navigate(`/p/${p.id}/overview`); }} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] hover:bg-[var(--hl)] cursor-pointer">
-              <span className="flex-1 truncate">{p.name}</span>{p.id === project.id && <Check size={14} className="text-accent" />}
-            </button>
+          {groups.map((g, i) => (
+            <div key={g.id ?? 'none'}>
+              {groups.length > 1 && <div className={cn('px-2.5 pb-0.5 text-[11.5px] font-medium text-faint', i > 0 && 'mt-1.5')}>{g.name}</div>}
+              {g.projects.map((p) => (
+                <button key={p.id} onClick={() => { setOpen(false); navigate(`/p/${p.id}/overview`); }} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] hover:bg-[var(--hl)] cursor-pointer">
+                  <span className="flex-1 truncate">{p.name}</span>{p.id === project.id && <Check size={14} className="text-accent" />}
+                </button>
+              ))}
+            </div>
           ))}
           <div className="my-1 border-t border-line" />
+          {workspace && <button onClick={() => { setOpen(false); navigate(workspaceHref(workspace.id)); }} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] text-muted hover:bg-[var(--hl)] hover:text-fg cursor-pointer"><Users size={14} />{workspace.name} settings</button>}
           <button onClick={() => { setOpen(false); navigate('/new'); }} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] text-muted hover:bg-[var(--hl)] hover:text-fg cursor-pointer"><Plus size={14} />New project…</button>
         </div>
       )}
@@ -196,12 +218,14 @@ export function Shell({ page, children }: { page: string; children: ReactNode })
     window.addEventListener('keydown', h); return () => window.removeEventListener('keydown', h);
   }, [project.id, paramsKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const title = page === 'report' ? 'Website Experience Report' : page === 'settings' ? 'Settings' : page === 'get-started' ? 'Get started' : page === 'widget' ? 'Mobile widget' : page === 'kiosks' ? 'Kiosks' : page === 'costs' ? 'Costs' : page === 'fix-agent' ? 'GitHub Agent' : page === 'pull-requests' ? 'Pull requests' : page === 'agent-activity' ? 'Agent activity' : page === 'mcp' ? 'AI assistants (MCP)' : PAGES.find((p) => p.id === page)?.label ?? '';
+  const title = page === 'report' ? 'Website Experience Report' : page === 'settings' ? 'Settings' : page === 'get-started' ? 'Get started' : page === 'widget' ? 'Mobile widget' : page === 'kiosks' ? 'Kiosks' : page === 'costs' ? 'Costs' : page === 'fix-agent' ? 'GitHub Agent' : page === 'pull-requests' ? 'Pull requests' : page === 'agent-activity' ? 'Agent activity' : page === 'mcp' ? 'AI assistants (MCP)' : page === 'workspaces' ? 'Workspaces' : PAGES.find((p) => p.id === page)?.label ?? '';
   // Pages outside PAGES that sit in the "Connect" section, after Triggers.
   const connectExtras: [string, string][] = [['mcp', 'AI assistants (MCP)'], ['kiosks', 'Kiosks'], ['widget', 'Mobile widget']];
   // The GitHub Agent's pages, in their own section before Connect: what it did, its pull requests, its configuration
   // (admins see the configuration before it's on, to turn it on).
-  const agentOn = !!me.data?.features?.fixAgent || demo;
+  const features = useFeatures(); // the install's switches and, in Workspaces mode, what the project's workspace allows
+  const workspace = useProjectWorkspace();
+  const agentOn = features.fixAgent || demo;
   const agentItems: [string, string][] = [
     ...(agentOn ? [['agent-activity', 'Activity'], ['pull-requests', 'Pull requests']] as Array<[string, string]> : []),
     ...((agentOn || me.data?.admin) ? [['fix-agent', 'Configuration'] as [string, string]] : []),
@@ -210,7 +234,8 @@ export function Shell({ page, children }: { page: string; children: ReactNode })
     ...(g === 'Connect' && agentItems.length ? [{ group: 'Agents', items: agentItems }] : []),
     {
       group: g,
-      items: [...PAGES.filter((p) => p.group === g && (demo || p.id !== 'site-review' || me.data?.features?.siteReview || me.data?.admin) && (demo || p.id !== 'google-ads' || me.data?.features?.googleAds || me.data?.admin)).map((p) => [p.id, p.label] as [string, string]), ...(g === 'Connect' ? connectExtras : [])],
+      items: [...PAGES.filter((p) => p.group === g && (demo || p.id !== 'site-review' || features.siteReview || (me.data?.admin && (!workspace || workspace.features.siteReview))) && (demo || p.id !== 'google-ads' || features.googleAds || (me.data?.admin && (!workspace || workspace.features.googleAds)))
+        && (demo || !workspace || ((p.id !== 'outreach' || workspace.features.outreach) && (p.id !== 'recordings' || workspace.features.recordings)))).map((p) => [p.id, p.label] as [string, string]), ...(g === 'Connect' ? connectExtras : [])],
     },
   ]);
   // a demo's Website Experience Report, right after the overview
@@ -315,6 +340,7 @@ export function Shell({ page, children }: { page: string; children: ReactNode })
           {!demo && <div className="space-y-1 border-t border-line pt-3">
             {guideHandled && navItem('get-started', 'Get started')}
             {me.data?.admin && navItem('costs', 'Costs')}
+            {me.data?.admin && workspacesMode() && navItem('workspaces', 'Workspaces')}
             {navItem('settings', 'Settings')}
             <div className={cn('flex items-center gap-2 rounded-lg px-2 py-1.5', collapsed && 'justify-center px-0')}>
               {collapsed ? (
@@ -353,7 +379,7 @@ export function Shell({ page, children }: { page: string; children: ReactNode })
               {!mobile && <a href={DOCS_URL} target="_blank" rel="noopener noreferrer" title="Docs" aria-label="Docs" className="grid h-8 w-8 place-items-center rounded-lg border border-line bg-[var(--hl)] text-muted hover:text-fg"><BookOpen size={15} /></a>}
             </div>
           </header>
-          <main className="min-h-0 flex-1 overflow-y-auto"><div key={page} className="page-in mx-auto w-full max-w-[1680px] p-3 sm:p-4 md:p-6">{!demo && <InstallNotice admin={!!me.data?.admin} />}<RetentionNote page={page} range={range} /><CollectionPausedBanner pid={project.id} paused={!!collection.data?.paused} />{children}</div></main>
+          <main className="min-h-0 flex-1 overflow-y-auto"><div key={page} className="page-in mx-auto w-full max-w-[1680px] p-3 sm:p-4 md:p-6">{!demo && <InstallNotice admin={!!me.data?.admin} />}<RetentionNote page={page} range={range} />{workspace?.pausedReason ? <PausedNote w={workspace} compact /> : <CollectionPausedBanner pid={project.id} paused={!!collection.data?.paused} />}{children}</div></main>
         </div>
       </div>
       {lockedTip && (

@@ -514,14 +514,17 @@ export function buildMcpServer(email: string, origin?: string, ingestOrigin?: st
     {
       title: 'Create a project',
       description: 'Creates a new project (one site or app) owned by you and returns its id, write key and a ready-to-paste script tag (`snippet`) that sends its data to the new project, with instructions where to put it and OpenTelemetry exporter settings. Check list_projects first: calling this twice creates two projects.',
-      inputSchema: z.object({ name: z.string().min(1).max(100).describe('Project name, 1-100 characters, e.g. the site\'s domain or the app\'s name') }),
+      inputSchema: z.object({
+        name: z.string().min(1).max(100).describe('Project name, 1-100 characters, e.g. the site\'s domain or the app\'s name'),
+        workspaceId: z.string().optional().describe('Only on servers with workspaces: the workspace to create it in (the workspaceId of one of your projects in list_projects). Not needed when you administer a single workspace'),
+      }),
       annotations: { title: 'Create a project', ...CREATE },
     },
-    async ({ name }) => {
+    async ({ name, workspaceId }) => {
       try {
         const trimmed = name.trim();
         if (!trimmed) throw new HttpError(400, 'Project name must be 1-100 characters');
-        return ok(install(await P.createProject(email, trimmed)));
+        return ok(install(await P.createProject(email, trimmed, workspaceId)));
       } catch (err) {
         return fail(err);
       }

@@ -11,6 +11,7 @@ import { citeReasonFinding } from './aiSearch/citeFindings';
 import { auditsForFix } from './lighthouse';
 import { getJobState, setJobState } from './jobState';
 import { findingsForFix, fixFingerprint, fixMerged, linkFixRun } from './siteReviews';
+import { requireFeature } from './limits';
 
 /**
  * The GitHub Agent's runs and per-project settings (see lib/github.ts for GitHub, lib/fixAgent/ for the agent).
@@ -145,7 +146,7 @@ function toSettings(row: SettingsRow | null, repos: FixRepo[], today: number, mo
 }
 
 export async function getSettings(pid: string): Promise<FixSettings> {
-  const [row, repos, today, model] = await Promise.all([settingsRow(pid), projectRepos(pid), autoRunsToday(pid), effectiveConfig()]);
+  const [row, repos, today, model] = await Promise.all([settingsRow(pid), projectRepos(pid), autoRunsToday(pid), effectiveConfig(pid)]);
   return toSettings(row, repos, today, model);
 }
 
@@ -428,6 +429,7 @@ export async function targetInfo(pid: string, q: Record<string, string | undefin
  */
 export async function startRun(pid: string, by: string | null, body: Record<string, unknown>, trigger: 'manual' | 'auto' = 'manual'): Promise<FixRun> {
   if (!(await fixAgentEnabled())) throw new HttpError(409, 'The GitHub Agent is off for this WGO: an admin turns it on on the GitHub Agent page');
+  await requireFeature(pid, 'fixAgent');
   const [s, repos] = await Promise.all([settingsRow(pid), projectRepos(pid)]);
   if (!s?.enabled || !s.installation_id || !repos.length) throw new HttpError(409, 'The GitHub Agent is off for this project: a project owner turns it on on the GitHub Agent page');
   const asked = typeof body.repo === 'string' && body.repo ? repos.find((r) => r.fullName === body.repo) : undefined;
@@ -473,7 +475,7 @@ export async function startRun(pid: string, by: string | null, body: Record<stri
   await query(
     `INSERT INTO fix_runs (project_id, id, fingerprint, message, trigger, requested_by, repo, status, steps, model_id, kind, target)
      VALUES ($1, $2, $3, $4, $5, $6, $7, 'queued', '[]'::jsonb, $8, $9, $10)`,
-    [pid, id, fingerprint, message, trigger, by, repo.fullName, (await effectiveConfig()).modelId, target.kind, JSON.stringify(target)],
+    [pid, id, fingerprint, message, trigger, by, repo.fullName, (await effectiveConfig(pid)).modelId, target.kind, JSON.stringify(target)],
   );
   if (target.kind === 'site') await linkFixRun(pid, target.findingIds, id);
   try {

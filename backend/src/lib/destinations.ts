@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type { Destination, DestinationInput, DestinationLevel, SlackIntegration, Trigger, TriggerDestination, TriggerTestResult } from '../contract';
 import { query } from './db';
 import { HttpError } from './http';
-import { isUuid } from './projects';
+import { getProject, isUuid } from './projects';
 import { channelTarget, deleteIntegration, listIntegrations, type SlackChannelConfig } from './slack';
 import { assertPublicHttpsUrl, postNotification, samplePayload } from './triggers';
 
@@ -184,7 +184,7 @@ export async function savedTarget(pid: string, id: string): Promise<Target | str
   const [r] = isUuid(id) ? await query<Row>('SELECT * FROM destinations WHERE id = $1', [id]) : [];
   if (!r) return 'destination deleted';
   if (r.project_id) return r.project_id === pid ? targetOf(r) : 'destination deleted';
-  const [member] = await query('SELECT 1 FROM project_members WHERE project_id = $1 AND email = $2', [pid, r.owner_email]);
+  const member = await getProject(r.owner_email!, pid).then(() => true, () => false); // directly or through the workspace
   return member ? targetOf(r) : 'destination owner is no longer a member';
 }
 

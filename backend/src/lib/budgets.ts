@@ -3,6 +3,7 @@ import { requireAdmin } from './admins';
 import type { Budget, BudgetDestination, BudgetInput, BudgetStatus, CostsResponse } from '../contract';
 import { getCosts, projectShare, signalsThisMonth } from './costs';
 import { query } from './db';
+import { workspacePausedReason } from './limits';
 import { HttpError } from './http';
 import * as P from './projects';
 import { assertPublicHttpsUrl, sign } from './triggers';
@@ -160,7 +161,10 @@ export async function resumeBudget(email: string, id: string): Promise<Budget> {
 const pausedCache = new Map<string, { paused: boolean; exp: number }>();
 const PAUSED_MS = 60_000;
 
-/** Whether a budget stopped collection for this project (or the whole install). Cached a minute per container. */
+/**
+ * Whether a budget stopped collection for this project (or the whole install), or in Workspaces mode its workspace's
+ * limits did (lib/limits.ts). Cached a minute per container.
+ */
 export async function collectionPaused(pid: string): Promise<boolean> {
   const hit = pausedCache.get(pid);
   if (hit && hit.exp > Date.now()) return hit.paused;
@@ -168,7 +172,7 @@ export async function collectionPaused(pid: string): Promise<boolean> {
   try {
     const rows = await query(
       `SELECT 1 FROM budgets WHERE (scope = 'install' OR project_id = $1) AND state->>'paused' = 'true' LIMIT 1`, [pid]);
-    paused = rows.length > 0;
+    paused = rows.length > 0 || !!(await workspacePausedReason(pid));
   } catch (err) {
     console.warn('checking budget pauses failed', err); // never block ingest on this
   }

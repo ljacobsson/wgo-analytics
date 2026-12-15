@@ -2,14 +2,14 @@ import { gzipSync } from 'node:zlib';
 import type { AiCompetitor, AiExecutionStatus, AiLocation, AiProviderId } from '../../contract';
 import { execute, query } from '../db';
 import { stableUuid } from '../events';
-import { aiSearchOn, forgetSettings, getSecret } from '../installSettings';
+import { aiSearchOn, forgetSettings } from '../installSettings';
 import { location as store } from '../store/files';
 import { dayOf } from '../store/tables';
 import { writeRows } from '../store/write';
 import { analyzeEntities, ANALYSIS_VERSION, classifyCitation, type Subject } from './analyze';
 import { chargeOf, checkAlerts, reserve, settleProject, settleProvider, suspendProvider, type Charge, type Refusal } from './budget';
 import { MAX_OUTPUT_TOKENS, MAX_SEARCHES, reservation } from './cost';
-import { monthOf, secretName, type ProviderRow } from './install';
+import { ledgerKey, monthOf, providerKey, providerRow, providerScopeOf, type ProviderRow, type ProviderScope } from './install';
 import type { PromptRow } from './prompts';
 import { providerModule, ProviderError, type SearchLocation, type SearchResult } from './providers';
 import { redactSecrets } from './redact';
@@ -59,13 +59,14 @@ export async function processExecution(pid: string, id: string, now = Date.now()
   );
   if (!e) return null;
   await execute(`UPDATE ai_search_runs SET status = 'running' WHERE project_id = $1 AND id = $2 AND status = 'queued'`, [pid, e.run_id]);
-  const x = new Execution(e, now);
+  const ws = await providerScopeOf(pid); // the install's providers, or the project's workspace's
+  const x = new Execution(e, now, ws);
 
   const [[run], [prompt], [settings], [provider], on] = await Promise.all([
     query<{ status: string }>('SELECT status FROM ai_search_runs WHERE project_id = $1 AND id = $2', [pid, e.run_id]),
     query<PromptRow>('SELECT * FROM ai_search_prompts WHERE project_id = $1 AND id = $2', [pid, e.prompt_id]),
     query<SettingsRow>('SELECT enabled, location, brand, aliases, domains, competitors FROM ai_search_settings WHERE project_id = $1', [pid]),
-    query<ProviderRow>('SELECT * FROM ai_search_providers WHERE provider = $1', [e.provider]),
+    providerRow(ws, e.provider).then((r): ProviderRow[] => (r ? [r] : [])),
     aiSearchOn(),
   ]);
   if (!run || run.status === 'cancelled') return x.finish('cancelled', { code: 'cancelled' });
@@ -77,13 +78,13 @@ export async function processExecution(pid: string, id: string, now = Date.now()
   if (e.reserved == null) {
     const c = chargeOf(provider, e.model, reservation());
     if (!c) return x.finish('failed', { code: 'unpriced', error: `WGO has no price for ${e.model}, so the dollar budget can’t count it` });
-    const refused = await reserve(pid, e.provider, c, now);
+    const refused = await reserve(pid, provider.ledger, c, now);
     if (refused) return x.finish(refused === 'budget' || refused === 'cap' ? 'skipped_budget' : 'cancelled', { code: refused, error: REFUSALS[refused] });
     await x.hold(c);
   }
 
   // 3. ask
-  const key = await getSecret(secretName(e.provider as AiProviderId));
+  const key = await providerKey(ws, e.provider as AiProviderId);
   if (!key) return x.finish('failed', { code: 'auth', error: 'No API key is saved for the provider', billed: 'nothing' });
   let result: SearchResult;
   try {
@@ -125,7 +126,7 @@ export const rawKeyOf = (pid: string, now: number, id: string) => `ai-search/pro
 /** One execution while it's being processed: its reservation, and how it ends. */
 class Execution {
   private held: Charge | null;
-  constructor(private e: ExecutionRow, private now: number) {
+  constructor(private e: ExecutionRow, private now: number, private ws: ProviderScope) {
     this.held = e.reserved == null ? null : { units: Number(e.reserved), usd: e.reserved_usd == null ? null : Number(e.reserved_usd) };
   }
 
@@ -157,9 +158,9 @@ class Execution {
     );
     if (ended && held) {
       const month = monthOf((this.e.started_at ?? new Date(this.now)).getTime());
-      await settleProvider(this.e.provider, month, (spent?.units ?? 0) - held.units);
+      await settleProvider(ledgerKey(this.ws, this.e.provider), month, (spent?.units ?? 0) - held.units);
       if (held.usd != null || spent?.usd != null) await settleProject(this.e.project_id, month, (spent?.usd ?? 0) - (held.usd ?? 0));
-      await checkAlerts(this.e.provider, this.now);
+      await checkAlerts(ledgerKey(this.ws, this.e.provider), this.now);
     }
     if (status !== 'queued') await finishRun(this.e.project_id, this.e.run_id);
     return status === 'queued' ? 'queued' : status;
@@ -172,11 +173,11 @@ class Execution {
     if (err.kind === 'auth') {
       // the key may have been replaced since this container read it
       forgetSettings();
-      const fresh = await getSecret(secretName(e.provider as AiProviderId));
+      const fresh = await providerKey(this.ws, e.provider as AiProviderId);
       if (fresh && fresh !== key && e.attempts < MAX_ATTEMPTS) return this.retry(5000, err.code, message, 'nothing');
-      await suspendProvider(provider.provider, 'key_rejected');
+      await suspendProvider(provider.ledger, 'key_rejected');
     }
-    if (err.kind === 'quota') await suspendProvider(provider.provider, 'quota');
+    if (err.kind === 'quota') await suspendProvider(provider.ledger, 'quota');
     const billed: Billed = err.code === 'timeout' || err.kind === 'malformed' ? 'reserved' : 'nothing';
     if (err.transient && e.attempts < MAX_ATTEMPTS) return this.retry(err.retryAfterMs ?? backoff(e.attempts), err.code, message, billed);
     await recordResponse(e, prompt, this.now, { error: { code: err.code, message } });

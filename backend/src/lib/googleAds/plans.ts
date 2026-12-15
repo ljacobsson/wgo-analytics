@@ -9,6 +9,7 @@ import { budgetMicros, gaqlDate, MICROS, num, toMoney } from './api';
 import { forgetAds } from './cache';
 import { connectedAccount, getSettings, withAds, type ConnRow } from './connection';
 import { dailyTotal, dayIn, monthOf, round2, type Budgeted, type CampaignInfo } from './report';
+import { requireFeature } from '../limits';
 
 /**
  * Budget plans (one agent run each, lib/googleAds/run.ts) and their proposed changes, which project owners apply to
@@ -137,6 +138,7 @@ const STALE_MS = 20 * 60_000;
 
 /** POST /google-ads/plans: a running plan is returned instead of starting a second one. */
 export async function startPlan(pid: string, email: string, trigger: 'manual' | 'mcp'): Promise<AdsPlan> {
+  await requireFeature(pid, 'googleAds');
   const c = await connectedAccount(pid);
   const settings = await getSettings(pid);
   if (settings.monthlyBudget == null) throw new HttpError(409, 'Set a monthly budget first (Google Ads page, Setup): plans stay within it');
@@ -145,7 +147,7 @@ export async function startPlan(pid: string, email: string, trigger: 'manual' | 
   const [busy] = await query<{ id: string }>(`SELECT id FROM google_ads_plans WHERE project_id = $1 AND status IN ('queued', 'running') LIMIT 1`, [pid]);
   if (busy) return getPlan(pid, busy.id);
   const id = randomUUID();
-  const cfg = await effectiveConfig();
+  const cfg = await effectiveConfig(pid);
   await query(
     `INSERT INTO google_ads_plans (project_id, id, status, trigger, requested_by, customer_id, model_id, currency, monthly_budget_micros)
      VALUES ($1, $2, 'queued', $3, $4, $5, $6, $7, $8)`,

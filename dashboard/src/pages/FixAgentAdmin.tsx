@@ -6,6 +6,8 @@ import { FIX_EFFORTS } from '../api/contract';
 import { useFeatures, useFixAgentAdmin, useFixSettings, useMe, useSaveFixAgentAdmin } from '../api/hooks';
 import { useProject } from '../lib/project';
 import { FixAgentSettings } from './FixAgent';
+import { useProjectWorkspace } from '../api/workspaces';
+import { workspaceHref } from './Workspace';
 import { AgentSwitchCard } from './InstallAdmin';
 import { fmtNum, relTime } from '../lib/format';
 import { Button, Card, CardHeader, EmptyState, ErrorState, Field, Segmented, Skeleton, Switch, useToast } from '../ui/kit';
@@ -75,9 +77,12 @@ function SiteReviewSwitchCard() {
 function ModelNote() {
   const { project } = useProject();
   const s = useFixSettings(project.id);
+  const workspace = useProjectWorkspace(); // Workspaces mode: the workspace's own model and Claude API key
   return (
     <Card>
-      <CardHeader title="Model" sub="Admins choose it for every project." />
+      <CardHeader title="Model" sub={workspace
+        ? <>The workspace’s owners and admins choose it, and its Claude API key, in <a className="text-accent hover:underline" href={'#' + workspaceHref(workspace.id, 'ai')}>{workspace.name}’s AI settings</a>.</>
+        : 'Admins choose it for every project.'} />
       <p className="px-4 pb-4 text-[12.5px] text-muted">{s.data ? <>Runs use {s.data.model.label}.</> : <Skeleton className="h-4 w-64" />}</p>
     </Card>
   );

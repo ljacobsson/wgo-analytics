@@ -80,6 +80,8 @@ export const FUNCTIONS: Record<string, { category: CostCategory; memoryMb: numbe
   GoogleAdsFunction: { category: 'other', memoryMb: 1024 },
   AiSearchFunction: { category: 'other', memoryMb: 512 },
   GithubFunction: { category: 'other', memoryMb: 256 },
+  // Workspaces mode: the platform API (IAM-authorized, for a billing service)
+  PlatformFunction: { category: 'other', memoryMb: 512 },
   // Instant Demo (InstantDemo=true stacks only); the simulator's memory is the DemoSimulatorMemory parameter's default
   DemoFunction: { category: 'other', memoryMb: 2048 },
   DemoSimulatorFunction: { category: 'other', memoryMb: 3008 },

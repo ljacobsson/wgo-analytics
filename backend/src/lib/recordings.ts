@@ -12,6 +12,7 @@ import { projectIdForWriteKey } from './projects';
 import { activeSurveys } from './surveys';
 import { projectRetention, RECORDING_RETENTION_DAYS } from './retention';
 import { inList, rawQuery } from './store/duck';
+import { featureAllowed } from './limits';
 
 /**
  * Session recordings (the SDK's recorder: sdk/src/replay). Off until a project owner turns them on.
@@ -145,8 +146,9 @@ export async function publicConfig(writeKey: string | undefined): Promise<Public
   // a cost budget stopped collection: don't start recorders that would only send chunks to be dropped
   const { collectionPaused } = await import('./budgets');
   if (await collectionPaused(pid)) return { on: false };
-  const [s, surveys] = await Promise.all([settingsOf(pid), activeSurveys(pid)]);
+  const [s, surveys, allowed] = await Promise.all([settingsOf(pid), activeSurveys(pid), featureAllowed(pid, 'recordings')]);
   const sv = surveys.length ? { sv: true } : {};
+  if (!allowed) return { on: false, ...sv }; // Workspaces mode: not in the workspace's plan
   if (!s.enabled || (s.samplePercent <= 0 && !s.triggers.length)) return { on: false, ...sv };
   return { on: true, rate: s.samplePercent / 100, trg: s.triggers, mask: s.maskAllText, ...sv };
 }

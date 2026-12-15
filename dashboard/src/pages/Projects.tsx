@@ -11,6 +11,9 @@ import { useTheme } from '../shell/Shell';
 import { Button, Card, Delta, Segmented, Skeleton } from '../ui/kit';
 import { LogoLockup } from '../ui/Logo';
 import { ProjectAvatar } from '../ui/ProjectAvatar';
+import { useMe } from '../api/hooks';
+import { workspacesMode } from '../api/workspaces';
+import { InvitesCard, PausedNote, workspaceHref } from './Workspace';
 
 const RANGES = ['24h', '7d', '30d'] as const;
 
@@ -105,6 +108,14 @@ export function ProjectsPage({ projects, email }: { projects: Project[]; email: 
   const onLoaded = useCallback((id: string, t: Totals) => setTotals((m) => (m[id] === t ? m : { ...m, [id]: t })), []);
   const loaded = projects.filter((p) => totals[p.id]);
   const sum = (k: keyof Totals) => loaded.reduce((n, p) => n + totals[p.id][k], 0);
+  // Workspaces mode: a section per workspace (empty ones too, with their settings), then projects shared with you directly
+  const me = useMe();
+  const ws = workspacesMode();
+  const workspaces = me.data?.workspaces ?? [];
+  const groups = [
+    ...workspaces.map((w) => ({ id: w.id as string | null, name: w.name, workspace: w as typeof w | null, projects: shown.filter((p) => p.workspaceId === w.id) })),
+    { id: null, name: 'Shared with you', workspace: null, projects: shown.filter((p) => !workspaces.some((w) => w.id === p.workspaceId)) },
+  ].filter((g) => g.workspace || g.projects.length);
 
   return (
     <div className="bg-atmos h-full overflow-y-auto">
@@ -136,13 +147,34 @@ export function ProjectsPage({ projects, email }: { projects: Project[]; email: 
               </label>
             )}
             <Segmented value={preset} onChange={(v) => setParams({ range: v === '24h' ? null : v })} options={RANGES.map((r) => ({ value: r, label: `Last ${r}` }))} />
-            <Button variant="primary" size="sm" onClick={() => navigate('/new')} className="h-8"><Plus size={14} />New project</Button>
+            {ws ? <Button size="sm" onClick={() => navigate('/welcome')} className="h-8"><Plus size={14} />New workspace</Button>
+              : <Button variant="primary" size="sm" onClick={() => navigate('/new')} className="h-8"><Plus size={14} />New project</Button>}
           </div>
         </div>
 
-        <div className="mt-6 grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {shown.map((p) => <ProjectCard key={p.id} project={p} range={range} onLoaded={onLoaded} />)}
-        </div>
+        {ws ? (
+          <div className="mt-6 space-y-8">
+            {!!me.data?.invites?.length && <InvitesCard invites={me.data.invites} />}
+            {groups.map((g) => (
+              <section key={g.id ?? 'shared'}>
+                <div className="mb-3 flex flex-wrap items-center gap-3">
+                  <h2 className="text-[15px] font-semibold tracking-tight">{g.name}</h2>
+                  {g.workspace && <a href={'#' + workspaceHref(g.workspace.id)} className="text-[12.5px] text-accent hover:underline">Settings and members</a>}
+                  {g.workspace && g.workspace.role !== 'member' && <Button size="sm" variant="ghost" className="ml-auto" onClick={() => navigate(`/new?w=${g.workspace!.id}`)}><Plus size={13} />New project</Button>}
+                </div>
+                {g.workspace && <PausedNote w={g.workspace} compact />}
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+                  {g.projects.map((p) => <ProjectCard key={p.id} project={p} range={range} onLoaded={onLoaded} />)}
+                </div>
+                {!g.projects.length && <p className="text-[13px] text-muted">{q ? 'No project matches.' : 'No projects yet.'}</p>}
+              </section>
+            ))}
+          </div>
+        ) : (
+          <div className="mt-6 grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+            {shown.map((p) => <ProjectCard key={p.id} project={p} range={range} onLoaded={onLoaded} />)}
+          </div>
+        )}
         {!shown.length && <p className="mt-10 text-center text-[13px] text-muted">No project matches “{q}”.</p>}
       </main>
     </div>

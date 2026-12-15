@@ -6,6 +6,9 @@ import { HttpError } from './http';
 import { query } from './db';
 import { putSecret } from './installSettings';
 import { DEFAULT_RETENTION_DAYS, effectiveRetention, forgetRetention, maxRetentionDays } from './retention';
+import { workspacesOn } from './tenancy';
+import { requireWorkspace, workspacesWhere } from './workspaceAccess';
+import { checkProjectLimit, limitsOf, retentionCap } from './limits';
 
 const KEY_ALPHABET = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
 
@@ -119,6 +122,7 @@ interface ProjectRow {
   created_at: Date;
   retention_days: number | null;
   dev_traffic: unknown;
+  workspace_id?: string | null; // selected in Workspaces mode only
 }
 
 const toProject = (r: ProjectRow): Project => ({
@@ -129,9 +133,34 @@ const toProject = (r: ProjectRow): Project => ({
   createdAt: r.created_at.toISOString(),
   retention: { days: effectiveRetention(r.retention_days), defaultDays: DEFAULT_RETENTION_DAYS, maxDays: maxRetentionDays() },
   devTraffic: devTrafficOf(r.dev_traffic),
+  ...(r.workspace_id !== undefined ? { workspaceId: r.workspace_id } : {}),
 });
 
+/**
+ * Workspaces mode: the projects the caller can open, through a project_members row (projects shared before the
+ * install had workspaces) or through their workspace, where owners and admins are owners of every project. When
+ * both apply, the higher role wins.
+ */
+async function workspaceProjectRows(email: string, projectId?: string): Promise<ProjectRow[]> {
+  const cols = 'p.id, p.name, p.write_key, p.created_at, p.retention_days, p.dev_traffic, p.workspace_id';
+  const one = projectId ? ' AND p.id = $2' : '';
+  const rows = await query<ProjectRow>(
+    `SELECT ${cols}, m.role FROM project_members m JOIN projects p ON p.id = m.project_id WHERE m.email = $1${one}
+     UNION ALL
+     SELECT ${cols}, CASE WHEN w.role = 'member' THEN 'member' ELSE 'owner' END AS role
+       FROM workspace_members w JOIN projects p ON p.workspace_id = w.workspace_id WHERE w.email = $1${one}`,
+    projectId ? [email, projectId] : [email],
+  );
+  const byId = new Map<string, ProjectRow>();
+  for (const r of rows) {
+    const seen = byId.get(r.id);
+    if (!seen || (seen.role === 'member' && r.role === 'owner')) byId.set(r.id, r);
+  }
+  return [...byId.values()].sort((a, b) => a.created_at.getTime() - b.created_at.getTime() || a.id.localeCompare(b.id));
+}
+
 export async function listProjects(email: string): Promise<Project[]> {
+  if (workspacesOn()) return (await workspaceProjectRows(email)).map(toProject);
   const rows = await query<ProjectRow>(
     `SELECT p.id, p.name, p.write_key, m.role, p.created_at, p.retention_days, p.dev_traffic
        FROM project_members m JOIN projects p ON p.id = m.project_id
@@ -143,6 +172,11 @@ export async function listProjects(email: string): Promise<Project[]> {
 
 export async function getProject(email: string, projectId: string): Promise<Project> {
   if (!isUuid(projectId)) throw new HttpError(404, 'Project not found');
+  if (workspacesOn()) {
+    const [r] = await workspaceProjectRows(email, projectId);
+    if (!r) throw new HttpError(404, 'Project not found');
+    return toProject(r);
+  }
   const rows = await query<ProjectRow>(
     `SELECT p.id, p.name, p.write_key, m.role, p.created_at, p.retention_days, p.dev_traffic
        FROM project_members m JOIN projects p ON p.id = m.project_id
@@ -159,9 +193,29 @@ export async function requireOwner(email: string, projectId: string): Promise<Pr
   return p;
 }
 
-export async function createProject(email: string, name: string): Promise<Project> {
+/**
+ * A new project, owned by the caller. In Workspaces mode it goes into workspace `workspaceId` (the caller must be one
+ * of its owners or admins; without one, the only workspace they administer) and gets no project_members row: access
+ * comes from the workspace.
+ */
+export async function createProject(email: string, name: string, workspaceId?: string): Promise<Project> {
   const id = randomUUID();
   const writeKey = generateWriteKey();
+  if (workspacesOn()) {
+    let wid = workspaceId;
+    if (!wid) {
+      const mine = await workspacesWhere(email, 'admin');
+      if (mine.length !== 1) throw new HttpError(400, mine.length ? 'Pick the workspace for the new project' : 'Create a workspace first');
+      wid = mine[0];
+    }
+    await requireWorkspace(email, wid, 'admin');
+    await checkProjectLimit(wid);
+    // within the workspace's retention limit from the start
+    const cap = (await limitsOf(wid)).retentionDays;
+    await query('INSERT INTO projects (id, name, write_key, workspace_id, retention_days) VALUES ($1, $2, $3, $4, $5)',
+      [id, name, writeKey, wid, cap !== null && cap < DEFAULT_RETENTION_DAYS ? cap : null]);
+    return getProject(email, id);
+  }
   // DSQL: separate statements; each runs in its own implicit transaction
   await query('INSERT INTO projects (id, name, write_key) VALUES ($1, $2, $3)', [id, name, writeKey]);
   await query(`INSERT INTO project_members (project_id, email, role) VALUES ($1, $2, 'owner')`, [id, email]);
@@ -176,7 +230,8 @@ export async function renameProject(email: string, projectId: string, name: stri
 
 export async function setRetention(email: string, projectId: string, days: unknown): Promise<Project> {
   await requireOwner(email, projectId);
-  const max = maxRetentionDays();
+  const cap = await retentionCap(projectId);
+  const max = cap === null ? maxRetentionDays() : Math.min(cap, maxRetentionDays());
   if (typeof days !== 'number' || !Number.isInteger(days) || days < 1 || days > max) {
     throw new HttpError(400, `Retention must be a whole number of days between 1 and ${max}`);
   }
@@ -249,6 +304,7 @@ export async function listMembers(email: string, projectId: string): Promise<Mem
 
 export async function addMember(email: string, projectId: string, invitee: string): Promise<Member> {
   await requireOwner(email, projectId);
+  if (workspacesOn()) throw new HttpError(400, 'Invite people to the workspace instead: they then see all of its projects');
   const normalized = normalizeEmail(invitee);
   if (!emailAllowed(normalized)) throw new HttpError(400, allowlistMessage());
   const rows = await query<{ email: string; role: Role; created_at: Date }>(
@@ -268,7 +324,8 @@ export async function removeMember(email: string, projectId: string, target: str
     `SELECT email FROM project_members WHERE project_id = $1 AND role = 'owner'`,
     [projectId],
   );
-  if (owners.length === 1 && owners[0].email === normalized) throw new HttpError(400, 'Cannot remove the last owner');
+  // in Workspaces mode the workspace's owners own the project anyway, so its old project_members rows can all go
+  if (!workspacesOn() && owners.length === 1 && owners[0].email === normalized) throw new HttpError(400, 'Cannot remove the last owner');
   await query('DELETE FROM project_members WHERE project_id = $1 AND email = $2', [projectId, normalized]);
 }
 

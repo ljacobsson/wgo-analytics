@@ -114,7 +114,7 @@ export async function estimateAnalysis(pid: string, q: Record<string, string | u
     query<{ n: string | number }>(
       `SELECT count(*) AS n FROM ai_search_executions WHERE project_id = $1 AND status = 'done' AND raw_key IS NOT NULL AND started_at >= $2 AND started_at < $3`,
       [pid, w.from, w.to]),
-    effectiveConfig(),
+    effectiveConfig(pid),
   ]);
   const answers = counts?.n ?? 0;
   const toClassify = classify ? counts?.m ?? 0 : 0;
@@ -140,7 +140,7 @@ export async function startAnalysis(pid: string, email: string, body: Record<str
   const all = await query<Row>(`SELECT * FROM ai_search_analyses WHERE project_id = $1 AND kind = 'range' AND status IN ${ACTIVE}`, [pid]);
   if (all.length) throw new HttpError(409, 'Answers are being analysed again already');
   if (recent.length >= MAX_PER_DAY) throw new HttpError(429, `At most ${MAX_PER_DAY} analyses a day. Try again tomorrow`);
-  const cfg = classify ? await effectiveConfig() : null;
+  const cfg = classify ? await effectiveConfig(pid) : null;
   const id = randomUUID();
   await execute(
     `INSERT INTO ai_search_analyses (project_id, id, kind, status, requested_by, range_from, range_to, classify, model_id, created_at)
@@ -256,7 +256,7 @@ export async function runAnalysis(pid: string, id: string, deps: Deps = DEFAULT_
     const w = await windowOf(job, t0);
     if (!w) { await end('failed', 'The run was deleted', {}); return; }
     if (job.classify && !job.model_id) {
-      const cfg = await effectiveConfig();
+      const cfg = await effectiveConfig(pid);
       await execute('UPDATE ai_search_analyses SET model_id = $3 WHERE project_id = $1 AND id = $2', [pid, id, modelLabel(cfg.provider, cfg.modelId)]);
     }
     const counts: Counts = { ...ZERO, ...(job.counts ?? {}) };
@@ -428,7 +428,7 @@ class Context {
       return { columns: { brand_recommended: 0, sentiment: null, classify_confidence: null, issues: [] }, entities: entities.map(strip) };
     }
     if (this.capped) return null;
-    this.cfg ??= effectiveConfig();
+    this.cfg ??= effectiveConfig(this.pid);
     const cfg = await this.cfg;
     const per = perAnswerUsd(cfg) ?? 0;
     const month = monthOf(Date.now());

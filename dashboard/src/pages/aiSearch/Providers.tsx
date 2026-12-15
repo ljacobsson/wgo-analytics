@@ -8,16 +8,19 @@ import { Button, Card, CardHeader, ErrorState, Field, Segmented, Skeleton, Switc
 
 /**
  * AI search for the whole install (admins): the switch, and per provider the API key, the models projects may use with
- * their prices, and the monthly budget, in dollars or tokens.
+ * their prices, and the monthly budget, in dollars or tokens. With `workspaceId` (Workspaces mode), the same for one
+ * workspace on its own keys, without the switch (the platform's).
  */
-export function AiSearchAdmin() {
-  const inst = useAiSearchInstall();
+export function AiSearchAdmin({ workspaceId }: { workspaceId?: string } = {}) {
+  const inst = useAiSearchInstall(true, workspaceId);
   if (inst.isError) return <ErrorState error={inst.error} retry={() => inst.refetch()} />;
   if (!inst.data) return <div className="max-w-[920px] space-y-4"><Skeleton className="h-28" /><Skeleton className="h-96" /></div>;
   return (
     <div className="max-w-[920px] space-y-4">
-      <SwitchCard on={inst.data.enabled} />
-      {inst.data.providers.map((p) => <ProviderCard key={p.provider} c={p} agentKey={p.provider === 'anthropic' ? inst.data!.githubAgentKey : null} />)}
+      {!workspaceId && <SwitchCard on={inst.data.enabled} />}
+      {inst.data.providers.map((p) => <ProviderCard key={p.provider} c={p} wid={workspaceId}
+        // a workspace has one Claude API key for everything: nothing to copy
+        agentKey={p.provider === 'anthropic' && !workspaceId ? inst.data!.githubAgentKey : null} />)}
     </div>
   );
 }
@@ -92,15 +95,15 @@ function inputOf(d: Draft, c: AiProviderConfig): AiProviderInput | string {
   const alertAt = d.alertAt.split(/[,\s]+/).filter(Boolean).map((v) => Number(v.replace('%', '')) / 100);
   if (alertAt.some((v) => !Number.isFinite(v) || v <= 0 || v > 1)) return 'Alert thresholds are percentages from 1 to 100';
   if (d.shared) return { useGithubAgentKey: true, models: out, budget: { unit: d.unit, limit }, alertAt };
-  if (!c.configured && !d.apiKey.trim()) return 'Enter an API key';
+  if (!c.configured && !c.key && !d.apiKey.trim()) return 'Enter an API key';
   return { ...(d.apiKey.trim() ? { apiKey: d.apiKey.trim() } : {}), models: out, budget: { unit: d.unit, limit }, alertAt };
 }
 
-function ProviderCard({ c, agentKey }: { c: AiProviderConfig; agentKey: AgentKey }) {
+function ProviderCard({ c, agentKey, wid }: { c: AiProviderConfig; agentKey: AgentKey; wid?: string }) {
   const info = AI_PROVIDERS.find((p) => p.id === c.provider)!;
-  const save = useSaveAiProvider();
-  const del = useDeleteAiProvider();
-  const test = useTestAiProvider();
+  const save = useSaveAiProvider(wid);
+  const del = useDeleteAiProvider(wid);
+  const test = useTestAiProvider(wid);
   const toast = useToast();
   const [d, setD] = useState<Draft>(() => draftOf(c, agentKey));
   const [confirmRemove, setConfirmRemove] = useState(false);
@@ -130,7 +133,7 @@ function ProviderCard({ c, agentKey }: { c: AiProviderConfig; agentKey: AgentKey
     });
   };
   const remove = () => del.mutate(c.provider, {
-    onSuccess: () => { setConfirmRemove(false); toast({ title: `${info.label} removed`, body: 'The key is deleted. Recorded answers stay.', tone: 'good' }); },
+    onSuccess: () => { setConfirmRemove(false); toast({ title: `${info.label} removed`, body: wid ? 'Projects can’t ask it any more. The key stays in the workspace’s AI keys; recorded answers stay.' : 'The key is deleted. Recorded answers stay.', tone: 'good' }); },
     onError: (er) => toast({ title: `Couldn’t remove ${info.label}`, body: (er as Error).message, tone: 'bad' }),
   });
 
@@ -257,7 +260,7 @@ function ProviderCard({ c, agentKey }: { c: AiProviderConfig; agentKey: AgentKey
             : <span className="text-[12px] text-faint">{c.updatedBy ? `Changed by ${c.updatedBy} ${relTime(c.updatedAt!)}.` : ''}</span>}
           <span className="ml-auto flex gap-2">
             {c.configured && (confirmRemove
-              ? <><Button variant="ghost" onClick={() => setConfirmRemove(false)}>Keep</Button><Button variant="danger" disabled={del.isPending} onClick={remove}>Remove key and settings</Button></>
+              ? <><Button variant="ghost" onClick={() => setConfirmRemove(false)}>Keep</Button><Button variant="danger" disabled={del.isPending} onClick={remove}>{wid ? 'Remove settings' : 'Remove key and settings'}</Button></>
               : <Button variant="ghost" onClick={() => setConfirmRemove(true)}>Remove</Button>)}
             {dirty && <Button variant="ghost" disabled={save.isPending} onClick={() => setD(draftOf(c, agentKey))}>Undo</Button>}
             <Button variant="primary" disabled={!dirty || !!problem || save.isPending} onClick={submit}>{save.isPending && (d.apiKey.trim() || d.shared) ? 'Checking…' : 'Save'}</Button>

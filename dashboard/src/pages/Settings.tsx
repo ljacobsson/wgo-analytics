@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Database, Eye, EyeOff, KeyRound, RotateCw, Trash2, UserPlus } from 'lucide-react';
+import { useProjectWorkspace } from '../api/workspaces';
+import { workspaceHref } from './Workspace';
 import { useDeleteProject, useInviteMember, useMembers, useRemoveMember, useRenameProject, useRotateKey, useRotateUploadKey, useSetDevTraffic, useSetRetention, useUploadKey } from '../api/hooks';
 import type { Project } from '../api/contract';
 import { useProject } from '../lib/project';
@@ -17,6 +19,7 @@ export function SettingsPage() {
   const rename = useRenameProject(project.id);
   const rotate = useRotateKey(project.id);
   const members = useMembers(project.id);
+  const workspace = useProjectWorkspace(); // Workspaces mode: members are the workspace's
   const invite = useInviteMember(project.id);
   const remove = useRemoveMember(project.id);
   const [reveal, setReveal] = useState(false);
@@ -57,7 +60,21 @@ export function SettingsPage() {
 
       {owner && <SourceMapsCard pid={project.id} />}
 
-      <Card id="members" className="scroll-mt-4">
+      {workspace ? (
+        <Card id="members" className="scroll-mt-4">
+          <CardHeader title="Members" sub={<>Everyone in {workspace.name} sees this project. <a className="text-accent hover:underline" href={'#' + workspaceHref(workspace.id, 'members')}>Invite people to the workspace</a>.</>} />
+          {!!members.data?.length && <>
+            <div className="border-t border-line px-4 py-2 text-[12px] text-faint">Also shared with</div>
+            <div className="divide-y divide-line/60 border-t border-line">
+              {members.data.map((m) => (
+                <div key={m.email} className="flex items-center gap-3 px-4 py-2.5 text-[13px]">
+                  <span className="flex-1 truncate">{m.email}</span><span className="text-[12px] text-faint">{m.role}</span>
+                  {owner ? <button onClick={() => remove.mutate(m.email, { onError: (er) => toast({ title: 'Could not remove', body: (er as Error).message, tone: 'bad' }) })} className="rounded-md p-1.5 text-faint hover:bg-bad/15 hover:text-bad cursor-pointer" title="Remove"><Trash2 size={14} /></button> : <span className="w-7" />}
+                </div>))}
+            </div>
+          </>}
+        </Card>
+      ) : <Card id="members" className="scroll-mt-4">
         <CardHeader title="Members" sub={<>Invited people get access the next time they sign in with that email. New users create an account at <span className="font-mono">{location.origin + location.pathname}#/signup</span>.</>} />
         {owner && <form className="flex gap-3 px-4 pb-3" onSubmit={(e) => { e.preventDefault(); const v = inv.trim(); if (v) { invite.mutate(v, { onError: (er) => toast({ title: 'Invite failed', body: (er as Error).message, tone: 'bad' }) }); setInv(''); } }}>
           <input className="field" type="email" placeholder="teammate@company.com" value={inv} onChange={(e) => setInv(e.target.value)} /><Button variant="primary" disabled={!inv.trim()}><UserPlus size={14} />Invite</Button></form>}
@@ -70,7 +87,7 @@ export function SettingsPage() {
               {owner && m.role !== 'owner' ? <button onClick={() => remove.mutate(m.email, { onError: (er) => toast({ title: 'Could not remove', body: (er as Error).message, tone: 'bad' }) })} className="rounded-md p-1.5 text-faint hover:bg-bad/15 hover:text-bad cursor-pointer" title="Remove"><Trash2 size={14} /></button> : <span className="w-7" />}
             </div>))}
         </div>
-      </Card>
+      </Card>}
 
       <Card id="install" className="scroll-mt-4">
         <CardHeader title="Install" sub="Ready-to-paste snippets with your write key filled in." />

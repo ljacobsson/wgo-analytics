@@ -3,11 +3,11 @@ import type { SQSClient } from '@aws-sdk/client-sqs';
 import type { AiAutofill, AiAutofillCompetitor, AiAutofillInput, AiLocation, AiProviderId } from '../../contract';
 import { execute, query } from '../db';
 import { HttpError } from '../http';
-import { aiSearchOn, getSecret } from '../installSettings';
+import { aiSearchOn } from '../installSettings';
 import { isUuid } from '../projects';
 import { chargeOf, checkAlerts, reserveProjectUsd, reserveProvider, settleProject, settleProvider, suspendProvider, type Charge } from './budget';
 import { MAX_OUTPUT_TOKENS, MAX_SEARCHES, reservation } from './cost';
-import { monthOf, providerRows, providerUsable, secretName, type ProviderRow } from './install';
+import { ledgerKey, monthOf, providerKey, providerRow, providerRows, providerScopeOf, providerUsable, type ProviderRow } from './install';
 import { isProviderId, providerInfo, providerModule, ProviderError, type SearchResult } from './providers';
 import { redactSecrets } from './redact';
 import { domain, siteHost } from './settings';
@@ -76,7 +76,7 @@ function validInput(body: unknown): Required<AiAutofillInput> {
 /** The model to ask: the first of the project's models the install can ask now, else the first one the install offers. */
 async function pickModel(pid: string, now: number): Promise<{ provider: ProviderRow; model: string } | null> {
   const [rows, [s]] = await Promise.all([
-    providerRows(),
+    providerScopeOf(pid).then(providerRows),
     query<{ providers: Array<{ provider: string; model: string; enabled: boolean }> | null }>('SELECT providers FROM ai_search_settings WHERE project_id = $1', [pid]),
   ]);
   const usable = rows.filter((r) => isProviderId(r.provider) && providerUsable(r, now) && r.models.length);
@@ -111,10 +111,10 @@ export async function startAutofill(pid: string, email: string, body: unknown, n
   if (!charge) throw new HttpError(409, `WGO has no price for ${model}, so the dollar budget can’t count it`);
   await execute(`INSERT INTO ai_search_settings (project_id, domains) VALUES ($1, $2::jsonb) ON CONFLICT (project_id) DO NOTHING`,
     [pid, JSON.stringify(await siteHost(pid).then((h) => (h ? [h] : [])))]);
-  const refused = await reserveProvider(provider.provider, charge, now);
+  const refused = await reserveProvider(provider.ledger, charge, now);
   if (refused) throw new HttpError(402, refused === 'budget' ? `${providerInfo(provider.provider as AiProviderId).label}’s AI search budget for this month is used up` : 'The provider is off or suspended');
   if (!(await reserveProjectUsd(pid, charge.usd ?? 0, now))) {
-    await settleProvider(provider.provider, monthOf(now), -charge.units);
+    await settleProvider(provider.ledger, monthOf(now), -charge.units);
     throw new HttpError(402, 'This project’s AI search cap for this month is used up');
   }
 
@@ -227,6 +227,8 @@ export async function processAutofill(pid: string, id: string, now = Date.now())
     `UPDATE ai_search_autofills SET status = 'running' WHERE project_id = $1 AND id = $2 AND status = 'queued' RETURNING *`, [pid, id]);
   if (!r) return null;
   const held: Charge | null = r.reserved == null ? null : { units: Number(r.reserved), usd: r.reserved_usd == null ? null : Number(r.reserved_usd) };
+  const ws = await providerScopeOf(pid);
+  const ledger = ledgerKey(ws, r.provider);
 
   const finish = async (status: 'done' | 'failed', o: { spent: Charge | null; error?: string; result?: Row['result'] }) => {
     const ended = await execute(
@@ -236,20 +238,20 @@ export async function processAutofill(pid: string, id: string, now = Date.now())
     );
     if (ended && held) {
       const month = monthOf(r.created_at.getTime());
-      await settleProvider(r.provider, month, (o.spent?.units ?? 0) - held.units);
+      await settleProvider(ledger, month, (o.spent?.units ?? 0) - held.units);
       await settleProject(pid, month, (o.spent?.usd ?? 0) - (held.usd ?? 0));
-      await checkAlerts(r.provider, now);
+      await checkAlerts(ledger, now);
     }
     return status;
   };
 
   try {
     const [[provider], [settings]] = await Promise.all([
-      query<ProviderRow>('SELECT * FROM ai_search_providers WHERE provider = $1', [r.provider]),
+      providerRow(ws, r.provider).then((x): ProviderRow[] => (x ? [x] : [])),
       query<{ location: AiLocation | null }>('SELECT location FROM ai_search_settings WHERE project_id = $1', [pid]),
     ]);
     if (!provider || !isProviderId(r.provider)) return finish('failed', { spent: null, error: 'The provider was removed' });
-    const key = await getSecret(secretName(r.provider));
+    const key = await providerKey(ws, r.provider);
     if (!key) return finish('failed', { spent: null, error: 'No API key is saved for the provider' });
     let result: SearchResult;
     try {
@@ -260,8 +262,8 @@ export async function processAutofill(pid: string, id: string, now = Date.now())
       });
     } catch (err) {
       if (!(err instanceof ProviderError)) throw err;
-      if (err.kind === 'auth') await suspendProvider(r.provider, 'key_rejected');
-      if (err.kind === 'quota') await suspendProvider(r.provider, 'quota');
+      if (err.kind === 'auth') await suspendProvider(ledger, 'key_rejected');
+      if (err.kind === 'quota') await suspendProvider(ledger, 'quota');
       const billed = err.code === 'timeout' || err.kind === 'malformed';
       const msg = redactSecrets(err.message, [key]);
       return finish('failed', { spent: billed ? held : null, error: err.transient ? `${msg}. Try again in a minute` : msg });

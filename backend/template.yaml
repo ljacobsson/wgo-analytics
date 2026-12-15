@@ -36,7 +36,20 @@ Parameters:
   AdminEmails:
     Type: String
     Default: ''
-    Description: Optional comma-separated emails that can see what the install costs and manage budgets. Empty = the owners of the first project.
+    Description: Optional comma-separated emails that can see what the install costs and manage budgets. Empty = the owners of the first project. Required with Workspaces=true, where they are the platform's operators.
+  Workspaces:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Default: 'false'
+    Description: Workspaces mode (docs/workspaces.md), for running WGO for many teams. Every project belongs to a workspace whose members see all of its projects; each workspace brings its own AI keys (Bedrock is never used) and can have limits (projects, seats, monthly volume, retention, features), set by the AdminEmails or a billing service through the platform API. Turning it on puts existing projects into their owners' workspaces.
+  EmailFrom:
+    Type: String
+    Default: ''
+    Description: Optional sender address for WGO's own email (workspace invites, limit warnings), e.g. wgo@example.com. Its domain must be verified in Amazon SES in this region. Empty = no email.
+  BillingUrl:
+    Type: String
+    Default: ''
+    Description: Optional page for a workspace's plan and billing (Workspaces mode). "Plan & billing" in the dashboard opens it with ?t=<hand-off token>, which the page resolves through the platform API.
   MaxRetentionDays:
     Type: Number
     Default: 400
@@ -122,6 +135,7 @@ Conditions:
   HasHostedZone: !And [!Condition HasCustomDomain, !Not [!Equals [!Ref HostedZoneId, '']]]
   HasEmailAllowlist: !Not [!Equals [!Ref AllowedEmailDomains, '']]
   IsInstantDemo: !Equals [!Ref InstantDemo, 'true']
+  WorkspacesOn: !Equals [!Ref Workspaces, 'true']
 
 Rules:
   CustomDomainNeedsCertificate:
@@ -129,6 +143,11 @@ Rules:
     Assertions:
       - Assert: !Not [!Equals [!Ref CertificateArn, '']]
         AssertDescription: CustomDomain requires CertificateArn (an ACM certificate in us-east-1). scripts/deploy.sh creates it when the domain's hosted zone is in Route 53.
+  WorkspacesNeedAdmins:
+    RuleCondition: !Equals [!Ref Workspaces, 'true']
+    Assertions:
+      - Assert: !Not [!Equals [!Ref AdminEmails, '']]
+        AssertDescription: Workspaces=true requires AdminEmails (the platform's operators). Without it, the owners of the oldest project, some customer, would administer the install.
 
 Mappings:
   CloudFront:
@@ -157,6 +176,11 @@ Globals:
         # install-wide secrets set in the dashboard (lib/installSettings.ts, lib/fixConfig.ts) live under <stack>/
         SECRET_PREFIX: !Ref AWS::StackName
         FIX_SECRET_NAME: !Sub '${AWS::StackName}/fix-agent/anthropic-api-key'
+        # Workspaces mode (lib/tenancy.ts); its events go to the default EventBridge bus as source "wgo" (lib/platformEvents.ts)
+        WORKSPACES: !Ref Workspaces
+        EVENTS_SOURCE: !If [WorkspacesOn, !Ref AWS::StackName, '']
+        EMAIL_FROM: !Ref EmailFrom
+        BILLING_URL: !Ref BillingUrl
         NODE_OPTIONS: --enable-source-maps
 
 Resources:
@@ -454,6 +478,8 @@ Resources:
         ThrottlingBurstLimit: 5000
         ThrottlingRateLimit: 2000
       Auth:
+        # the platform API (/platform/..., Workspaces mode) is called with SigV4 by services of this account
+        EnableIamAuthorizer: true
         Authorizers:
           Cognito:
             IdentitySource: $request.header.Authorization
@@ -684,6 +710,13 @@ Resources:
             - Effect: Allow
               Action: [ce:GetCostAndUsage, cloudwatch:GetMetricData, cloudwatch:ListMetrics]
               Resource: '*'
+            # Workspaces mode: invite emails (lib/email.ts) and workspace events (lib/platformEvents.ts)
+            - Effect: Allow
+              Action: ses:SendEmail
+              Resource: !Sub 'arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/*'
+            - Effect: Allow
+              Action: events:PutEvents
+              Resource: !Sub 'arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:event-bus/default'
       Events:
         # explicit methods (not ANY) so CORS preflight OPTIONS never reaches the JWT authorizer
         ApiGet:
@@ -709,6 +742,42 @@ Resources:
         Sourcemap: true
         External: [pg-native, '@duckdb/node-api']
         EntryPoints: [src/handlers/api.ts]
+
+  # The platform API (Workspaces mode, lib/platform.ts): workspaces, their limits and billing status, for services of
+  # this AWS account (e.g. a billing service) signing their requests with SigV4. Answers 404 outside Workspaces mode.
+  PlatformFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ./
+      Handler: platform.handler
+      MemorySize: 512
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: dsql:DbConnectAdmin
+              Resource: !GetAtt DsqlCluster.ResourceArn
+            # the key of the billing page's hand-off tokens (created by the API's POST /api/workspaces/{id}/billing-link)
+            - Effect: Allow
+              Action: secretsmanager:GetSecretValue
+              Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${AWS::StackName}/handoff-key-*'
+      Events:
+        PlatformGet:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Path: '/platform/{proxy+}', Method: GET, Auth: { Authorizer: AWS_IAM } }
+        PlatformPut:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Path: '/platform/{proxy+}', Method: PUT, Auth: { Authorizer: AWS_IAM } }
+        PlatformPatch:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Path: '/platform/{proxy+}', Method: PATCH, Auth: { Authorizer: AWS_IAM } }
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: es2022
+        Sourcemap: true
+        External: [pg-native, '@duckdb/node-api']
+        EntryPoints: [src/handlers/platform.ts]
 
   # Trigger notifications: invoked asynchronously by ingest (Lambda retries failed deliveries twice)
   TriggerFunction:
@@ -1198,6 +1267,13 @@ Resources:
             - Effect: Allow
               Action: lambda:InvokeFunction
               Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-SiteReviewFunction-run'
+            # Workspaces mode: limit warnings (lib/email.ts) and usage events (lib/platformEvents.ts)
+            - Effect: Allow
+              Action: ses:SendEmail
+              Resource: !Sub 'arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/*'
+            - Effect: Allow
+              Action: events:PutEvents
+              Resource: !Sub 'arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:event-bus/default'
       Events:
         Schedule:
           # Schedule names are per account and region: without the stack in them, a second WGO stack (e.g. the demo) collides.
@@ -1246,11 +1322,19 @@ Resources:
               Resource: !GetAtt DsqlCluster.ResourceArn
             # Claude models only (admins pick one on the GitHub Agent page). A cross-region inference profile routes to
             # the model in other regions, so the regions are wildcarded.
+            # (never in Workspaces mode: AI features run on each workspace's own Claude API key, not this account's Bedrock)
+            - !If
+              - WorkspacesOn
+              - !Ref AWS::NoValue
+              - Effect: Allow
+                Action: [bedrock:InvokeModel, bedrock:InvokeModelWithResponseStream]
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/*anthropic.claude-*'
+                  - !Sub 'arn:${AWS::Partition}:bedrock:*::foundation-model/anthropic.claude-*'
+            # Workspaces mode: the workspaces' own AI keys (lib/workspaceKeys.ts)
             - Effect: Allow
-              Action: [bedrock:InvokeModel, bedrock:InvokeModelWithResponseStream]
-              Resource:
-                - !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/*anthropic.claude-*'
-                - !Sub 'arn:${AWS::Partition}:bedrock:*::foundation-model/anthropic.claude-*'
+              Action: secretsmanager:GetSecretValue
+              Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${AWS::StackName}/ws/*'
             # the Claude API key, when admins chose the Claude API instead of Bedrock
             - Effect: Allow
               Action: secretsmanager:GetSecretValue
@@ -1538,6 +1622,10 @@ Resources:
             - Effect: Allow
               Action: secretsmanager:GetSecretValue
               Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${AWS::StackName}/ai-search/*'
+            # Workspaces mode: the workspaces' own AI keys (lib/workspaceKeys.ts)
+            - Effect: Allow
+              Action: secretsmanager:GetSecretValue
+              Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${AWS::StackName}/ws/*'
             - Effect: Allow
               Action: sqs:ChangeMessageVisibility
               Resource: !GetAtt AiSearchQueue.Arn
@@ -1701,11 +1789,19 @@ Resources:
               Action: dsql:DbConnectAdmin
               Resource: !GetAtt DsqlCluster.ResourceArn
             # Claude models only, like FixAgentFunction
+            # (never in Workspaces mode: AI features run on each workspace's own Claude API key, not this account's Bedrock)
+            - !If
+              - WorkspacesOn
+              - !Ref AWS::NoValue
+              - Effect: Allow
+                Action: [bedrock:InvokeModel, bedrock:InvokeModelWithResponseStream]
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/*anthropic.claude-*'
+                  - !Sub 'arn:${AWS::Partition}:bedrock:*::foundation-model/anthropic.claude-*'
+            # Workspaces mode: the workspaces' own AI keys (lib/workspaceKeys.ts)
             - Effect: Allow
-              Action: [bedrock:InvokeModel, bedrock:InvokeModelWithResponseStream]
-              Resource:
-                - !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/*anthropic.claude-*'
-                - !Sub 'arn:${AWS::Partition}:bedrock:*::foundation-model/anthropic.claude-*'
+              Action: secretsmanager:GetSecretValue
+              Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${AWS::StackName}/ws/*'
             - Effect: Allow
               Action: secretsmanager:GetSecretValue
               Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${AWS::StackName}/fix-agent/*'
@@ -1745,11 +1841,19 @@ Resources:
               Action: dsql:DbConnectAdmin
               Resource: !GetAtt DsqlCluster.ResourceArn
             # Claude models only, like SiteReviewFunction
+            # (never in Workspaces mode: AI features run on each workspace's own Claude API key, not this account's Bedrock)
+            - !If
+              - WorkspacesOn
+              - !Ref AWS::NoValue
+              - Effect: Allow
+                Action: [bedrock:InvokeModel, bedrock:InvokeModelWithResponseStream]
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/*anthropic.claude-*'
+                  - !Sub 'arn:${AWS::Partition}:bedrock:*::foundation-model/anthropic.claude-*'
+            # Workspaces mode: the workspaces' own AI keys (lib/workspaceKeys.ts)
             - Effect: Allow
-              Action: [bedrock:InvokeModel, bedrock:InvokeModelWithResponseStream]
-              Resource:
-                - !Sub 'arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/*anthropic.claude-*'
-                - !Sub 'arn:${AWS::Partition}:bedrock:*::foundation-model/anthropic.claude-*'
+              Action: secretsmanager:GetSecretValue
+              Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${AWS::StackName}/ws/*'
             # the Claude API key (GitHub Agent settings), the Google OAuth client and the Ads developer token
             - Effect: Allow
               Action: secretsmanager:GetSecretValue
@@ -1778,6 +1882,10 @@ Resources:
             - Effect: Allow
               Action: dsql:DbConnectAdmin
               Resource: !GetAtt DsqlCluster.ResourceArn
+            # Workspaces mode: "Workspace Created" for the workspaces the backfill makes (lib/workspaces.ts)
+            - Effect: Allow
+              Action: events:PutEvents
+              Resource: !Sub 'arn:${AWS::Partition}:events:${AWS::Region}:${AWS::AccountId}:event-bus/default'
     Metadata:
       BuildMethod: esbuild
       BuildProperties:
@@ -1792,7 +1900,9 @@ Resources:
     Properties:
       ServiceToken: !GetAtt MigrateFunction.Arn
       SchemaVersion: !Ref SchemaVersion
-      SchemaHash: '2026-12-15-3' # bump when src/lib/schema.ts changes
+      # turning Workspaces on re-runs the migration, which moves existing projects into workspaces
+      Workspaces: !Ref Workspaces
+      SchemaHash: '2026-12-15-4' # bump when src/lib/schema.ts changes
 
   # ---------------------------------------------------------------- dashboard + SDK hosting
   WebBucket:
@@ -2117,6 +2227,14 @@ Resources:
           AliasTarget: { DNSName: !GetAtt WebDistribution.DomainName, HostedZoneId: Z2FDTNDATAQYW2 }
 
 Outputs:
+  # Workspaces mode: where services of this account (e.g. a billing service) call the platform API, and what their IAM
+  # policy allows (execute-api:Invoke on PlatformApiArn)
+  PlatformApiUrl:
+    Value: !Sub 'https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com/platform'
+    Export: { Name: !Sub '${AWS::StackName}-PlatformApiUrl' }
+  PlatformApiArn:
+    Value: !Sub 'arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*/*/platform/*'
+    Export: { Name: !Sub '${AWS::StackName}-PlatformApiArn' }
   DashboardUrl:
     Value: !Sub
       - 'https://${Host}'

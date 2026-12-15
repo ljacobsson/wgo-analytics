@@ -17,6 +17,9 @@
 #   MAX_RETENTION_DAYS     400 (default): the longest raw-data retention project owners can pick (default retention: 90 days)
 #   WRITE_BUFFER_SECONDS   30 (default): how long incoming data is collected before it is written as one Parquet file
 #   CLUSTER_METRICS_PROJECT_ID  optional project id that receives hourly Aurora DSQL storage/DPU metrics and a wgo.cluster event
+#   WORKSPACES             false (default) | true: Workspaces mode, for running WGO for many teams (docs/workspaces.md; needs ADMIN_EMAILS)
+#   EMAIL_FROM             optional SES-verified sender for invites and limit warnings, e.g. wgo@example.com
+#   BILLING_URL            optional page for a workspace's plan and billing (Workspaces mode)
 #
 # MCP, the GitHub Agent and the install's Slack app are turned on by admins in the dashboard, not here.
 #   PARAMS                 extra raw `sam deploy --parameter-overrides`
@@ -103,6 +106,9 @@ if [ "$FRONTEND_ONLY" = false ]; then
   [ -n "${MAX_RETENTION_DAYS:-}" ] && overrides+=("MaxRetentionDays=$MAX_RETENTION_DAYS")
   [ -n "${WRITE_BUFFER_SECONDS:-}" ] && overrides+=("WriteBufferSeconds=$WRITE_BUFFER_SECONDS")
   [ -n "${CLUSTER_METRICS_PROJECT_ID:-}" ] && overrides+=("ClusterMetricsProjectId=$CLUSTER_METRICS_PROJECT_ID")
+  [ -n "${WORKSPACES:-}" ] && overrides+=("Workspaces=$WORKSPACES")
+  [ -n "${EMAIL_FROM:-}" ] && overrides+=("EmailFrom=$EMAIL_FROM")
+  [ -n "${BILLING_URL:-}" ] && overrides+=("BillingUrl=$BILLING_URL")
   # these moved to the dashboard; say so instead of ignoring them quietly
   for v in MCP_ENABLED FIX_AGENT FIX_AGENT_MODEL_ID SLACK_CLIENT_ID SLACK_CLIENT_SECRET; do
     [ -n "${!v:-}" ] && echo "  note: $v in deploy.env is no longer used. Admins set it in the dashboard (AI assistants, GitHub Agent and Triggers pages)." >&2
@@ -151,6 +157,17 @@ ALLOWLIST_JSON="$(printf '%s' "$DEPLOYED_ALLOWLIST" | tr ',' '\n' | sed '/^$/d; 
 SELF_SIGNUP="$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" --region "$AWS_REGION" \
   --query "Stacks[0].Parameters[?ParameterKey=='AllowSelfSignup'].ParameterValue" --output text 2>/dev/null || true)"
 [ "$SELF_SIGNUP" = "false" ] || SELF_SIGNUP=true
+# Workspaces mode and its billing page, as the stack runs them
+stack_param() {
+  local v
+  v="$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" --region "$AWS_REGION" \
+    --query "Stacks[0].Parameters[?ParameterKey=='$1'].ParameterValue" --output text 2>/dev/null || true)"
+  [ "$v" = "None" ] && v=""
+  printf '%s' "$v"
+}
+WORKSPACES_ON="$(stack_param Workspaces)"
+[ "$WORKSPACES_ON" = "true" ] || WORKSPACES_ON=false
+DEPLOYED_BILLING_URL="$(stack_param BillingUrl)"
 # what is being deployed, so the dashboard can tell when main on GitHub has moved on (UPDATE_CHECK=false turns that off)
 DEPLOYED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 DEPLOY_COMMIT="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || true)"
@@ -191,7 +208,9 @@ cat > dist/config.json <<JSON
   "commit": "$DEPLOY_COMMIT",
   "commitDate": "$DEPLOY_COMMIT_DATE",
   "updateCheck": $UPDATE_CHECK,
-  "mcpUrl": "$MCP_CONFIG_URL"
+  "mcpUrl": "$MCP_CONFIG_URL",
+  "workspaces": $WORKSPACES_ON,
+  "billingUrl": "$DEPLOYED_BILLING_URL"
 }
 JSON
 # check before uploading anything, so a broken checkout can't leave a half-uploaded site

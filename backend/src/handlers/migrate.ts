@@ -1,6 +1,7 @@
 import type { CloudFormationCustomResourceEvent, Context } from 'aws-lambda';
 import { query } from '../lib/db';
 import { SCHEMA_STATEMENTS } from '../lib/schema';
+import { backfillWorkspaces } from '../lib/workspaces';
 
 /** CloudFormation custom resource: applies the (idempotent) DSQL schema on create/update. */
 export async function handler(event: CloudFormationCustomResourceEvent, context: Context): Promise<void> {
@@ -13,6 +14,9 @@ export async function handler(event: CloudFormationCustomResourceEvent, context:
         console.log('applying:', sql.split('\n')[0]);
         await query(sql);
       }
+      // Workspaces mode turned on (or still on): projects without a workspace go to their owner's
+      const moved = await backfillWorkspaces();
+      if (moved) console.log(`moved ${moved} projects into workspaces`);
     }
   } catch (err) {
     console.error(err);

@@ -9,6 +9,7 @@ import { apiKey, effectiveConfig, type EffectiveConfig } from '../fixConfig';
 import { runRow, runSettings, type RunSettings } from '../fixes';
 import { Repo } from '../github';
 import { HttpError } from '../http';
+import { workspacesOn } from '../tenancy';
 import { buildBackendBrief, buildBrief, buildLighthouseBrief, buildSiteBrief, errorGroup, siteBriefAi } from './context';
 import { resolveBackend } from './targets';
 import { firstMessage, LIGHTHOUSE_SYSTEM_PROMPT, SITE_SYSTEM_PROMPT, SYSTEM_PROMPT } from './prompt';
@@ -55,11 +56,16 @@ export function estimateCost(modelId: string, u: Usage): number | null {
   return Math.round(((u.inputTokens * p[0] + u.outputTokens * p[1] + read * p[2] + write * p[3]) / 1e6) * 10_000) / 10_000;
 }
 
+export const NO_WORKSPACE_KEY = 'AI features run on your workspace’s own Claude API key, and none is saved. A workspace owner or admin adds one in Workspace settings → AI';
+
 /** The model the install's settings name (lib/fixConfig.ts): Claude on Bedrock, or the Claude API with the saved key. */
 export async function makeModel(cfg: EffectiveConfig): Promise<Model> {
   const effort = cfg.effort ? { output_config: { effort: cfg.effort } } : null;
+  // Workspaces mode: only ever a workspace's own Claude API key, never Bedrock on the platform's account
+  if (workspacesOn() && (cfg.provider !== 'anthropic' || !cfg.scope?.startsWith('ws:'))) throw new HttpError(409, NO_WORKSPACE_KEY);
   if (cfg.provider === 'anthropic') {
-    const key = await apiKey();
+    const key = await apiKey(false, cfg.scope);
+    if (!key && workspacesOn()) throw new HttpError(409, NO_WORKSPACE_KEY);
     if (!key) throw new HttpError(409, 'The GitHub Agent is set to use the Claude API but no API key is saved. An admin adds one on the GitHub Agent page');
     return new AnthropicModel({ apiKey: key, modelId: cfg.modelId, maxTokens: 32_000, cacheConfig: {}, ...(effort ? { params: effort } : {}) });
   }
@@ -130,7 +136,7 @@ export async function runFixAgent(pid: string, runId: string, deps: Deps = DEFAU
   if (!started) return; // cancelled before it started, or a duplicate invocation
   const run = await runRow(pid, runId);
   // the install's model now (an admin may have changed it since the run was queued)
-  const cfg = await effectiveConfig();
+  const cfg = await effectiveConfig(pid);
   if (cfg.modelId !== run.model_id) {
     await execute('UPDATE fix_runs SET model_id = $3 WHERE project_id = $1 AND id = $2', [pid, runId, cfg.modelId]);
     run.model_id = cfg.modelId;

@@ -189,7 +189,7 @@ export async function runReview(pid: string, id: string, deps: Deps = DEFAULT_DE
   if (!started) return;
   const t0 = Date.now();
   const review = await SR.reviewRow(pid, id);
-  const cfg = await effectiveConfig();
+  const cfg = await effectiveConfig(pid);
   if (cfg.modelId !== review.model_id) await execute('UPDATE site_reviews SET model_id = $3 WHERE project_id = $1 AND id = $2', [pid, id, cfg.modelId]);
   const steps: FixStep[] = [];
   const usage: Usage = { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheWriteInputTokens: 0 };

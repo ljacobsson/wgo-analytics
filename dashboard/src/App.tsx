@@ -51,6 +51,9 @@ import { OtelDocs } from './docs/OtelDocs';
 import { Docs } from './docs/Docs';
 import { DashboardsPage } from './dashboards/DashboardsPage';
 import { DashboardPage } from './dashboards/DashboardPage';
+import { WelcomePage, WorkspacePage } from './pages/Workspace';
+import { PlatformWorkspacesPage } from './pages/PlatformWorkspaces';
+import { workspacesMode } from './api/workspaces';
 
 // the SQL editor brings CodeMirror: loaded only when the page is opened
 const SqlPage = lazy(() => import('./pages/Sql'));
@@ -66,15 +69,20 @@ function Authed({ email }: { email: string }) {
   useEffect(() => {
     if (!me.data) return;
     if (seg0 === 'new' || created || !projects.length) return;
-    if (seg0 === 'projects') return;
+    if (seg0 === 'projects' || seg0 === 'w' || seg0 === 'welcome') return;
     // with several projects, land on the overview of all of them; with one, go straight in
     if (seg0 !== 'p' || !project) navigate(projects.length > 1 ? '/projects' : `/p/${projects[0].id}/overview`, true);
   }, [me.data, seg0, pid, project]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (me.isLoading) return <div className="bg-atmos h-full p-8"><Skeleton className="h-10 w-60" /><Skeleton className="mt-6 h-64" /></div>;
   if (me.isError) return <div className="bg-atmos h-full grid place-items-center"><ErrorState error={me.error} retry={() => me.refetch()} /></div>;
+  // Workspaces mode: a workspace's settings, and someone without one creates one or joins one they're invited to
+  if (workspacesMode()) {
+    if (seg0 === 'w' && pid) return <WorkspacePage wid={pid} tab={page === 'overview' ? undefined : page} email={email} />;
+    if (seg0 === 'welcome' || (!me.data?.workspaces?.length && !projects.length)) return <WelcomePage email={email} />;
+  }
   if (!projects.length || seg0 === 'new' || created) {
-    return <Onboarding first={!projects.length} project={created} setProject={setCreated} onBack={() => navigate(`/p/${projects[0].id}/overview`)}
+    return <Onboarding first={!projects.length} project={created} workspaceId={route.params.get('w')} setProject={setCreated} onBack={() => navigate(`/p/${projects[0].id}/overview`)}
       // a new signup's first project opens on Get started: what to set up next
       onDone={(p) => { setCreated(null); navigate(`/p/${p.id}/${projects.some((x) => x.id !== p.id) ? 'overview' : 'get-started'}`); }} />;
   }
@@ -112,6 +120,7 @@ function Authed({ email }: { email: string }) {
       case 'lighthouse': return <LighthousePage />;
       case 'sql': return <Suspense fallback={<Skeleton className="h-[70vh]" />}><SqlPage /></Suspense>;
       case 'costs': return <CostsPage />;
+      case 'workspaces': return <PlatformWorkspacesPage />;
       case 'fix-agent': return <GithubAgentPage />;
       case 'site-review': return <SiteReviewPage />;
       case 'pull-requests': return <PullRequestsPage />;

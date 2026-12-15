@@ -17,6 +17,7 @@ import type { CrawlSnapshot } from './siteReview/crawl';
 import type { FindingDraft } from './siteReview/checks';
 import { validGlobs } from './siteReview/glob';
 import { location } from './store/files';
+import { requireFeature } from './limits';
 
 /**
  * Site reviews: per-project settings, crawls (cached for 3 hours), reviews and their findings. The work itself runs
@@ -62,7 +63,7 @@ export async function siteOrigin(pid: string): Promise<string | null> {
 
 export async function getSettings(pid: string, now = Date.now()): Promise<SiteReviewSettings> {
   const [s, origin, enabled, cfg, fix, [meta]] = await Promise.all([
-    settingsInput(pid), siteOrigin(pid), siteReviewOn(), effectiveConfig(), fixReady(pid),
+    settingsInput(pid), siteOrigin(pid), siteReviewOn(), effectiveConfig(pid), fixReady(pid),
     query<{ updated_by: string | null; updated_at: Date | null }>('SELECT updated_by, updated_at FROM site_review_settings WHERE project_id = $1', [pid]),
   ]);
   const { lastSlot: _ignored, ...input } = s;
@@ -366,6 +367,7 @@ export async function cancelReview(pid: string, id: string): Promise<SiteReview>
 /** POST …/site-review/reviews (any member), MCP start_site_review, and the schedule. */
 export async function startReview(pid: string, by: string | null, trigger: SiteReview['trigger'] = 'manual'): Promise<SiteReview> {
   const origin = await requireOn(pid);
+  await requireFeature(pid, 'siteReview');
   const live = await query<ReviewRow>(`SELECT * FROM site_reviews WHERE project_id = $1 AND status IN ('queued', 'running') ORDER BY created_at DESC LIMIT 3`, [pid]);
   for (const r of live) {
     if (summaryOf(r).status === 'failed') await execute(`UPDATE site_reviews SET status = 'failed', error = 'The review stopped before it finished', finished_at = now() WHERE project_id = $1 AND id = $2 AND status IN ('queued', 'running')`, [pid, r.id]);
@@ -374,7 +376,7 @@ export async function startReview(pid: string, by: string | null, trigger: SiteR
   const id = randomUUID();
   await execute(
     `INSERT INTO site_reviews (project_id, id, trigger, requested_by, status, origin, model_id, steps) VALUES ($1, $2, $3, $4, 'queued', $5, $6, '[]'::jsonb)`,
-    [pid, id, trigger, by, origin, (await effectiveConfig()).modelId],
+    [pid, id, trigger, by, origin, (await effectiveConfig(pid)).modelId],
   );
   try {
     await dispatch('review', pid, id);
