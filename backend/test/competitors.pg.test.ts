@@ -68,6 +68,7 @@ d('Competitor watch (PostgreSQL)', async () => {
   const CW = await import('../src/lib/competitors');
   const CK = await import('../src/lib/competitors/check');
   const SG = await import('../src/lib/competitors/suggest');
+  const CC = await import('../src/lib/competitors/compare');
   const api = (await import('../src/handlers/api')).handler;
 
   const OWNER = 'owner@example.com', MEMBER = 'member@example.com';
@@ -190,6 +191,68 @@ d('Competitor watch (PostgreSQL)', async () => {
     const s = (await call('GET', base())).body;
     expect(s.settings).toMatchObject({ schedule: 'weekly', tz: 'Europe/Stockholm', nextRunAt: expect.any(String) });
     expect(s.usage.spentUsd).toBeGreaterThan(0);
+  });
+
+  it('after the first report, a comparison proposes topics for the market and judges everyone on them', async () => {
+    const job = invoked.filter((i) => i.mode === 'competitor_compare').at(-1)!;
+    expect(job).toBeTruthy();
+    const s0 = (await call('GET', base(), undefined, MEMBER)).body;
+    expect(s0.comparison).toMatchObject({ status: 'queued', trigger: 'report', suggested: true });
+    expect(s0.standing).toBeNull();
+    const model = new Scripted(() => ({
+      newTopics: [
+        { ref: 'n1', name: 'Free delivery', description: 'Shipping without a fee' },
+        { ref: 'n2', name: 'Dimmable lighting', description: 'Lamps that dim' },
+        { ref: 'n3', name: 'free delivery', description: 'The same one again' },
+      ],
+      standings: [
+        { topic: 'n1', you: { coverage: 'no', note: 'You charge for shipping.' }, competitors: [{ competitor: 'c1', coverage: 'yes', note: 'Free over $50.', items: ['offer-free-shipping', 'made-up-key'] }] },
+        { topic: 'n2', you: { coverage: 'yes', note: 'All lamps dim.' }, competitors: [{ competitor: 'c1', coverage: 'yes', note: 'Says so.', items: [] }] },
+      ],
+    }));
+    await CC.runComparison(job.projectId, job.id, { model: () => model });
+    expect(model.calls[0]).toContain('<untrusted_data source="competitors">');
+    expect(model.calls[0]).toContain('Propose up to');
+    const s = (await call('GET', base(), undefined, MEMBER)).body;
+    // the duplicate is dropped
+    expect(s.topics).toEqual([expect.objectContaining({ name: 'Free delivery', source: 'suggested' }), expect.objectContaining({ name: 'Dimmable lighting', source: 'suggested' })]);
+    const acmeId = s.competitors[0].id;
+    expect(s.standing).toMatchObject({ id: job.id, status: 'done', stale: false, suggested: true, competitorIds: [acmeId] });
+    expect(s.standing.costUsd).toBeGreaterThan(0);
+    const [free, dim] = s.standing.standings;
+    // only items of the competitor's ledger count, and a yes needs one behind it
+    expect(free).toEqual({ topicId: s.topics[0].id, you: { coverage: 'no', note: 'You charge for shipping.' }, competitors: [{ competitorId: acmeId, coverage: 'yes', note: 'Free over $50.', itemKeys: ['offer-free-shipping'] }] });
+    expect(dim.competitors[0]).toMatchObject({ coverage: 'unknown', itemKeys: [] });
+  });
+
+  it('owners edit the topics, which compares again; members only read', async () => {
+    const s0 = (await call('GET', base())).body;
+    const topics = [{ id: s0.topics[1].id, name: 'Dimmable lighting', description: 'Lamps that dim' }, { name: 'Handmade in Sweden' }];
+    expect((await call('PUT', `${base()}/topics`, { topics }, MEMBER)).status).toBe(403);
+    expect((await call('PUT', `${base()}/topics`, { topics: [{ name: 'x' }] })).status).toBe(400);
+    expect((await call('PUT', `${base()}/topics`, { topics: [{ name: 'Same' }, { name: 'same' }] })).status).toBe(400);
+    const from = invoked.length;
+    const r = await call('PUT', `${base()}/topics`, { topics });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    expect(r.body.topics).toEqual([
+      expect.objectContaining({ id: s0.topics[1].id, source: 'suggested' }), expect.objectContaining({ name: 'Handmade in Sweden', source: 'manual', description: null }),
+    ]);
+    expect(r.body.standing.stale).toBe(true);
+    expect(r.body.comparison).toMatchObject({ status: 'queued', trigger: 'topics', suggested: false });
+    expect((await call('POST', `${base()}/comparisons`, {})).status).toBe(409); // one at a time
+    const job = invoked.slice(from).find((i) => i.mode === 'competitor_compare')!;
+    const model = new Scripted(() => ({ standings: [{ topic: 't2', you: { coverage: 'yes', note: 'Made in Malmö.' }, competitors: [] }] }));
+    await CC.runComparison(job.projectId, job.id, { model: () => model });
+    expect(model.calls[0]).not.toContain('Propose up to');
+    const s = (await call('GET', base())).body;
+    expect(s.standing).toMatchObject({ id: job.id, stale: false });
+    // every topic is judged: one the model skipped is unknown for everyone, and so is a competitor it left out
+    expect(s.standing.standings.map((x: { you: { coverage: string }; competitors: Array<{ coverage: string }> }) => [x.you.coverage, x.competitors[0].coverage]))
+      .toEqual([['unknown', 'unknown'], ['yes', 'unknown']]);
+    // reordering needs no new comparison
+    const re = await call('PUT', `${base()}/topics`, { topics: [...s.topics].reverse() });
+    expect(re.body.standing.stale).toBe(false);
+    expect(re.body.comparison.id).toBe(job.id);
   });
 
   it('a report where nothing changed never asks the model', async () => {

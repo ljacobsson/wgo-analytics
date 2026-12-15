@@ -4261,7 +4261,7 @@ export interface CompetitorWatchState {
   canManage: boolean; // project owners
   ready: string | null; // why checks can't run now (null: they can)
   model: string; // the agents' model
-  estimate: { perCompetitorUsd: number | null; digestUsd: number | null; suggestUsd: number | null }; // at most, about
+  estimate: { perCompetitorUsd: number | null; digestUsd: number | null; suggestUsd: number | null; compareUsd: number | null }; // at most, about
   usage: { month: string; spentUsd: number; capUsd: number | null };
   settings: CompetitorWatchSettings;
   competitors: Competitor[];
@@ -4269,6 +4269,9 @@ export interface CompetitorWatchState {
   reports: CompetitorReportSummary[]; // newest first, up to 20
   latest: CompetitorReport | null; // the newest report, running or finished
   suggestions: CompetitorSuggestionBatch | null; // the latest batch
+  topics: CompetitorTopic[]; // what the brand and its competitors are compared on, in the owners' order
+  comparison: CompetitorComparison | null; // the latest comparison on the topics (running, or the latest finished)
+  standing: CompetitorComparison | null; // the latest done comparison: what "Where you stand" shows (may be comparison itself)
 }
 export interface CompetitorDetail {
   competitor: Competitor;
@@ -4286,6 +4289,47 @@ export interface CompetitorInput { name: string; url: string; focus?: string | n
 // GET    /api/projects/{pid}/competitors/reports/{id}            -> CompetitorReport (any member)
 // POST   /api/projects/{pid}/competitors/suggestions             -> CompetitorSuggestionBatch (owners)
 // POST   /api/projects/{pid}/competitors/suggestions/{sid}/accept|dismiss -> CompetitorWatchState (owners)
+// PUT    /api/projects/{pid}/competitors/topics  {topics: CompetitorTopicInput[]} -> CompetitorWatchState (owners: the whole list,
+//        in order; then compares on them)
+// POST   /api/projects/{pid}/competitors/comparisons  {suggest?: boolean} -> CompetitorWatchState (owners: compare now; suggest: also
+//        propose topics, the default without any; 409 while one runs or without a ledger; 429 over 10 a day)
+
+// Topics: what "Where you stand" compares the brand and its competitors on, specific to their market ("PPWR readiness",
+// "EPR fee reporting"), instead of the ledger's generic kinds. The agents' model proposes them from the brand's site,
+// company context and the competitors' ledgers; owners rename, remove and add their own (up to MAX_COMPETITOR_TOPICS).
+// A comparison is one model call (lib/competitors/compare.ts, in SiteReviewFunction) over the stored ledgers, no
+// sites read: for each topic, whether the brand covers it (from its pages and company context) and whether each
+// competitor does (from its ledger, citing the items). It runs after a report with changes, when the topics are saved,
+// and when an owner asks; it counts towards the monthly cap.
+export const MAX_COMPETITOR_TOPICS = 20;
+export interface CompetitorTopicInput { id?: string; name: string; description?: string | null }
+export interface CompetitorTopic {
+  id: string;
+  name: string; // "PPWR readiness"
+  description: string | null; // what counts, one sentence: told to the model
+  source: 'suggested' | 'manual';
+}
+/** yes: offers it; partly: some of it, or only says so; no: their site (or the brand's pages) shows no sign of it; unknown: can't tell. */
+export type TopicCoverage = 'yes' | 'partly' | 'no' | 'unknown';
+export interface TopicStanding {
+  topicId: string;
+  you: { coverage: TopicCoverage; note: string | null }; // note: why, one sentence
+  competitors: Array<{ competitorId: string; coverage: TopicCoverage; note: string | null; itemKeys: string[] }>; // itemKeys: the ledger items it rests on
+}
+export interface CompetitorComparison {
+  id: string;
+  trigger: 'manual' | 'topics' | 'report' | 'mcp';
+  requestedBy: string | null;
+  status: 'queued' | 'running' | 'done' | 'failed';
+  suggested: boolean; // it proposed topics (they're in the list with source 'suggested')
+  standings: TopicStanding[]; // done: one per topic it was given, in the topics' order
+  competitorIds: string[]; // the competitors it compared
+  stale: boolean; // the topics changed since, or a competitor's ledger did
+  costUsd: number | null;
+  error: string | null;
+  createdAt: string;
+  finishedAt: string | null;
+}
 
 // ---------------------------------------------------------------- the menu's indicators
 

@@ -17,7 +17,7 @@ import { featureAllowed } from '../limits';
 import { isUuid } from '../projects';
 import { lastSlot, nextSlot, siteOrigin, validTz } from '../siteReviews';
 import { location } from '../store/files';
-import { CHECK_ESTIMATE, DIGEST_ESTIMATE, SUGGEST_ESTIMATE } from './prompt';
+import { CHECK_ESTIMATE, COMPARE_ESTIMATE, DIGEST_ESTIMATE, SUGGEST_ESTIMATE } from './prompt';
 
 /**
  * Competitor watch (the contract's "Competitor watch" section): which competitors a project watches, when they're
@@ -302,10 +302,10 @@ export async function getReport(pid: string, id: string, now = Date.now()): Prom
   return toReport(r, checks, new Map(comps.map((c) => [c.id, c])), now);
 }
 
-/** What the model cost the project this month: checks, digests and suggestions. */
+/** What the model cost the project this month: checks, digests, suggestions and comparisons. */
 export async function monthSpent(pid: string, now = Date.now()): Promise<number> {
   const start = new Date(`${new Date(now).toISOString().slice(0, 7)}-01T00:00:00Z`);
-  const sums = await Promise.all(['competitor_checks', 'competitor_reports', 'competitor_suggestions'].map((t) =>
+  const sums = await Promise.all(['competitor_checks', 'competitor_reports', 'competitor_suggestions', 'competitor_comparisons'].map((t) =>
     query<{ s: number | null }>(`SELECT sum(cost_usd) AS s FROM ${t} WHERE project_id = $1 AND created_at >= $2`, [pid, start])));
   return Math.round(sums.reduce((n, [r]) => n + Number(r?.s ?? 0), 0) * 1e6) / 1e6;
 }
@@ -356,9 +356,11 @@ export async function getState(pid: string, canManage: boolean, now = Date.now()
     };
   });
   const per = estimateCost(cfg.modelId, CHECK_ESTIMATE), dig = estimateCost(cfg.modelId, DIGEST_ESTIMATE), sug = estimateCost(cfg.modelId, SUGGEST_ESTIMATE);
+  const { comparisonState } = await import('./compare');
+  const topics = await comparisonState(pid, ledgers, now);
   return {
     canManage, ready, model: modelLabel(cfg.provider, cfg.modelId),
-    estimate: { perCompetitorUsd: per, digestUsd: dig, suggestUsd: sug },
+    estimate: { perCompetitorUsd: per, digestUsd: dig, suggestUsd: sug, compareUsd: estimateCost(cfg.modelId, COMPARE_ESTIMATE) },
     usage: { month: new Date(now).toISOString().slice(0, 7), spentUsd: spent, capUsd: settings?.cap_usd == null ? null : Number(settings.cap_usd) },
     settings: settingsOf(settings, now),
     competitors: watching.map((c) => toCompetitor(c, lastOf.get(c.id), ledgers.get(c.id), now)),
@@ -366,6 +368,7 @@ export async function getState(pid: string, canManage: boolean, now = Date.now()
     reports: summaries,
     latest: reports[0] ? toReport(reports[0], byReport.get(reports[0].id) ?? [], names, now) : null,
     suggestions: suggest ? toBatch(suggest, now) : null,
+    ...topics,
   };
 }
 
@@ -452,11 +455,12 @@ export async function startReport(pid: string, email: string | null, trigger: Co
 }
 
 let lambda: LambdaClient | undefined;
-/** Hand a check or a suggestion batch to SiteReviewFunction (async); locally, without the function, it runs in this process. */
-export async function dispatch(mode: 'competitor_check' | 'competitor_suggest', projectId: string, id: string): Promise<void> {
+/** Hand a check, a suggestion batch or a comparison to SiteReviewFunction (async); locally, without the function, it runs in this process. */
+export async function dispatch(mode: 'competitor_check' | 'competitor_suggest' | 'competitor_compare', projectId: string, id: string): Promise<void> {
   const fn = process.env.SITE_REVIEW_FUNCTION;
   if (!fn) {
-    const run = mode === 'competitor_check' ? (await import('./check')).runCheck : (await import('./suggest')).runSuggestions;
+    const run = mode === 'competitor_check' ? (await import('./check')).runCheck
+      : mode === 'competitor_suggest' ? (await import('./suggest')).runSuggestions : (await import('./compare')).runComparison;
     void run(projectId, id).catch((err) => console.error(`${mode} failed`, redactSecrets(String(err))));
     return;
   }
@@ -547,7 +551,7 @@ export async function purgeCompetitors(pid: string): Promise<void> {
     await location().remove(files.map((f) => f.key));
     if (files.length < 1000) break;
   }
-  for (const t of ['competitor_checks', 'competitor_reports', 'competitor_suggestions', 'competitors', 'competitor_watch_settings']) {
+  for (const t of ['competitor_checks', 'competitor_reports', 'competitor_suggestions', 'competitor_comparisons', 'competitor_topics', 'competitors', 'competitor_watch_settings']) {
     await execute(`DELETE FROM ${t} WHERE project_id = $1`, [pid]);
   }
 }

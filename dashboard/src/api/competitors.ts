@@ -1,14 +1,15 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from './client';
-import type { CompetitorDetail, CompetitorInput, CompetitorReport, CompetitorSuggestionBatch, CompetitorWatchSettingsInput, CompetitorWatchState } from './contract';
+import type { CompetitorDetail, CompetitorInput, CompetitorReport, CompetitorSuggestionBatch, CompetitorTopicInput, CompetitorWatchSettingsInput, CompetitorWatchState } from './contract';
 
 // ---------- Competitor watch ----------
 const base = (pid: string) => `/api/projects/${pid}/competitors`;
 const stateKey = (pid: string) => ['competitors', pid] as const;
 const running = (s: CompetitorWatchState | undefined) =>
-  !!s && (s.latest?.status === 'running' || s.suggestions?.status === 'queued' || s.suggestions?.status === 'running');
+  !!s && (s.latest?.status === 'running' || s.suggestions?.status === 'queued' || s.suggestions?.status === 'running'
+    || s.comparison?.status === 'queued' || s.comparison?.status === 'running');
 
-/** The watched competitors, the schedule and the latest report; polled while a check or a suggestion batch runs. */
+/** The watched competitors, the schedule, the latest report and the topics; polled while a check, suggestions or a comparison run. */
 export const useCompetitorWatch = (pid: string) =>
   useQuery({
     queryKey: stateKey(pid),
@@ -48,6 +49,12 @@ export const useRemoveCompetitor = (pid: string) =>
   useStateMutation(pid, (id: string) => api<CompetitorWatchState>(`${base(pid)}/${id}`, { method: 'DELETE' }));
 export const useSaveCompetitorSettings = (pid: string) =>
   useStateMutation(pid, (b: Partial<CompetitorWatchSettingsInput>) => api<CompetitorWatchState>(`${base(pid)}/settings`, { method: 'PATCH', body: b }));
+/** The whole list of topics, in order; saving compares on them. */
+export const useSaveCompetitorTopics = (pid: string) =>
+  useStateMutation(pid, (topics: CompetitorTopicInput[]) => api<CompetitorWatchState>(`${base(pid)}/topics`, { method: 'PUT', body: { topics } }));
+/** Compare on the topics now; suggest: also propose topics. */
+export const useCompareCompetitors = (pid: string) =>
+  useStateMutation(pid, (b: { suggest?: boolean }) => api<CompetitorWatchState>(`${base(pid)}/comparisons`, { method: 'POST', body: b }));
 export const useDecideCompetitorSuggestion = (pid: string) =>
   useStateMutation(pid, ({ id, accept }: { id: string; accept: boolean }) => api<CompetitorWatchState>(`${base(pid)}/suggestions/${id}/${accept ? 'accept' : 'dismiss'}`, { method: 'POST' }));
 

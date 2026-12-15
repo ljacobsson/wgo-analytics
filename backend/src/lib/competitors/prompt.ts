@@ -15,6 +15,8 @@ import { quoteOn, type TextDiff } from './pages';
 export const CHECK_ESTIMATE: Usage = { inputTokens: 35_000, outputTokens: 5_000 };
 export const DIGEST_ESTIMATE: Usage = { inputTokens: 12_000, outputTokens: 2_500 };
 export const SUGGEST_ESTIMATE: Usage = { inputTokens: 14_000, outputTokens: 2_000 };
+/** A comparison on the topics (compare.ts). */
+export const COMPARE_ESTIMATE: Usage = { inputTokens: 40_000, outputTokens: 8_000 };
 const MAX_CHARS = 90_000, MAX_DIFF = 3_500, MAX_ITEMS = 60, MAX_CHANGES = 30;
 
 export interface Brand {
@@ -84,7 +86,7 @@ const RawReading = z.object({
 });
 type RawReading = z.infer<typeof RawReading>;
 
-const brandBlock = (b: Brand) => block('brand', {
+export const brandBlock = (b: Brand) => block('brand', {
   name: b.name, website: b.origin, description: b.description || null, customers: b.customers || null,
   pages: b.pages.slice(0, 25),
 });
@@ -109,7 +111,7 @@ export function checkMessage(i: CheckInput): string {
   ].filter(Boolean).join('\n\n');
 }
 
-const clean = (s: unknown, max: number) => (typeof s === 'string' ? s.replace(/\s+/g, ' ').trim().slice(0, max) : '');
+export const clean = (s: unknown, max: number) => (typeof s === 'string' ? s.replace(/\s+/g, ' ').trim().slice(0, max) : '');
 export const slug = (s: string) => s.normalize('NFKD').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60);
 
 /**
@@ -163,7 +165,7 @@ export function verifyReading(raw: RawReading, i: CheckInput): CheckResult {
   return { summary: clean(raw.summary, 800) || null, items: items.slice(0, MAX_ITEMS), changes: changes.slice(0, MAX_CHANGES), dropped };
 }
 
-async function submitOnce<T>(model: Model, o: { name: string; system: string; tool: string; description: string; schema: z.ZodType<T>; message: string }, signal: AbortSignal): Promise<{ raw: T | null; usage: Usage }> {
+export async function submitOnce<T>(model: Model, o: { name: string; system: string; tool: string; description: string; schema: z.ZodType<T>; message: string }, signal: AbortSignal): Promise<{ raw: T | null; usage: Usage }> {
   let raw: T | null = null;
   const submit = tool({
     name: o.tool, description: o.description, inputSchema: o.schema as never,

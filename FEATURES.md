@@ -229,7 +229,13 @@ Name your competitors (AI search's are there already, or let WGO suggest some) a
 week. The first time, it describes each one: how they position themselves, what they sell and for how much, their
 offers, claims, integrations and customers. After that you only hear about what changed: a new plan, a price that went
 up, free shipping that disappeared, a bold new claim, a page that just appeared in their sitemap. Each report comes with
-what it means for you and a few things you could do, and Where you stand lists what they offer that you don't.
+what it means for you and a few things you could do.
+
+Where you stand compares you with them on the topics your buyers choose on, the ones specific to your market ("PPWR
+readiness", "EPR fee reporting"), not generic ones like pricing. WGO proposes them from your site, your company context and
+what your competitors say, and you rename, remove or add your own. For each topic you see who covers it, with what
+on their site it rests on: a Venn of you against all of them, and of you against two you pick, what only you offer,
+and the gaps.
 
 Unchanged pages are never sent to the model, so a quiet week costs nothing. Reports can go to Slack.
 

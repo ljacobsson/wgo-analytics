@@ -1,60 +1,50 @@
 import { useMemo, useRef, useState, type ReactNode } from 'react';
-import type { AiCompetitorEntity, Competitor, CompetitorDetail, CompetitorItemKind } from '../../api/contract';
+import type { AiCompetitorEntity, Competitor, CompetitorComparison, CompetitorDetail, CompetitorTopic, TopicCoverage } from '../../api/contract';
 import { useAiCompetitors, useFeatures } from '../../api/hooks';
 import { cn, fmtNum } from '../../lib/format';
 import { useProject } from '../../lib/project';
 import { Card, CardHeader, Segmented } from '../../ui/kit';
-import { KIND_LABEL } from './shared';
 
 /**
- * The pictures on "Where you stand", from each competitor's ledger: every item is tagged with whether you offer or say
- * the same (`you`). Only their sites are read, so the overlap is of what *they* say: how much of it you share, and what
- * you lack. Nothing here matches items across competitors.
- *
- * - Overlap: you in the middle, each competitor a circle around you. Its area is the items judged, and the part
- *   inside your circle is the share you offer too (an Euler diagram, true to area per competitor).
- * - Gap matrix: kinds by competitor, how many things they say that you don't. A cell filters the lists below.
- * - Rival map: overlap against how much they change (or, with AI search, how often AI answers mention them).
+ * Two of the pictures on "Where you stand", from the latest comparison on the topics (Standing.tsx has the rest):
+ * - Overlap: you in the middle, each competitor a circle around you, sized by the topics it covers; the part inside
+ *   your circle is the share of them you cover too (an Euler diagram, true to area per competitor).
+ * - Rival map: that overlap against how much they change (or, with AI search, how often AI answers name them).
  */
 
 // Blue is you, orange is them, everywhere on this tab.
-const YOU_C = 'var(--s1)';
-const THEM_C = 'var(--s2)';
-const tint = (c: string, pct: number) => `color-mix(in oklab, ${c} ${pct}%, transparent)`;
+export const YOU_C = 'var(--s1)';
+export const THEM_C = 'var(--s2)';
+export const tint = (c: string, pct: number) => `color-mix(in oklab, ${c} ${pct}%, transparent)`;
 const pct = (r: number | null) => (r == null ? '–' : `${Math.round(r * 100)}%`);
+export const covered = (c: TopicCoverage | undefined) => c === 'yes' || c === 'partly';
 
+/** Of the topics a competitor covers: how many you cover too (have), don't (lack) or can't tell (unknown). */
 export interface Tally { have: number; lack: number; unknown: number }
 export interface StandingRow {
   c: Competitor;
   all: Tally;
-  byKind: Partial<Record<CompetitorItemKind, Tally>>;
   share: number | null; // have / (have + lack): null when nothing was judged
   changes: number; // across its recent checks after the first look
   checks: number; // those checks
   ai: AiCompetitorEntity | null;
 }
-export interface StandingFilter { competitorId?: string; kind?: CompetitorItemKind }
 
-const empty = (): Tally => ({ have: 0, lack: 0, unknown: 0 });
-
-export function standingRows(details: CompetitorDetail[], kinds: CompetitorItemKind[], ai: AiCompetitorEntity[] | null): StandingRow[] {
-  return details.map((d) => {
-    const all = empty();
-    const byKind: StandingRow['byKind'] = {};
-    for (const i of d.items) {
-      if (!kinds.includes(i.kind)) continue;
-      const k = (byKind[i.kind] ??= empty());
-      const y = i.you ?? 'unknown';
-      k[y]++; all[y]++;
+export function standingRows(cmp: CompetitorComparison, topics: CompetitorTopic[], competitors: Competitor[], details: CompetitorDetail[], ai: AiCompetitorEntity[] | null): StandingRow[] {
+  const ids = new Set(topics.map((t) => t.id));
+  const rows = cmp.standings.filter((s) => ids.has(s.topicId));
+  return competitors.filter((c) => cmp.competitorIds.includes(c.id)).map((c) => {
+    const all: Tally = { have: 0, lack: 0, unknown: 0 };
+    for (const s of rows) {
+      if (!covered(s.competitors.find((x) => x.competitorId === c.id)?.coverage)) continue;
+      all[covered(s.you.coverage) ? 'have' : s.you.coverage === 'no' ? 'lack' : 'unknown']++;
     }
     const judged = all.have + all.lack;
-    const later = d.history.filter((h) => !h.baseline);
+    const later = details.find((d) => d.competitor.id === c.id)?.history.filter((h) => !h.baseline) ?? [];
     return {
-      c: d.competitor, all, byKind,
-      share: judged ? all.have / judged : null,
-      changes: later.reduce((n, h) => n + h.changes.length, 0),
-      checks: later.length,
-      ai: ai?.find((e) => !e.brand && e.id === d.competitor.aiCompetitorId) ?? null,
+      c, all, share: judged ? all.have / judged : null,
+      changes: later.reduce((n, h) => n + h.changes.length, 0), checks: later.length,
+      ai: ai?.find((e) => !e.brand && e.id === c.aiCompetitorId) ?? null,
     };
   });
 }
@@ -73,7 +63,7 @@ export function useAiEntities(competitors: Competitor[]) {
 
 // ---------------------------------------------------------------- hover card
 
-function useTip() {
+export function useTip() {
   const box = useRef<HTMLDivElement>(null);
   const [tip, setTip] = useState<{ x: number; y: number; body: ReactNode } | null>(null);
   const show = (e: React.MouseEvent | React.FocusEvent, body: ReactNode) => {
@@ -94,9 +84,9 @@ function useTip() {
 function TallyLines({ t }: { t: Tally }) {
   return (
     <div className="mt-1 space-y-0.5 tnum text-muted">
-      <div className="flex items-center gap-2"><i className="h-2 w-2 rounded-sm" style={{ background: YOU_C }} />You offer too<span className="ml-auto text-fg">{t.have}</span></div>
-      <div className="flex items-center gap-2"><i className="h-2 w-2 rounded-sm" style={{ background: THEM_C }} />Only they offer<span className="ml-auto text-fg">{t.lack}</span></div>
-      {t.unknown > 0 && <div className="flex items-center gap-2"><i className="h-2 w-2 rounded-sm bg-[var(--line-strong)]" />Couldn’t tell<span className="ml-auto text-fg">{t.unknown}</span></div>}
+      <div className="flex items-center gap-2"><i className="h-2 w-2 rounded-sm" style={{ background: YOU_C }} />Topics you cover too<span className="ml-auto text-fg">{t.have}</span></div>
+      <div className="flex items-center gap-2"><i className="h-2 w-2 rounded-sm" style={{ background: THEM_C }} />Only they cover<span className="ml-auto text-fg">{t.lack}</span></div>
+      {t.unknown > 0 && <div className="flex items-center gap-2"><i className="h-2 w-2 rounded-sm bg-[var(--line-strong)]" />Can’t tell about you<span className="ml-auto text-fg">{t.unknown}</span></div>}
     </div>
   );
 }
@@ -161,14 +151,14 @@ export function OverlapCard({ rows, onCompetitor }: { rows: StandingRow[]; onCom
   const body = (x: StandingRow) => (
     <>
       <div className="font-medium text-fg">{x.c.name}</div>
-      <div className="text-faint">{x.share == null ? 'Nothing judged yet' : `You offer ${pct(x.share)} of what their site says`}</div>
+      <div className="text-faint">{x.share == null ? 'They cover none of the topics' : `You cover ${pct(x.share)} of the topics they cover`}</div>
       <TallyLines t={x.all} />
     </>
   );
   return (
     <Card>
       <CardHeader title="How much you overlap"
-        sub={`Each circle is a competitor, sized by what their site says. The part inside yours is what you offer too: ${fmtNum(shared)} things shared, ${fmtNum(lacking)} only they offer.`} />
+        sub={`Each circle is a competitor, sized by how many of the topics they cover. The part inside yours is the share you cover too: ${fmtNum(shared)} shared, ${fmtNum(lacking)} only theirs, counted per competitor.`} />
       <div className="grid items-center gap-4 px-4 pb-4 md:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
         <div ref={tip.box} className="relative">
           <svg viewBox={vb} className="mx-auto block max-h-[420px] w-full select-none" role="img"
@@ -180,7 +170,7 @@ export function OverlapCard({ rows, onCompetitor }: { rows: StandingRow[]; onCom
               const lx = CX + (p.d + p.r + 10) * cos, ly = CY + (p.d + p.r + 10) * sin;
               const anchor = Math.abs(cos) < 0.3 ? 'middle' : cos > 0 ? 'start' : 'end';
               return (
-                <g key={p.row.c.id} tabIndex={0} role="button" aria-label={`${p.row.c.name}: you offer ${pct(p.row.share)} of what they say`}
+                <g key={p.row.c.id} tabIndex={0} role="button" aria-label={`${p.row.c.name}: you cover ${pct(p.row.share)} of the topics they cover`}
                   className="cursor-pointer outline-none transition-opacity duration-200" opacity={dim ? 0.35 : 1}
                   onMouseEnter={(e) => { setHover(p.row.c.id); tip.show(e, body(p.row)); }} onMouseMove={(e) => tip.show(e, body(p.row))}
                   onMouseLeave={() => { setHover(null); tip.hide(); }} onFocus={(e) => { setHover(p.row.c.id); tip.show(e, body(p.row)); }} onBlur={() => { setHover(null); tip.hide(); }}
@@ -216,71 +206,11 @@ export function OverlapCard({ rows, onCompetitor }: { rows: StandingRow[]; onCom
             );
           })}
           <div className="flex flex-wrap gap-x-4 gap-y-1 px-2 pt-1 text-[11.5px] text-faint">
-            <span className="flex items-center gap-1.5"><i className="h-2 w-2 rounded-sm" style={{ background: YOU_C }} />You offer too</span>
-            <span className="flex items-center gap-1.5"><i className="h-2 w-2 rounded-sm" style={{ background: THEM_C }} />Only they offer</span>
-            <span className="flex items-center gap-1.5"><i className="h-2 w-2 rounded-sm bg-[var(--line-strong)]" />Couldn’t tell</span>
+            <span className="flex items-center gap-1.5"><i className="h-2 w-2 rounded-sm" style={{ background: YOU_C }} />You cover too</span>
+            <span className="flex items-center gap-1.5"><i className="h-2 w-2 rounded-sm" style={{ background: THEM_C }} />Only they cover</span>
+            <span className="flex items-center gap-1.5"><i className="h-2 w-2 rounded-sm bg-[var(--line-strong)]" />Can’t tell about you</span>
           </div>
         </div>
-      </div>
-    </Card>
-  );
-}
-
-// ---------------------------------------------------------------- gap matrix
-
-export function GapMatrix({ rows, kinds, filter, onFilter }: { rows: StandingRow[]; kinds: CompetitorItemKind[]; filter: StandingFilter | null; onFilter: (f: StandingFilter | null) => void }) {
-  const tip = useTip();
-  const used = kinds.filter((k) => rows.some((x) => x.byKind[k]));
-  const total = (k: CompetitorItemKind): Tally => rows.reduce((t, x) => ({ have: t.have + (x.byKind[k]?.have ?? 0), lack: t.lack + (x.byKind[k]?.lack ?? 0), unknown: t.unknown + (x.byKind[k]?.unknown ?? 0) }), empty());
-  const max = Math.max(1, ...used.flatMap((k) => rows.map((x) => x.byKind[k]?.lack ?? 0)));
-  const maxAll = Math.max(1, ...used.map((k) => total(k).lack));
-  const is = (f: StandingFilter) => filter?.competitorId === f.competitorId && filter?.kind === f.kind;
-  const toggle = (f: StandingFilter) => onFilter(is(f) ? null : f);
-  const cols = { gridTemplateColumns: `minmax(150px,1.1fr) repeat(${rows.length}, minmax(76px,1fr)) minmax(76px,0.9fr)` };
-  const cell = (t: Tally | undefined, f: StandingFilter, scale: number, label: string) => {
-    if (!t) return <span key={label} className="grid h-11 place-items-center text-[12px] text-faint">–</span>;
-    const n = t.have + t.lack;
-    const body = (
-      <>
-        <div className="font-medium text-fg">{label}</div>
-        <TallyLines t={t} />
-        <div className="mt-1.5 text-faint">{is(f) ? 'Click to show everything again' : 'Click to list them below'}</div>
-      </>
-    );
-    return (
-      <button key={label} aria-pressed={is(f)} aria-label={`${label}: ${t.lack} you don’t offer, ${t.have} you do`}
-        className={cn('relative flex h-11 cursor-pointer flex-col items-center justify-center rounded-md border transition-colors',
-          is(f) ? 'border-[var(--fg)]' : 'border-transparent hover:border-[var(--line-strong)]')}
-        style={{ background: t.lack ? `color-mix(in oklab, ${THEM_C} ${Math.round(10 + (t.lack / scale) * 55)}%, var(--raised))` : 'var(--hl)' }}
-        onClick={() => toggle(f)} onMouseEnter={(e) => tip.show(e, body)} onMouseMove={(e) => tip.show(e, body)} onMouseLeave={tip.hide} onFocus={(e) => tip.show(e, body)} onBlur={tip.hide}>
-        <span className={cn('tnum text-[14px] font-semibold leading-none', !t.lack && 'text-faint')}>{t.lack}</span>
-        {n > 0 && <span className="mt-1 tnum text-[10.5px] leading-none text-muted">of {n}</span>}
-      </button>
-    );
-  };
-  return (
-    <Card className="overflow-x-auto">
-      <CardHeader title="Where the gaps are" sub="What each competitor’s site says that you don’t offer, by kind, out of what the model could judge. Click a cell to list those things below." />
-      <div ref={tip.box} className="relative px-4 pb-4" style={{ minWidth: 150 + (rows.length + 1) * 84 + 32 }}>
-        <div className="grid items-end gap-1.5 pb-1.5 text-[11.5px] font-medium text-muted" style={cols}>
-          <span />
-          {rows.map((x) => (
-            <button key={x.c.id} className={cn('cursor-pointer truncate rounded px-1 text-center hover:text-fg', is({ competitorId: x.c.id }) && 'text-fg underline underline-offset-4')}
-              title={`${x.c.name}: list all its gaps`} onClick={() => toggle({ competitorId: x.c.id })}>{x.c.name}</button>
-          ))}
-          <span className="text-center text-faint">All</span>
-        </div>
-        <div className="space-y-1.5">
-          {used.map((k) => (
-            <div key={k} className="grid items-center gap-1.5" style={cols}>
-              <button className={cn('cursor-pointer truncate text-left text-[12.5px] hover:text-fg', is({ kind: k }) ? 'text-fg underline underline-offset-4' : 'text-muted')}
-                onClick={() => toggle({ kind: k })}>{KIND_LABEL[k]}</button>
-              {rows.map((x) => cell(x.byKind[k], { competitorId: x.c.id, kind: k }, max, `${x.c.name} · ${KIND_LABEL[k]}`))}
-              {cell(total(k), { kind: k }, maxAll, `All competitors · ${KIND_LABEL[k]}`)}
-            </div>
-          ))}
-        </div>
-        {tip.el}
       </div>
     </Card>
   );
@@ -327,18 +257,18 @@ export function RivalMap({ rows, brand, onCompetitor }: { rows: StandingRow[]; b
     <>
       <div className="font-medium text-fg">{x.c.name}</div>
       <div className="mt-1 space-y-0.5 tnum text-muted">
-        <div className="flex justify-between gap-3"><span>You offer of what they say</span><span className="text-fg">{pct(x.share)}</span></div>
+        <div className="flex justify-between gap-3"><span>Of their topics, you cover</span><span className="text-fg">{pct(x.share)}</span></div>
         <div className="flex justify-between gap-3"><span>Changes in {x.checks} check{x.checks === 1 ? '' : 's'}</span><span className="text-fg">{fmtNum(x.changes)}</span></div>
         {x.ai?.mentioned.rate != null && <div className="flex justify-between gap-3"><span>AI answers naming them</span><span className="text-fg">{pct(x.ai.mentioned.rate)}</span></div>}
-        <div className="flex justify-between gap-3"><span>Things judged</span><span className="text-fg">{x.all.have + x.all.lack}</span></div>
+        <div className="flex justify-between gap-3"><span>Topics they cover</span><span className="text-fg">{x.all.have + x.all.lack + x.all.unknown}</span></div>
       </div>
     </>
   );
   return (
     <Card>
       <CardHeader title="Rival map"
-        sub={ax === 'ai' ? 'How alike each competitor is to you, against how often AI answers name them (last 30 days). Bigger dots say more on their sites.'
-          : 'How alike each competitor is to you, against how much their site changed since the first look. Bigger dots say more on their sites.'}
+        sub={ax === 'ai' ? 'How alike each competitor is to you, against how often AI answers name them (last 30 days). Bigger dots cover more of the topics.'
+          : 'How alike each competitor is to you, against how much their site changed since the first look. Bigger dots cover more of the topics.'}
         right={hasAi ? <Segmented<Axis> value={ax} onChange={setAxis} options={[{ value: 'ai', label: 'AI answers' }, { value: 'activity', label: 'Changes' }]} /> : undefined} />
       <div ref={tip.box} className="relative px-4 pb-4">
         <svg viewBox={`0 0 ${MW} ${MH}`} className="block w-full select-none" role="img"
@@ -352,7 +282,7 @@ export function RivalMap({ rows, brand, onCompetitor }: { rows: StandingRow[]; b
           {[0, 0.25, 0.5, 0.75, 1].map((s) => (
             <text key={s} x={X(s)} y={MH - PAD.b + 16} textAnchor="middle" fontSize={11} className="tnum fill-faint">{Math.round(s * 100)}%</text>
           ))}
-          <text x={PAD.l + pw / 2} y={MH - 4} textAnchor="middle" fontSize={11.5} className="fill-muted">Share of what they say that you offer too →</text>
+          <text x={PAD.l + pw / 2} y={MH - 4} textAnchor="middle" fontSize={11.5} className="fill-muted">Share of their topics you cover too →</text>
           {/* the quadrants */}
           <line x1={X(0.5)} x2={X(0.5)} y1={PAD.t} y2={PAD.t + ph} stroke="var(--line-strong)" strokeDasharray="3 4" />
           {brandRate == null && <line x1={PAD.l} x2={MW - PAD.r} y1={Y(yMid)} y2={Y(yMid)} stroke="var(--line-strong)" strokeDasharray="3 4" />}

@@ -5,7 +5,8 @@ import { useProject } from '../lib/project';
 import { useRoute, useSetParams } from '../lib/router';
 import { Button, Card, ErrorState, Segmented, Skeleton, useToast } from '../ui/kit';
 import { Manage } from './competitors/Manage';
-import { ProfileDrawer, Standing } from './competitors/Profiles';
+import { ProfileDrawer } from './competitors/Profiles';
+import { Standing } from './competitors/Standing';
 import { ReportView } from './competitors/Report';
 import { SettingsCard } from './competitors/Settings';
 import { usd } from './competitors/shared';
@@ -13,7 +14,7 @@ import { usd } from './competitors/shared';
 /**
  * Competitors: WGO reads the sites of the competitors a project watches on a schedule and reports what they changed
  * (backend lib/competitors/). Tabs: the report (?report=id for an earlier one), the watched competitors and suggested
- * ones, where you stand (what they offer that you don't), and the schedule. ?competitor=id opens one's profile.
+ * ones, where you stand (you and them compared on your market's topics: competitors/Standing.tsx), and the schedule. ?competitor=id opens one's profile.
  */
 type Tab = 'report' | 'competitors' | 'standing' | 'settings';
 const TABS: Tab[] = ['report', 'competitors', 'standing', 'settings'];

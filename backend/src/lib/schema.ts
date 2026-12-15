@@ -1464,4 +1464,33 @@ export const SCHEMA_STATEMENTS: string[] = [
      finished_at timestamptz,
      PRIMARY KEY (project_id, id)
    )`,
+  // what "Where you stand" compares on (lib/competitors/compare.ts): the project's topics, in the owners' order
+  `CREATE TABLE IF NOT EXISTS competitor_topics (
+     project_id uuid NOT NULL,
+     id uuid NOT NULL,
+     name text NOT NULL,
+     description text,
+     source text NOT NULL,
+     position integer NOT NULL DEFAULT 0,
+     created_at timestamptz NOT NULL DEFAULT now(),
+     PRIMARY KEY (project_id, id)
+   )`,
+  // one comparison of the brand and its competitors on the topics: the inputs it saw (topics_hash, ledgers: competitor
+  // id -> check id) tell whether it's stale; standings is TopicStanding[]
+  `CREATE TABLE IF NOT EXISTS competitor_comparisons (
+     project_id uuid NOT NULL,
+     id uuid NOT NULL,
+     trigger text NOT NULL,
+     requested_by text,
+     status text NOT NULL,
+     suggest boolean NOT NULL DEFAULT false,
+     topics_hash text,
+     ledgers jsonb,
+     standings jsonb,
+     cost_usd double precision,
+     error text,
+     created_at timestamptz NOT NULL DEFAULT now(),
+     finished_at timestamptz,
+     PRIMARY KEY (project_id, id)
+   )`,
 ];

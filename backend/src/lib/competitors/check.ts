@@ -323,7 +323,8 @@ export async function brandOf(pid: string, focus: string[], fetch: FetchText = l
 
 /**
  * When the report's last check ended: the digest (when anything changed, or on a first look), then done, and the
- * project's competitor_watch triggers are told. Only one caller gets past the claim.
+ * project's competitor_watch triggers are told; then a comparison on the topics when a ledger changed (compare.ts
+ * afterReport). Only one caller gets past the claim.
  */
 export async function finishReport(pid: string, reportId: string, deps: Pick<Deps, 'model'> = DEFAULT_DEPS): Promise<void> {
   const checks = await checkRows(pid, 'report_id = $2', [reportId]);
@@ -374,6 +375,8 @@ export async function finishReport(pid: string, reportId: string, deps: Pick<Dep
   const report = await getReport(pid, reportId);
   const { notifyCompetitorReport } = await import('../triggers');
   await notifyCompetitorReport(pid, noticeOf(report)).catch((err) => console.warn(JSON.stringify({ msg: 'notifying about a competitor report failed', error: String(err) })));
+  // the topics' comparison reads the ledgers this report kept
+  if (done.length) await (await import('./compare')).afterReport(pid);
 }
 
 export type { ReportRow };

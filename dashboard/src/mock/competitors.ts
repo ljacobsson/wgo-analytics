@@ -1,8 +1,9 @@
 import type {
   Competitor, CompetitorChange, CompetitorCheck, CompetitorDetail, CompetitorDigest, CompetitorImportance, CompetitorItem, CompetitorItemKind, CompetitorPage, CompetitorPageRole,
-  CompetitorReport, CompetitorReportSummary, CompetitorSuggestion, CompetitorSuggestionBatch, CompetitorWatchSettings, CompetitorWatchState,
+  CompetitorReport, CompetitorReportSummary, CompetitorSuggestion, CompetitorSuggestionBatch, CompetitorTopic as CompetitorTopicT, CompetitorWatchSettings, CompetitorWatchState,
 } from '../api/contract';
 import { uuidOf } from './rng';
+import { saveTopics, seedDemoTopics, settleCompare, startCompare, topicState, TopicsMockError, type MockComparison } from './competitorTopics';
 
 /**
  * Competitor watch in mock mode. The demo project (Acme, handmade ceramics in Stockholm) watches three competitors with a
@@ -27,6 +28,8 @@ interface Proj {
   reports: CompetitorReport[]; // oldest first
   batch: CompetitorSuggestionBatch | null;
   seq: number;
+  topics?: CompetitorTopicT[]; // competitorTopics.ts
+  comparisons?: MockComparison[];
 }
 interface State { projects: Record<string, Proj> }
 
@@ -263,6 +266,7 @@ function seedDemo(email: string, now: number): Proj {
   ];
   const p: Proj = { settings: defaults(email, now, true), competitors: comps, ledger, reports, batch: null, seq: 3 };
   for (const c of comps) refresh(p, c);
+  seedDemoTopics(p, now);
   const bt = now - 5 * DAY;
   p.batch = {
     id: 'sug_1', status: 'done', dropped: 2, costUsd: 0.05, error: null, createdAt: iso(bt), finishedAt: iso(bt + SUGGEST_MS),
@@ -293,9 +297,12 @@ function load(): State {
 const save = (s: State) => localStorage.setItem(KEY, JSON.stringify(s));
 
 function proj(s: State, pid: string, email: string): Proj {
-  return s.projects[pid] ??= pid === 'prj_demo'
+  const p = s.projects[pid] ??= pid === 'prj_demo'
     ? seedDemo(email, Date.now())
     : { settings: defaults(null, Date.now(), false), competitors: [], ledger: {}, reports: [], batch: null, seq: 0 };
+  // saved before topics existed
+  if (pid === 'prj_demo' && p.topics === undefined) seedDemoTopics(p, Date.now());
+  return p;
 }
 
 // ---------------------------------------------------------------- the schedule
@@ -390,7 +397,14 @@ function settle(p: Proj, now: number): boolean {
     } : null;
     Object.assign(r, mkReport(r.id, r.trigger, r.requestedBy, t0, checks, digest));
     for (const c of p.competitors) refresh(p, c);
+    // like the backend: a comparison on the topics after a report (it suggests them the first time)
+    const st = topicState(p, now);
+    // owners who removed every topic didn't ask for new ones
+    if (st.topics.length ? !st.standing || st.standing.stale : !st.standing) {
+      try { startCompare(p, null, 'report', undefined, now); } catch { /* one runs, or there's nothing to compare */ }
+    }
   }
+  if (settleCompare(p, now)) dirty = true;
   const b = p.batch;
   if (b && (b.status === 'queued' || b.status === 'running')) {
     const t0 = Date.parse(b.createdAt);
@@ -432,6 +446,7 @@ function spentUsd(p: Proj, now: number): number {
   let n = 0;
   for (const r of p.reports) if (r.createdAt.startsWith(month)) n += r.costUsd ?? 0;
   if (p.batch?.createdAt.startsWith(month)) n += p.batch.costUsd ?? 0;
+  for (const c of p.comparisons ?? []) if (c.createdAt.startsWith(month)) n += c.costUsd ?? 0;
   return r2(n);
 }
 
@@ -451,11 +466,12 @@ function stateOf(p: Proj, pid: string, owner: boolean, now: number): CompetitorW
   const settings = { ...p.settings, nextRunAt: nextRunAt(p.settings, now) };
   return {
     canManage: owner, ready: off ? OFF_REASON : null, model: 'Claude Sonnet 5.5',
-    estimate: { perCompetitorUsd: 0.08, digestUsd: 0.03, suggestUsd: 0.05 },
+    estimate: { perCompetitorUsd: 0.08, digestUsd: 0.03, suggestUsd: 0.05, compareUsd: 0.25 },
     usage: { month: iso(now).slice(0, 7), spentUsd: spentUsd(p, now), capUsd: p.settings.capUsd },
     settings, competitors: p.competitors,
     aiSearchWithoutSite: pid === 'prj_demo' ? [{ id: uuidOf(7, 3), name: 'Nordic Pottery Collective' }] : [],
     reports: newest.slice(0, 20).map(summaryOf), latest: newest[0] ? viewReport(newest[0], now) : null, suggestions: p.batch,
+    ...topicState(p, now),
   };
 }
 
@@ -567,6 +583,15 @@ export function competitorsApi(method: string, pid: string, rest: string[], url:
     p.reports.push(r);
     return done(viewReport(r, now));
   }
+  if (what === 'topics' && method === 'PUT' && !sub) {
+    try { saveTopics(p, email, b.topics, now); } catch (e) { if (e instanceof TopicsMockError) throw new CompetitorsMockError(e.status, e.message); throw e; }
+    return done(stateOf(p, pid, owner, now));
+  }
+  if (what === 'comparisons' && method === 'POST' && !sub) {
+    if (off()) throw new CompetitorsMockError(409, OFF_REASON);
+    try { startCompare(p, email, 'manual', typeof b.suggest === 'boolean' ? b.suggest : undefined, now); } catch (e) { if (e instanceof TopicsMockError) throw new CompetitorsMockError(e.status, e.message); throw e; }
+    return done(stateOf(p, pid, owner, now));
+  }
   if (what === 'suggestions' && method === 'POST' && !sub) {
     if (off()) throw new CompetitorsMockError(409, OFF_REASON);
     if (p.batch && (p.batch.status === 'queued' || p.batch.status === 'running')) throw new CompetitorsMockError(409, 'Suggestions are being made already');
@@ -583,7 +608,7 @@ export function competitorsApi(method: string, pid: string, rest: string[], url:
   }
 
   const c = what ? p.competitors.find((x) => x.id === what) : undefined;
-  if (what && what !== 'reports' && what !== 'settings' && what !== 'suggestions') {
+  if (what && !['reports', 'settings', 'suggestions', 'topics', 'comparisons'].includes(what)) {
     if (!c) throw new CompetitorsMockError(404, 'Competitor not found');
     if (method === 'GET') {
       const history: CompetitorDetail['history'] = [];

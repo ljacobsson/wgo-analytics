@@ -57,6 +57,7 @@ import * as ADR from '../lib/googleAds/report';
 import { workspacesOn } from '../lib/tenancy';
 import * as CW from '../lib/competitors';
 import * as CWS from '../lib/competitors/suggest';
+import * as CWC from '../lib/competitors/compare';
 import * as WS from '../lib/workspaces';
 import * as WAI from '../lib/workspaceAi';
 import * as PL from '../lib/platform';
@@ -488,12 +489,17 @@ async function route(method: string, parts: string[], q: Q, email: string, event
     const [what, id, action] = rest;
     if (!what && method === 'GET') return CW.getState(pid, owner);
     if (what === 'reports' && id && method === 'GET') return CW.getReport(pid, id);
-    if (what && what !== 'reports' && what !== 'suggestions' && what !== 'settings' && !id && method === 'GET') return CW.getCompetitor(pid, what);
+    if (what && !['reports', 'suggestions', 'settings', 'topics', 'comparisons'].includes(what) && !id && method === 'GET') return CW.getCompetitor(pid, what);
     if (!owner) throw new HttpError(403, 'Only project owners can do that');
     if (!what && method === 'POST') return CW.addCompetitor(pid, email, jsonBody(event));
     if (what === 'settings' && !id && method === 'PATCH') return CW.saveSettings(pid, email, jsonBody(event));
     if (what === 'reports' && !id && method === 'POST') return CW.startReport(pid, email, 'manual', jsonBody(event));
     if (what === 'suggestions' && !id && method === 'POST') return CWS.startSuggestions(pid, email);
+    if (what === 'topics' && !id && method === 'PUT') return CWC.saveTopics(pid, email, jsonBody(event));
+    if (what === 'comparisons' && !id && method === 'POST') {
+      await CWC.startComparison(pid, email, 'manual', jsonBody(event));
+      return CW.getState(pid, true);
+    }
     if (what === 'suggestions' && id && action === 'accept' && method === 'POST') return CWS.acceptSuggestion(pid, id, email);
     if (what === 'suggestions' && id && action === 'dismiss' && method === 'POST') return CWS.dismissSuggestion(pid, id);
     if (what && !id && method === 'PATCH') return CW.updateCompetitor(pid, what, jsonBody(event));

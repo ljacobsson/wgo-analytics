@@ -75,6 +75,7 @@ export const MCP_TOOLS: Array<{ group: string; tools: Array<[string, string]> }>
       ['list_ai_responses', 'The answers themselves'], ['get_ai_citations', 'Sites the answers cite'], ['start_ai_visibility_check', 'Ask the questions now'],
       ['list_competitor_crawls', 'Why competitors are cited'], ['start_competitor_crawl', 'Crawl a competitor’s cited pages'], ['decide_competitor_suggestion', 'Add or dismiss a suggested competitor'],
       ['get_competitor_watch', 'What competitors changed on their sites'], ['check_competitors', 'Check competitors’ sites now'],
+      ['set_competitor_topics', 'Set what you’re compared on'], ['compare_competitors', 'Compare with competitors on the topics'],
     ],
   },
   {

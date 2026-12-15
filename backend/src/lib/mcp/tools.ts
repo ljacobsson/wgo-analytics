@@ -18,7 +18,7 @@ import * as AIR from '../aiSearch/runs';
 import * as AISS from '../aiSearch/settings';
 import * as SV from '../surveys';
 import * as FL from '../flows';
-import { AI_PROVIDERS, AI_SOURCES, LLM_GROUP_BY, SITE_FINDING_CATEGORIES, SLACK_TEMPLATE_VARIABLES, SURVEY_TRIGGER_FIELDS, TRIGGER_WINDOWS, type Dashboard, type Project, type Trigger } from '../../contract';
+import { AI_PROVIDERS, AI_SOURCES, LLM_GROUP_BY, MAX_COMPETITOR_TOPICS, SITE_FINDING_CATEGORIES, SLACK_TEMPLATE_VARIABLES, SURVEY_TRIGGER_FIELDS, TRIGGER_WINDOWS, type Dashboard, type Project, type Trigger } from '../../contract';
 import { OPS } from '../filters';
 import { BREAKDOWN_DIMS } from '../rollups';
 import * as M from '../monitor';
@@ -47,6 +47,7 @@ import * as OUTP from '../outreachPosts';
 import * as OUTS from '../outreachStats';
 import * as CTX from '../companyContext';
 import * as CW from '../competitors';
+import * as CWC from '../competitors/compare';
 import { randomUUID } from 'node:crypto';
 import { normalizeMapFile, normalizeRelease, UPLOAD_URL_TTL_SECONDS, uploadUrl } from '../sourcemaps';
 
@@ -143,6 +144,10 @@ claims, integrations, customers, positioning and news, each with a quote. get_co
 the latest report (what changed since each one's previous check, what it means for the brand, and a digest with moves
 the brand could make) and, with competitorId, one competitor's whole ledger and history. A first check of a competitor
 is its profile, not changes. check_competitors checks them all now (owners; costs model tokens; only when asked).
+Where the brand stands: get_competitor_watch's \`topics\` are what it's compared with its competitors on, specific to
+its market (e.g. "PPWR readiness"), and \`standing\` judges the brand and each competitor on each (yes, partly, no,
+unknown, with the ledger items behind it). set_competitor_topics replaces the topics and compare_competitors compares
+again or proposes topics (owners; cost model tokens; only when asked).
 Google Search Console (when a project owner connected it in the dashboard): search_console puts Google's clicks,
 impressions, CTR and average position next to what the visitors Google Search sent did on the site (visits, bounces,
 goal conversions, JavaScript errors), per day, per landing page and per query.
@@ -1515,7 +1520,7 @@ url and none are done at once; card, screenshot and drawing are made in the back
     projectTool(
       'get_competitor_watch',
       'Competitor watch',
-      `What competitors' websites say and what they changed. Without competitorId: the watched competitors (each with its summary, items in its ledger and last check), the schedule and this month's model cost, the latest 20 reports, and one report in full (the latest, or reportId): per competitor its check (baseline: true is a first look, with \`items\` and \`summary\` instead of changes; \`skipped\` 'unchanged' means no page changed), its \`changes\` (added, changed, removed; before/after, a quote from the page, importance, why it matters to the brand, and \`you\`: whether the brand offers the same, judged from its site), prices that changed on a page, pages new in their sitemap and pages gone; and the report's \`digest\` (headline, summary, moves the brand could make). With competitorId: that competitor's whole ledger (\`items\`, what its site says now, with first and last seen) and its last 12 checks' changes. ${WATCH_UNTRUSTED}`,
+      `What competitors' websites say and what they changed. Without competitorId: the watched competitors (each with its summary, items in its ledger and last check), the schedule and this month's model cost, the latest 20 reports, and one report in full (the latest, or reportId): per competitor its check (baseline: true is a first look, with \`items\` and \`summary\` instead of changes; \`skipped\` 'unchanged' means no page changed), its \`changes\` (added, changed, removed; before/after, a quote from the page, importance, why it matters to the brand, and \`you\`: whether the brand offers the same, judged from its site), prices that changed on a page, pages new in their sitemap and pages gone; and the report's \`digest\` (headline, summary, moves the brand could make). With competitorId: that competitor's whole ledger (\`items\`, what its site says now, with first and last seen) and its last 12 checks' changes. Also \`topics\` (what the brand is compared on) and \`standing\`: the latest comparison on them, per topic whether the brand covers it (\`you\`) and each competitor does (\`coverage\` yes, partly, no or unknown, a \`note\` and the \`itemKeys\` of its ledger behind it); \`stale\` means the topics or a ledger changed since. ${WATCH_UNTRUSTED}`,
       {
         competitorId: z.string().uuid().optional().describe('One competitor\'s ledger and history (ids from this tool)'),
         reportId: z.string().uuid().optional().describe('This report in full instead of the latest'),
@@ -1537,6 +1542,39 @@ url and none are done at once; card, screenshot and drawing are made in the back
       async (pid) => {
         await P.requireOwner(email, pid);
         return CW.startReport(pid, email, 'mcp');
+      },
+      { ...CREATE, openWorldHint: true },
+    );
+
+    projectTool(
+      'set_competitor_topics',
+      'Set competitor topics',
+      `Replaces the topics the brand is compared with its competitors on (get_competitor_watch \`topics\` and \`standing\`): the whole list, in order, up to ${MAX_COMPETITOR_TOPICS}. Keep a topic's id to keep it; one without an id is new. Topics are capabilities buyers in the market choose on ("EPR fee reporting"), not generic kinds like pricing or claims. Saving compares on the new list (one model call, get_competitor_watch estimate.compareUsd). Project owners only.`,
+      {
+        topics: z.array(z.object({
+          id: z.string().uuid().optional().describe('An existing topic\'s id (from get_competitor_watch topics)'),
+          name: z.string().describe('2-5 words, e.g. "Supplier data collection"'),
+          description: z.string().optional().describe('What counts, one sentence: the model judges by it'),
+        })).max(MAX_COMPETITOR_TOPICS),
+      },
+      async (pid, a) => {
+        await P.requireOwner(email, pid);
+        const s = await CWC.saveTopics(pid, email, { topics: a.topics });
+        return { topics: s.topics, comparison: s.comparison };
+      },
+      CREATE,
+    );
+
+    projectTool(
+      'compare_competitors',
+      'Compare on the topics',
+      'Compares the brand and every checked competitor on the topics again, from their stored ledgers (no site is read); with suggest (the default when there are no topics) it first proposes topics for the market. It takes a minute or two, then get_competitor_watch has the standing. Project owners only. It costs model tokens (get_competitor_watch estimate.compareUsd), so only start one when asked to. Fails while one runs, before any competitor was checked, at the monthly cap, or after 10 in a day.',
+      { suggest: z.boolean().optional().describe('Also propose topics (default: only when there are none)') },
+      async (pid, a) => {
+        await P.requireOwner(email, pid);
+        await CWC.startComparison(pid, email, 'mcp', { suggest: a.suggest });
+        const s = await CW.getState(pid, true);
+        return { topics: s.topics, comparison: s.comparison };
       },
       { ...CREATE, openWorldHint: true },
     );
