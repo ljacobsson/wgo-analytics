@@ -61,6 +61,14 @@ ALLOWED_EMAIL_DOMAINS="${ALLOWED_EMAIL_DOMAINS:-}"
 step() { printf '\n\033[1;35m▸ %s\033[0m\n' "$*"; }
 die() { printf '\033[1;31m✖ %s\033[0m\n' "$*" >&2; exit 1; }
 
+# Fail early, with the CLI's own reason, when there are no usable credentials (expired SSO session, no profile, ...).
+# Otherwise the first AWS call below fails and its fallback misreads it (e.g. as a Lambda limit of 0).
+if ! sts_err="$(aws sts get-caller-identity --output text 2>&1 >/dev/null)"; then
+  sts_err="$(printf "%s" "$sts_err" | sed "/^[[:space:]]*$/d")"
+  die "Not signed in to AWS${AWS_PROFILE:+ (profile $AWS_PROFILE)}: ${sts_err:-aws sts get-caller-identity failed}
+  Sign in first, e.g. aws sso login${AWS_PROFILE:+ --profile $AWS_PROFILE}, or set AWS_PROFILE / AWS credentials, then deploy again."
+fi
+
 # The longest public Route 53 zone that is a suffix of the domain, e.g. example.com for wgo.example.com
 # (in the account of profile $2, else the deploy's).
 find_zone() {
@@ -124,7 +132,8 @@ if [ "$FRONTEND_ONLY" = false ]; then
   # New AWS accounts start with a Lambda concurrency limit of 10. The stack reserves some for its background functions
   # and Lambda keeps 10 unreserved, so it can't be created until the limit is raised (and ingest needs far more).
   reserved="$(awk '/ReservedConcurrentExecutions:/ { n += $2 } END { print n + 0 }' "$ROOT/backend/template.yaml")"
-  limit="$(aws lambda get-account-settings --query 'AccountLimit.ConcurrentExecutions' --output text 2>/dev/null || echo 0)"
+  limit="$(aws lambda get-account-settings --query 'AccountLimit.ConcurrentExecutions' --output text 2>&1)" \
+    || die "Could not read this account's Lambda concurrency limit: $limit"
   if [ "${limit:-0}" -lt $((reserved + 10)) ] 2>/dev/null; then
     die "This account's Lambda limit is $limit concurrent executions; WGO reserves $reserved and Lambda keeps 10 unreserved. Ask for 1000 (usually granted within a day): aws service-quotas request-service-quota-increase --service-code lambda --quota-code L-B99A9384 --desired-value 1000${AWS_REGION:+ --region $AWS_REGION}"
   elif [ "${limit:-0}" -lt 1000 ] 2>/dev/null; then
