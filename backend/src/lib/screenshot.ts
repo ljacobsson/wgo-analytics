@@ -208,11 +208,13 @@ export async function openBrowser(): Promise<{ shoot: Shooter; close: () => Prom
       try {
         await page.setViewport(MOBILE);
         const again = await page.goto(origin + '/', { waitUntil: 'load', timeout: NAV_TIMEOUT_MS });
-        if (again && again.status() >= 200 && again.status() < 300) {
-          await new Promise((r) => setTimeout(r, SETTLE_MS));
-          mobile = await page.screenshot({ type: 'jpeg', quality: 65 });
-        }
-      } catch { /* desktop only */ }
+        // the page is cached from the desktop load, so the server usually answers 304 Not Modified this time
+        if (!again || again.status() >= 400) throw new Error(`the homepage answered ${again?.status() ?? 'nothing'}`);
+        await new Promise((r) => setTimeout(r, SETTLE_MS));
+        mobile = await page.screenshot({ type: 'jpeg', quality: 65 });
+      } catch (err) {
+        console.warn(JSON.stringify({ screenshot: origin, mobile: ((err as Error)?.message ?? 'failed').slice(0, 300) }));
+      }
       // the icon: opened in the same page, so it passes the same address checks; the first usable one wins
       let icon: string | null = null;
       for (const href of await page.evaluate<string[]>(ICON_CANDIDATES).catch(() => [] as string[])) {

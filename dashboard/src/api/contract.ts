@@ -4495,9 +4495,9 @@ export const SUMMARY_SECTIONS: readonly SummarySectionDef[] = [
     id: 'site_health', title: 'Site review', page: 'site-review', description: 'What site reviews found: open findings and new ones.',
     metrics: [
       sMetric('open', 'Open findings', 'count', 'down', true, 'Findings not done or dismissed, now'),
-      sMetric('high', 'High severity', 'count', 'down', true, 'Open findings of high severity, now'),
+      sMetric('high', 'High-severity findings', 'count', 'down', true, 'Open findings of high severity, now'),
       sMetric('new', 'New findings', 'count', 'down', true, 'Findings first seen in the period'),
-      sMetric('done', 'Fixed', 'count', 'up', true, 'Findings marked done or resolved in the period'),
+      sMetric('done', 'Findings fixed', 'count', 'up', true, 'Findings marked done or resolved in the period'),
     ],
     charts: [sChart('categories', 'Open findings per category', true)],
   },
