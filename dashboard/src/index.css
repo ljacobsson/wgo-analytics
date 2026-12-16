@@ -306,3 +306,13 @@ a:hover .stage-device { transform: perspective(900px) rotateY(0) rotateX(0) rota
   .stage-rise, .stage-side, .stage-glow, .stage-float, .stage-shadow, .stage-swap, .stage-view { animation: none; }
   .stage-device, a:hover .stage-device { transition: none; }
 }
+
+/* Everything WGO does (demo/WgoFeatures.tsx): cards come in as they scroll into view, a row at a time */
+.feature-reveal { opacity: 0; transform: translateY(18px); transition: opacity .6s cubic-bezier(.2,.7,.2,1), transform .6s cubic-bezier(.2,.7,.2,1); transition-delay: calc(var(--i, 0) * 70ms); }
+.feature-reveal.is-in { opacity: 1; transform: none; }
+/* the menu's card for a page a demo doesn't include (demo/FeatureCard.tsx) */
+.feature-card { animation: feature-card-in .18s cubic-bezier(.2,.7,.2,1) both; }
+@keyframes feature-card-in { from { opacity: 0; transform: translateY(4px) scale(.98); } }
+@media (prefers-reduced-motion: reduce) {
+  .feature-reveal { opacity: 1; transform: none; transition: none; }
+}

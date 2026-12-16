@@ -28,6 +28,7 @@ import { useGuideState } from '../lib/getStarted';
 import { GetStartedNav } from '../pages/GetStarted';
 import { ROLES, pageForRole, setNavRole, useNavRole } from '../lib/navRoles';
 import { DemoCtx, isDemo, isDemoPage } from '../lib/demo';
+import { FeatureCard } from '../demo/FeatureCard';
 import { useProjectWorkspace, useWorkspaces, workspacesMode } from '../api/workspaces';
 import { PausedNote, workspaceHref } from '../pages/Workspace';
 import { useFeatures } from '../api/hooks';
@@ -278,20 +279,16 @@ export function Shell({ page, children }: { page: string; children: ReactNode })
   };
   const anyBadge = menuItems.some(([id]) => (badgeFor(id)?.n ?? 0) > 0);
 
-  // A demo shows every page in the menu; the ones it doesn't include are greyed out and say so on hover (or tap).
-  const [lockedTip, setLockedTip] = useState<{ top: number; left: number; below: boolean } | null>(null);
-  const tipTimer = useRef<ReturnType<typeof setTimeout>>(undefined); // a tap's tooltip goes away by itself
-  const showLockedTip = (el: HTMLElement) => {
-    const r = el.getBoundingClientRect();
-    // beside the item, or under it when there's no room on the right (the phone menu)
-    const below = r.right + 200 > window.innerWidth;
-    setLockedTip(below ? { top: r.bottom + 4, left: r.left + 10, below } : { top: r.top + r.height / 2, left: r.right + 8, below });
-  };
+  // A demo shows every page in the menu; the ones it doesn't include are greyed out, and on hover (or tap) a card shows
+  // the page and what it does (demo/FeatureCard.tsx)
+  const [lockedTip, setLockedTip] = useState<{ id: string; anchor: DOMRect } | null>(null);
+  const tipTimer = useRef<ReturnType<typeof setTimeout>>(undefined); // a tap's card goes away by itself
+  const showLockedTip = (id: string, el: HTMLElement) => setLockedTip({ id, anchor: el.getBoundingClientRect() });
   const navItem = (id: string, label: string) => demo && !isDemoPage(id) ? (
     <span key={id} role="link" aria-disabled="true" tabIndex={0} aria-label={`${label}: not included in the demo`}
-      onPointerEnter={(e) => e.pointerType === 'mouse' && showLockedTip(e.currentTarget)} onPointerLeave={(e) => e.pointerType === 'mouse' && setLockedTip(null)}
-      onFocus={(e) => showLockedTip(e.currentTarget)} onBlur={() => setLockedTip(null)}
-      onClick={(e) => { showLockedTip(e.currentTarget); clearTimeout(tipTimer.current); tipTimer.current = setTimeout(() => setLockedTip(null), 2500); }}
+      onPointerEnter={(e) => e.pointerType === 'mouse' && showLockedTip(id, e.currentTarget)} onPointerLeave={(e) => e.pointerType === 'mouse' && setLockedTip(null)}
+      onFocus={(e) => showLockedTip(id, e.currentTarget)} onBlur={() => setLockedTip(null)}
+      onClick={(e) => { showLockedTip(id, e.currentTarget); clearTimeout(tipTimer.current); tipTimer.current = setTimeout(() => setLockedTip(null), 6000); }}
       className={cn('flex cursor-not-allowed select-none items-center gap-2.5 rounded-lg px-2.5 py-[7px] text-[13px] font-medium text-faint opacity-45', collapsed && 'justify-center px-0')}>
       <PageIcon id={id} />
       {!collapsed && <span>{label}</span>}
@@ -384,12 +381,7 @@ export function Shell({ page, children }: { page: string; children: ReactNode })
           <main className="min-h-0 flex-1 overflow-y-auto"><div key={page} className="page-in mx-auto w-full max-w-[1680px] p-3 sm:p-4 md:p-6">{!demo && <InstallNotice admin={!!me.data?.admin} />}<RetentionNote page={page} range={range} />{workspace?.pausedReason ? <PausedNote w={workspace} compact /> : <CollectionPausedBanner pid={project.id} paused={!!collection.data?.paused} />}{children}</div></main>
         </div>
       </div>
-      {lockedTip && (
-        <div role="tooltip" style={{ top: lockedTip.top, left: lockedTip.left }}
-          className={cn('pointer-events-none fixed z-[60] whitespace-nowrap', !lockedTip.below && '-translate-y-1/2', ' rounded-md border border-line bg-[var(--raised)] px-2.5 py-1.5 text-[12px] text-muted shadow-lg')}>
-          Not included in the demo
-        </div>
-      )}
+      {lockedTip && <FeatureCard key={lockedTip.id} id={lockedTip.id} anchor={lockedTip.anchor} />}
       <CommandPalette open={cmdOpen} onClose={() => setCmdOpen(false)} toggleTheme={toggleTheme} />
       {!demo && <UpdateNotice />}
     </TimeCtx.Provider>

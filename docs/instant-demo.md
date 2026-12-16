@@ -359,6 +359,15 @@ the card.
   switches to another tab, the screen goes to a session that is active at that moment. With none, it stays on the
   last frame the visitor saw. Sessions never start over.
 - "Open the dashboard" opens the chosen page in the full dashboard, still replaying.
+- When the replay ends, the page scrolls on to **Everything WGO does** (`dashboard/src/demo/WgoFeatures.tsx`): every
+  page of WGO with a screenshot and a sentence or two, then privacy and hosting, then "Get started" and "View on
+  GitHub". "Watch again" goes back up and starts over.
+
+**The menu in a demo.** It lists every page. The ones a demo doesn't include are greyed out; hovering one (or
+tapping it on a phone) shows a card with a screenshot of the page and what it does (`demo/FeatureCard.tsx`). Both
+this card and the replay's overview read `dashboard/src/demo/features.ts`. Its screenshots are in
+`dashboard/public/features/<page>.webp`: the mock dashboard (`npm run dev:mock`, project Acme Storefront) at
+1440x900, saved at 960x600. Retake them when a page changes a lot.
 
 **The funnel.** A demo has no goals of its own, so when a run finishes, `demoGoal` (`lib/demos.ts`) adds one from
 the pages the visitors reached: start page → a click → the page most of them reached. It prefers a page that

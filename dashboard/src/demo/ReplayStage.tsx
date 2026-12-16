@@ -21,6 +21,7 @@ import { usePlayback, Viewport } from '../replay/Player';
 import { buildTimeline, frameAt, type Timeline } from '../replay/timeline';
 import { DemoReportPage } from './DemoReport';
 import { runRange } from './replay';
+import { WgoFeatures } from './WgoFeatures';
 
 /**
  * The landing page of a shared demo: a dashboard page, scaled down in the middle (tabs switch between them), filling
@@ -150,8 +151,27 @@ export function ReplayStage() {
     </div>
   );
 
+  // when the replay ends, the page goes on to everything WGO does (once per playthrough; "Watch again" comes back up)
+  const scroller = useRef<HTMLDivElement>(null);
+  const round = clock.round;
+  const features = useRef<HTMLElement>(null);
+  const clockRef = useRef(clock);
+  clockRef.current = clock; // the clock object changes every tick; this runs once per playthrough
+  useEffect(() => {
+    if (round > 0) scroller.current?.scrollTo({ top: 0, behavior: 'smooth' });
+    let shown = false, timer: ReturnType<typeof setTimeout> | undefined;
+    const tick = setInterval(() => {
+      const c = clockRef.current;
+      if (shown || c.at() < c.t1) return;
+      shown = true;
+      timer = setTimeout(() => features.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 1500);
+    }, 500);
+    return () => { clearInterval(tick); clearTimeout(timer); };
+  }, [round]);
+  const again = () => { demoTrack('demo_replay_restarted', { from: 'features' }); clock.restart(); };
+
   return (
-    <div className="bg-atmos relative h-full overflow-y-auto overflow-x-hidden lg:overflow-hidden">
+    <div ref={scroller} className="bg-atmos relative h-full overflow-y-auto overflow-x-hidden">
       <div className="mx-auto grid h-full max-w-[1920px] gap-4 p-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,2.3fr)_minmax(0,1fr)] lg:gap-5 lg:p-6">
         <div className="max-lg:order-2">{column('left')}</div>
         <div className="relative flex min-h-[75vh] min-w-0 flex-col max-lg:order-1 lg:min-h-0">
@@ -171,6 +191,7 @@ export function ReplayStage() {
         </div>
         <div className="max-lg:order-3">{column('right')}</div>
       </div>
+      <WgoFeatures ref={features} st={st} onAgain={again} />
     </div>
   );
 }
