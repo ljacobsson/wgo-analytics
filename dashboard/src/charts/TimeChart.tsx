@@ -4,7 +4,7 @@ import { BrushBand, useBrush, useZoom } from './zoom';
 import { cn } from '../lib/format';
 
 /** `null` is a bucket without a value (an average over nothing): lines break there. */
-export interface ChartSeries { key: string; label: string; color: string; values: Array<number | null> }
+export interface ChartSeries { key: string; label: string; color: string; values: Array<number | null>; dash?: boolean } // dash: a dashed line (line and area modes), e.g. a previous period
 /** A moment to mark on the chart, e.g. a deploy (a release first seen). */
 export interface ChartMarker { t: number; label: string; color?: string }
 interface Props {
@@ -74,7 +74,7 @@ export function TimeChart({ times, series, mode, height = 260, format = compact,
     <div>
       {legend && series.length > 1 && (
         <div className="mb-1 flex flex-wrap gap-x-4 gap-y-1 px-1 text-[11.5px] text-muted">
-          {series.map((s) => <span key={s.key} className="inline-flex items-center gap-1.5"><i className="h-2 w-2 rounded-[3px]" style={{ background: s.color }} />{s.label}</span>)}
+          {series.map((s) => <span key={s.key} className="inline-flex items-center gap-1.5">{s.dash && !stacked ? <i className="w-3 border-t-2 border-dashed" style={{ borderColor: s.color }} /> : <i className="h-2 w-2 rounded-[3px]" style={{ background: s.color }} />}{s.label}</span>)}
         </div>
       )}
       <div ref={ref} className="relative" style={{ height }}>
@@ -126,7 +126,7 @@ export function TimeChart({ times, series, mode, height = 260, format = compact,
                 return (
                   <g key={s.key}>
                     {singleArea && !gaps && <path d={`${d} L${x(n - 1)} ${ph} L${x(0)} ${ph} Z`} fill={`url(#${gid}${k})`} />}
-                    <path d={d} fill="none" stroke={s.color} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
+                    <path d={d} fill="none" stroke={s.color} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" strokeDasharray={s.dash ? '5 4' : undefined} />
                   </g>
                 );
               })}

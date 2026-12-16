@@ -29,6 +29,8 @@ import * as AICC from '../lib/aiSearch/competitorCrawl';
 import * as GH from '../lib/github';
 import * as CTX from '../lib/companyContext';
 import * as DB from '../lib/dashboards';
+import * as SUM from '../lib/summaries';
+import { summaryDeck } from '../lib/summaries/deck';
 import * as G from '../lib/goals';
 import * as GF from '../lib/funnel';
 import * as K from '../lib/kiosks';
@@ -318,6 +320,25 @@ async function route(method: string, parts: string[], q: Q, email: string, event
     if (!id && method === 'POST') return V.createView(pid, email, jsonBody(event));
     if (id && method === 'PATCH') return V.updateView(pid, id, jsonBody(event));
     if (id && method === 'DELETE') { await V.deleteView(pid, id); return { ok: true }; }
+    throw new HttpError(405, 'Method not allowed');
+  }
+
+  // executive summaries: any member sees, runs and edits them
+  if (sub === 'summaries') {
+    const project = await P.getProject(email, pid); // authorization: caller must be a member
+    const [id, action, runId, what] = rest;
+    const origin = event.headers?.origin;
+    if (!id && method === 'GET') return SUM.listSummaries(pid);
+    if (!id && method === 'POST') return SUM.createSummary(pid, email, jsonBody(event), origin);
+    if (id === 'sources' && !action && method === 'GET') return SUM.sources(pid);
+    if (id === 'preview' && !action && method === 'POST') return SUM.preview(pid, jsonBody(event));
+    if (id && !action && method === 'GET') return SUM.getSummary(pid, id);
+    if (id && !action && method === 'PATCH') return SUM.updateSummary(pid, id, jsonBody(event), origin);
+    if (id && !action && method === 'DELETE') { await SUM.deleteSummary(pid, id); return { ok: true }; }
+    if (id && action === 'runs' && !runId && method === 'GET') return SUM.listRuns(pid, id);
+    if (id && action === 'runs' && !runId && method === 'POST') return SUM.startRun(pid, id, email, 'manual');
+    if (id && action === 'runs' && runId && !what && method === 'GET') return SUM.getRun(pid, id, runId);
+    if (id && action === 'runs' && runId && what === 'pptx' && method === 'POST') return summaryDeck(project, id, runId);
     throw new HttpError(405, 'Method not allowed');
   }
 

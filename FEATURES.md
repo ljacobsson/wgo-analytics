@@ -66,6 +66,9 @@ from your real users, without any extra code. Events show up within seconds.
   Start from any page to see where people go next.
 - 🔁 Retention cohorts: who comes back after their first visit or first conversion, by day, week or month, up to
   400 days back.
+- 📊 Executive summaries for people who don't open WGO every day: pick the sections (only SEO and AI visibility, or
+  everything), the numbers and the period, and get KPI tiles with trends, charts and short bullets of what changed.
+  Run one on a schedule, email it to your team or post it to Slack, and download it as a PowerPoint with editable charts.
 - 🧩 Readable stack traces from minified code: upload your source maps from CI with one command. Suppress noise,
   like a browser extension's errors, with wildcard rules.
 - 🧪 Your own testing stays out of the numbers: traffic from localhost, private addresses and hosts you add (like
@@ -234,8 +237,8 @@ what it means for you and a few things you could do.
 Where you stand compares you with them on the topics your buyers choose on, the ones specific to your market ("PPWR
 readiness", "EPR fee reporting"), not generic ones like pricing. WGO proposes them from your site, your company context and
 what your competitors say, and you rename, remove or add your own. For each topic you see who covers it, with what
-on their site it rests on: a Venn of you against all of them, and of you against two you pick, what only you offer,
-and the gaps.
+on their site it rests on: Venns drawn to scale of you against all of them, and of you against two you pick, a
+spider chart of everyone across the topics, what only you offer, and the gaps.
 
 Unchanged pages are never sent to the model, so a quiet week costs nothing. Reports can go to Slack.
 

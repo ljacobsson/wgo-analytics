@@ -484,7 +484,7 @@ export interface DestinationInput {
 //              on each of the previous 7 days (checked every minute)
 // threshold and anomaly notify when they start firing and when they resolve; the cooldown is the least time between
 // two "firing" notifications.
-export type TriggerKind = 'match' | 'threshold' | 'anomaly' | 'site_review' | 'ai_visibility' | 'competitor_watch';
+export type TriggerKind = 'match' | 'threshold' | 'anomaly' | 'site_review' | 'ai_visibility' | 'competitor_watch' | 'executive_summary';
 export type TriggerAgg = 'count' | 'sessions' | 'session_rate' | 'sum' | 'avg' | 'p75' | 'p95';
 export interface TriggerMetric {
   agg: TriggerAgg; // count of matching rows; sessions with a match; share of all sessions with a match (events, 0..1);
@@ -496,7 +496,8 @@ export type TriggerCondition =
   | { direction: 'up' | 'down' | 'either'; sensitivity: 'low' | 'medium' | 'high' } // anomaly
   | { reviews: 'done' | 'all' } // site_review: finished reviews, or failed ones too
   | { outcomes: 'all' | 'changes' } // ai_visibility: every final measurement, or only improved and regressed ones
-  | { competitorReports: 'changes' | 'all' }; // competitor_watch: reports with changes, or every finished one
+  | { competitorReports: 'changes' | 'all' } // competitor_watch: reports with changes, or every finished one
+  | { summaries: 'all' | 'failed'; summaryId?: string | null }; // executive_summary: every finished run (or only failed ones), of one summary or all
 export const TRIGGER_WINDOWS = [5, 15, 30, 60, 360, 1440] as const;
 
 // A trigger's own Slack message: Slack Block Kit blocks (https://api.slack.com/block-kit, max 50; header, section,
@@ -546,6 +547,12 @@ export const SLACK_TEMPLATE_VARIABLES: ReadonlyArray<{ name: string; description
   { name: 'report.competitors', description: 'Number of competitors checked', kinds: ['competitor_watch'] },
   { name: 'report.error', description: 'Why a failed report failed', kinds: ['competitor_watch'] },
   { name: 'changes_list', description: 'The top changes (up to 5, most important first), one bullet each: “Competitor added/changed/removed: text”', kinds: ['competitor_watch'] },
+  { name: 'summary.name', description: 'The executive summary’s name', kinds: ['executive_summary'] },
+  { name: 'summary.status', description: 'done or failed', kinds: ['executive_summary'] },
+  { name: 'summary.period', description: 'The period it covers, e.g. “8–14 Dec 2026”', kinds: ['executive_summary'] },
+  { name: 'summary.error', description: 'Why a failed run failed', kinds: ['executive_summary'] },
+  { name: 'kpis_list', description: 'The headline KPIs (up to 6), one bullet each with the value and its change: “Visitors: 4,210 ▲ 12%”', kinds: ['executive_summary'] },
+  { name: 'highlights_list', description: 'The highlights (up to 5), one bullet each', kinds: ['executive_summary'] },
 ];
 
 export interface TriggerInput {
@@ -625,6 +632,7 @@ export interface TriggerWebhookPayload {
   siteReview?: SiteReviewNotice; // site_review triggers (events is then empty; url links to the review)
   aiOutcome?: AiOutcomeNotice; // ai_visibility triggers (events is then empty; url links to the opportunities)
   competitorReport?: CompetitorReportNotice; // competitor_watch triggers (events is then empty; url links to the report)
+  executiveSummary?: ExecutiveSummaryNotice; // executive_summary triggers (events is then empty; url links to the run)
 }
 /** A finished competitor report, as a competitor_watch trigger reports it. */
 export interface CompetitorReportNotice {
@@ -4346,3 +4354,277 @@ export interface NavBadges {
 }
 // GET /api/projects/{pid}/nav-badges?site-review=ISO&surveys=ISO&outreach=ISO&google-ads=ISO&ai-search=ISO&competitors=ISO -> NavBadges
 //     (any member; each page counts since its time, a week ago when it's missing)
+
+// ---------------------------------------------------------------- executive summaries
+// A saved executive summary: the sections and metrics it shows, its period and a schedule. Each run computes a report
+// of KPI tiles (value, the previous period and a trend), charts and short bullets, and keeps it. Any member sees, runs
+// and edits a project's summaries. Scheduled runs notify executive_summary triggers and email the recipients a link.
+//
+// GET    /api/projects/{pid}/summaries -> Summary[]
+// POST   /api/projects/{pid}/summaries  SummaryInput -> Summary
+// GET    /api/projects/{pid}/summaries/sources -> SummarySources (which sections have data to show)
+// POST   /api/projects/{pid}/summaries/preview  { config: SummaryConfig } -> SummaryReport (computed now, not saved)
+// GET    /api/projects/{pid}/summaries/{id} -> Summary
+// PATCH  /api/projects/{pid}/summaries/{id}  Partial<SummaryInput> -> Summary
+// DELETE /api/projects/{pid}/summaries/{id} -> { ok: true } (and its runs)
+// GET    /api/projects/{pid}/summaries/{id}/runs -> SummaryRunSummary[] (newest first, the latest 52)
+// POST   /api/projects/{pid}/summaries/{id}/runs -> SummaryRun (status running; poll GET …/runs/{runId})
+// GET    /api/projects/{pid}/summaries/{id}/runs/{runId} -> SummaryRun
+// POST   /api/projects/{pid}/summaries/{id}/runs/{runId}/pptx -> SummaryDeck (a PowerPoint of the run, native charts)
+
+export type SummarySectionId = 'traffic' | 'conversions' | 'seo' | 'ai_visibility' | 'ai_traffic' | 'paid' | 'performance' | 'reliability' | 'site_health';
+/**
+ * The period a run covers, in the summary's time zone. last_Nd: the N whole days before today. last_week: Monday to
+ * Sunday. month_to_date: the 1st until the run. Each is compared with the period of the same length right before it
+ * (calendar months and quarters with the month or quarter before).
+ */
+export type SummaryRange = 'last_7d' | 'last_14d' | 'last_28d' | 'last_30d' | 'last_90d' | 'last_week' | 'last_month' | 'last_quarter' | 'month_to_date';
+export const SUMMARY_RANGES: ReadonlyArray<{ id: SummaryRange; label: string }> = [
+  { id: 'last_7d', label: 'Last 7 days' }, { id: 'last_14d', label: 'Last 14 days' }, { id: 'last_28d', label: 'Last 28 days' },
+  { id: 'last_30d', label: 'Last 30 days' }, { id: 'last_90d', label: 'Last 90 days' }, { id: 'last_week', label: 'Last week' },
+  { id: 'last_month', label: 'Last month' }, { id: 'last_quarter', label: 'Last quarter' }, { id: 'month_to_date', label: 'Month to date' },
+];
+/** count; percent: a share 0-1; ms; score: 0-100; money: in the KPI's currency; position: an average rank (1 is best); number: plain (e.g. CLS) */
+export type SummaryUnit = 'count' | 'percent' | 'ms' | 'score' | 'money' | 'position' | 'number';
+/** Which way is good: up, down, or neither. */
+export type SummaryBetter = 'up' | 'down' | 'none';
+
+export interface SummaryMetricDef { id: string; label: string; unit: SummaryUnit; better: SummaryBetter; default: boolean; description: string }
+export interface SummaryChartDef { id: string; label: string; default: boolean }
+export interface SummarySectionDef {
+  id: SummarySectionId;
+  title: string;
+  description: string;
+  page: string; // the dashboard page it summarizes
+  metrics: SummaryMetricDef[];
+  charts: SummaryChartDef[];
+}
+
+const sMetric = (id: string, label: string, unit: SummaryUnit, better: SummaryBetter, def: boolean, description: string): SummaryMetricDef =>
+  ({ id, label, unit, better, default: def, description });
+const sChart = (id: string, label: string, def: boolean): SummaryChartDef => ({ id, label, default: def });
+
+/** What a summary can show. The wizard offers these; the backend computes them. Order = the report's default order. */
+export const SUMMARY_SECTIONS: readonly SummarySectionDef[] = [
+  {
+    id: 'traffic', title: 'Traffic', page: 'overview', description: 'Visitors, sessions and what they looked at.',
+    metrics: [
+      sMetric('visitors', 'Visitors', 'count', 'up', true, 'Distinct visitors'),
+      sMetric('sessions', 'Sessions', 'count', 'up', true, 'Visits'),
+      sMetric('pageviews', 'Pageviews', 'count', 'up', true, 'Pages viewed'),
+      sMetric('bounce_rate', 'Bounce rate', 'percent', 'down', true, 'Visits that viewed one page and clicked nothing (raw events only)'),
+      sMetric('avg_duration', 'Avg. visit length', 'ms', 'up', false, 'First to last event of a visit (raw events only)'),
+    ],
+    charts: [sChart('daily', 'Pageviews per day, against the previous period', true), sChart('pages', 'Top pages', true), sChart('referrers', 'Top referrers', true), sChart('countries', 'Top countries', false), sChart('devices', 'Devices', false)],
+  },
+  {
+    id: 'conversions', title: 'Conversions', page: 'goals', description: 'Goals reached and the conversion rate.',
+    metrics: [
+      sMetric('conversions', 'Conversions', 'count', 'up', true, 'Sessions that reached the goal'),
+      sMetric('conversion_rate', 'Conversion rate', 'percent', 'up', true, 'Sessions that reached the goal, of all sessions'),
+    ],
+    charts: [sChart('goals', 'Conversions per goal', true), sChart('daily', 'Conversions over time', true)],
+  },
+  {
+    id: 'seo', title: 'Google Search (SEO)', page: 'search', description: 'Clicks, impressions and positions from Google Search Console.',
+    metrics: [
+      sMetric('clicks', 'Search clicks', 'count', 'up', true, 'Clicks from Google Search results'),
+      sMetric('impressions', 'Impressions', 'count', 'up', true, 'Times the site appeared in Google results'),
+      sMetric('ctr', 'Click-through rate', 'percent', 'up', true, 'Clicks per impression'),
+      sMetric('position', 'Avg. position', 'position', 'down', true, 'Average position in results, weighted by impressions'),
+      sMetric('visits', 'Google visits', 'count', 'up', false, 'Visits that landed from Google Search (raw events only)'),
+    ],
+    charts: [sChart('daily', 'Clicks per day, against the previous period', true), sChart('queries', 'Top queries', true), sChart('pages', 'Top landing pages', false)],
+  },
+  {
+    id: 'ai_visibility', title: 'AI answers (GEO/AEO)', page: 'ai-search', description: 'How AI assistants answer the questions you track: mentions, citations and share of voice.',
+    metrics: [
+      sMetric('mentioned', 'Mention rate', 'percent', 'up', true, 'Answers that mention the brand'),
+      sMetric('cited', 'Citation rate', 'percent', 'up', true, 'Answers that cite your domains'),
+      sMetric('sourced', 'Sourced rate', 'percent', 'up', false, 'Answers that cited or consulted a page of your domains'),
+      sMetric('recommended', 'Recommended rate', 'percent', 'up', true, 'Answers that recommend the brand'),
+      sMetric('rank', 'Avg. rank in lists', 'position', 'down', false, 'Your place in numbered lists'),
+      sMetric('share_of_voice', 'Share of voice', 'percent', 'up', true, 'Your mentions, of all mentions of you and your competitors'),
+    ],
+    charts: [sChart('providers', 'Mention rate per AI provider', true), sChart('competitors', 'Share of voice against competitors', true), sChart('topics', 'Mention rate per topic', false), sChart('daily', 'Mention rate over time', false)],
+  },
+  {
+    id: 'ai_traffic', title: 'AI referrals', page: 'ai-search', description: 'Visits from ChatGPT, Perplexity, Gemini and other assistants.',
+    metrics: [
+      sMetric('sessions', 'AI-referred visits', 'count', 'up', true, 'Visits that came from an AI assistant'),
+      sMetric('share', 'Share of all visits', 'percent', 'up', true, 'AI-referred visits, of all visits'),
+      sMetric('conversions', 'AI conversions', 'count', 'up', true, 'AI-referred visits that reached the goal'),
+      sMetric('bounce_rate', 'AI bounce rate', 'percent', 'down', false, 'AI-referred visits that viewed one page and clicked nothing'),
+    ],
+    charts: [sChart('sources', 'Visits per assistant', true), sChart('daily', 'AI visits over time', true), sChart('pages', 'Top AI landing pages', false)],
+  },
+  {
+    id: 'paid', title: 'Google Ads', page: 'google-ads', description: 'Spend, clicks and conversions of your Google Ads campaigns.',
+    metrics: [
+      sMetric('cost', 'Spend', 'money', 'none', true, 'Spent on Google Ads'),
+      sMetric('clicks', 'Ad clicks', 'count', 'up', true, 'Clicks on your ads'),
+      sMetric('conversions', 'Ad conversions', 'count', 'up', true, 'Conversions Google Ads counts'),
+      sMetric('cost_per_conversion', 'Cost per conversion', 'money', 'down', true, 'Spend per conversion'),
+      sMetric('ctr', 'Ad click-through rate', 'percent', 'up', false, 'Clicks per impression'),
+    ],
+    charts: [sChart('daily', 'Spend per day', true), sChart('campaigns', 'Top campaigns by spend', true)],
+  },
+  {
+    id: 'performance', title: 'Site speed', page: 'lighthouse', description: 'Core Web Vitals from real visitors, and Lighthouse scores.',
+    metrics: [
+      sMetric('lcp', 'Largest Contentful Paint', 'ms', 'down', true, '75th percentile, real visitors (raw events only)'),
+      sMetric('inp', 'Interaction to Next Paint', 'ms', 'down', true, '75th percentile, real visitors (raw events only)'),
+      sMetric('cls', 'Cumulative Layout Shift', 'number', 'down', true, '75th percentile, real visitors (raw events only)'),
+      sMetric('lighthouse', 'Lighthouse performance', 'score', 'up', true, 'Average performance score of the audited pages (mobile)'),
+      sMetric('lighthouse_seo', 'Lighthouse SEO', 'score', 'up', false, 'Average SEO score of the audited pages (mobile)'),
+    ],
+    charts: [sChart('lighthouse', 'Lighthouse performance per page', true)],
+  },
+  {
+    id: 'reliability', title: 'Reliability', page: 'errors', description: 'Errors visitors hit, failed requests and uptime.',
+    metrics: [
+      sMetric('errors', 'JavaScript errors', 'count', 'down', true, 'Errors in visitors\' browsers'),
+      sMetric('error_sessions', 'Visits with an error', 'percent', 'down', true, 'Visits that hit a JavaScript error, of all visits (raw events only)'),
+      sMetric('failed_requests', 'Failed requests', 'count', 'down', false, 'HTTP requests from the site that failed'),
+      sMetric('uptime', 'Uptime', 'percent', 'up', true, 'Successful uptime checks, of all checks (raw data only)'),
+    ],
+    charts: [sChart('daily', 'Errors per day', true), sChart('errors', 'Top errors', true)],
+  },
+  {
+    id: 'site_health', title: 'Site review', page: 'site-review', description: 'What site reviews found: open findings and new ones.',
+    metrics: [
+      sMetric('open', 'Open findings', 'count', 'down', true, 'Findings not done or dismissed, now'),
+      sMetric('high', 'High severity', 'count', 'down', true, 'Open findings of high severity, now'),
+      sMetric('new', 'New findings', 'count', 'down', true, 'Findings first seen in the period'),
+      sMetric('done', 'Fixed', 'count', 'up', true, 'Findings marked done or resolved in the period'),
+    ],
+    charts: [sChart('categories', 'Open findings per category', true)],
+  },
+];
+
+export const SUMMARY_PRESETS: ReadonlyArray<{ id: string; label: string; description: string; sections: SummarySectionId[] }> = [
+  { id: 'search', label: 'Search & AI visibility', description: 'SEO, GEO and AEO: Google Search, AI answers and AI referrals.', sections: ['seo', 'ai_visibility', 'ai_traffic'] },
+  { id: 'marketing', label: 'Marketing', description: 'Traffic, conversions, search, AI referrals and ads.', sections: ['traffic', 'conversions', 'seo', 'ai_traffic', 'paid'] },
+  { id: 'health', label: 'Product health', description: 'Traffic, site speed, reliability and site review findings.', sections: ['traffic', 'performance', 'reliability', 'site_health'] },
+  { id: 'all', label: 'Everything', description: 'Every section that has data.', sections: ['traffic', 'conversions', 'seo', 'ai_visibility', 'ai_traffic', 'paid', 'performance', 'reliability', 'site_health'] },
+];
+
+export interface SummarySectionConfig {
+  id: SummarySectionId;
+  metrics: string[]; // SummaryMetricDef ids, in order
+  charts: string[]; // SummaryChartDef ids, in order
+  goalId?: string; // conversions, ai_traffic: the goal (default: the first goal)
+}
+export interface SummaryConfig {
+  sections: SummarySectionConfig[]; // in report order, each at most once
+  range: SummaryRange;
+  tz: string; // IANA time zone: the period's days and the schedule's hour
+}
+export type SummarySchedule = 'off' | 'daily' | 'weekly' | 'monthly';
+export interface SummaryInput {
+  name: string;
+  config: SummaryConfig;
+  schedule: SummarySchedule;
+  weekday: number; // weekly: 0 = Sunday … 6 = Saturday
+  monthday: number; // monthly: 1-28
+  hour: number; // 0-23, in config.tz
+  recipients: string[]; // project members emailed a link after each scheduled run (at most 20)
+}
+export interface Summary extends SummaryInput {
+  id: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  nextRunAt: string | null;
+  lastRun: SummaryRunSummary | null;
+}
+
+/** A value with the previous period's, and what the change means. */
+export interface SummaryKpi {
+  id: string; // the metric id ("<section>.<metric>" in highlights and notices)
+  label: string;
+  unit: SummaryUnit;
+  better: SummaryBetter;
+  currency?: string; // money
+  value: number | null; // null: nothing to show (no data, or the data isn't kept that long: see note)
+  previous: number | null; // the previous period's; null: not comparable (see note)
+  change: number | null; // relative: (value - previous) / previous; null when previous is 0 or missing
+  delta: number | null; // value - previous (percent: in shares, so 0.012 = 1.2 percentage points)
+  trend: 'up' | 'down' | 'flat' | null; // flat: within ±2% (percent: ±0.5 points), or both values small
+  verdict: 'good' | 'bad' | 'neutral' | null; // the trend against `better`
+  rating?: 'good' | 'needs_improvement' | 'poor'; // Web Vitals: Google's thresholds
+  series?: number[]; // the period, oldest first, for a sparkline
+  note?: string; // why the value or the comparison is missing or partial
+}
+export interface SummaryLineChart {
+  id: string; title: string; kind: 'line'; unit: SummaryUnit; currency?: string;
+  t: string[]; // bucket starts (ISO) of the current period
+  series: Array<{ label: string; values: Array<number | null>; previous?: boolean }>; // previous: the previous period, aligned by position
+}
+export interface SummaryBarChart {
+  id: string; title: string; kind: 'bars'; unit: SummaryUnit; currency?: string;
+  rows: Array<{ label: string; value: number; previous: number | null; change: number | null }>; // at most 10, biggest first
+}
+export type SummaryChart = SummaryLineChart | SummaryBarChart;
+export interface SummaryBullet {
+  text: string; // one line, e.g. "Search clicks up 18% to 4,210"
+  tone: 'good' | 'bad' | 'neutral';
+  weight: number; // how much it matters, for ranking highlights
+}
+export interface SummarySection {
+  id: SummarySectionId;
+  title: string;
+  page: string;
+  status: 'ok' | 'not_connected' | 'no_data' | 'failed';
+  note: string | null; // not_connected / no_data / failed: why; ok: a caveat (e.g. "Search Console data through 13 Dec")
+  kpis: SummaryKpi[];
+  charts: SummaryChart[];
+  bullets: SummaryBullet[];
+}
+export interface SummaryPeriod { from: string; to: string } // [from, to) ISO
+export interface SummaryReport {
+  generatedAt: string;
+  range: SummaryRange;
+  tz: string;
+  period: SummaryPeriod;
+  previous: SummaryPeriod;
+  highlights: Array<SummaryBullet & { section: SummarySectionId }>; // the top 5 bullets across sections
+  sections: SummarySection[];
+}
+export interface SummaryRunSummary {
+  id: string;
+  summaryId: string;
+  trigger: 'manual' | 'scheduled' | 'mcp';
+  status: 'running' | 'done' | 'failed';
+  period: SummaryPeriod;
+  requestedBy: string | null;
+  createdAt: string;
+  finishedAt: string | null;
+  headline: SummaryKpi[]; // up to 3, for lists
+}
+export interface SummaryRun extends SummaryRunSummary {
+  report: SummaryReport | null; // done
+  error: string | null; // failed
+}
+export interface SummarySources {
+  sections: Record<SummarySectionId, { available: boolean; reason: string | null }>; // unavailable: what to set up
+  goals: Array<{ id: string; name: string }>;
+  rawDays: number; // how many days raw events are kept: longer periods can't compare raw-only metrics
+}
+/** A PowerPoint of a run: a short-lived link, or (local development, no S3) the file itself in base64. */
+export interface SummaryDeck { url: string | null; content?: string; filename: string }
+
+/** A finished summary run, as an executive_summary trigger reports it. */
+export interface ExecutiveSummaryNotice {
+  summaryId: string;
+  name: string;
+  runId: string;
+  status: 'done' | 'failed';
+  range: SummaryRange;
+  period: SummaryPeriod;
+  previous: SummaryPeriod;
+  periodLabel: string; // the period's days in the summary's time zone, e.g. "8–14 Dec 2026"
+  kpis: SummaryKpi[]; // up to 6: the first KPIs of the first sections
+  highlights: string[]; // up to 5
+  error: string | null;
+}

@@ -661,6 +661,7 @@ Resources:
           TRIGGER_FUNCTION: !Ref TriggerFunction
           FIX_AGENT_FUNCTION: !Sub '${AWS::StackName}-FixAgentFunction-run'
           SITE_REVIEW_FUNCTION: !Sub '${AWS::StackName}-SiteReviewFunction-run'
+          SUMMARY_FUNCTION: !Sub '${AWS::StackName}-SummaryFunction-run'
           GOOGLE_ADS_FUNCTION: !Sub '${AWS::StackName}-GoogleAdsFunction-run'
           LIGHTHOUSE_FUNCTION: !Sub '${AWS::StackName}-LighthouseFunction-run'
           MCP_AUTH_FUNCTION: !Ref McpAuthFunction
@@ -686,6 +687,10 @@ Resources:
             - Effect: Allow
               Action: lambda:InvokeFunction
               Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-SiteReviewFunction-run'
+            # executive summary runs ("Run now", lib/summaries)
+            - Effect: Allow
+              Action: lambda:InvokeFunction
+              Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-SummaryFunction-run'
             # outreach post images an owner uploads, replaces or removes (lib/outreachImages.ts)
             - Effect: Allow
               Action: s3:DeleteObject
@@ -1079,6 +1084,7 @@ Resources:
           # search checks), or not start at all (Lighthouse)
           GOOGLE_ADS_FUNCTION: !Sub '${AWS::StackName}-GoogleAdsFunction-run'
           SITE_REVIEW_FUNCTION: !Sub '${AWS::StackName}-SiteReviewFunction-run'
+          SUMMARY_FUNCTION: !Sub '${AWS::StackName}-SummaryFunction-run'
           FIX_AGENT_FUNCTION: !Sub '${AWS::StackName}-FixAgentFunction-run'
           LIGHTHOUSE_FUNCTION: !Sub '${AWS::StackName}-LighthouseFunction-run'
           AI_SEARCH_QUEUE_URL: !Ref AiSearchQueue
@@ -1091,10 +1097,11 @@ Resources:
               Action: dsql:DbConnectAdmin
               Resource: !GetAtt DsqlCluster.ResourceArn
             # start_google_ads_plan, start_site_review, start_competitor_crawl, outreach posts and images, start_fix_run,
-            # run_lighthouse (named, so MCP doesn't depend on the functions)
+            # run_lighthouse, run_executive_summary (named, so MCP doesn't depend on the functions)
             - Effect: Allow
               Action: lambda:InvokeFunction
               Resource:
+                - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-SummaryFunction-run'
                 - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-GoogleAdsFunction-run'
                 - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-SiteReviewFunction-run'
                 - !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-FixAgentFunction-run'
@@ -1250,6 +1257,7 @@ Resources:
           WRITE_BUFFER_SECONDS: !Ref WriteBufferSeconds
           FIX_AGENT_FUNCTION: !Sub '${AWS::StackName}-FixAgentFunction-run'
           SITE_REVIEW_FUNCTION: !Sub '${AWS::StackName}-SiteReviewFunction-run'
+          SUMMARY_FUNCTION: !Sub '${AWS::StackName}-SummaryFunction-run'
           AI_SEARCH_QUEUE_URL: !Ref AiSearchQueue
       Policies:
         - S3ReadPolicy: { BucketName: !Ref DataBucket }
@@ -1267,6 +1275,10 @@ Resources:
             - Effect: Allow
               Action: lambda:InvokeFunction
               Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-SiteReviewFunction-run'
+            # scheduled executive summaries (lib/summaries sweep)
+            - Effect: Allow
+              Action: lambda:InvokeFunction
+              Resource: !Sub 'arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${AWS::StackName}-SummaryFunction-run'
             # Workspaces mode: limit warnings (lib/email.ts) and usage events (lib/platformEvents.ts)
             - Effect: Allow
               Action: ses:SendEmail
@@ -1874,6 +1886,48 @@ Resources:
         External: [pg-native, '@duckdb/node-api']
         EntryPoints: [src/handlers/googleads.ts]
 
+  # Executive summaries (lib/summaries/): one run per invocation, started from the API, MCP or the monitor's sweep.
+  # Reads the sources the dashboard pages read (raw events with DuckDB, DSQL, Search Console data, Google Ads), keeps
+  # the report, then notifies executive_summary triggers and emails the recipients of scheduled runs. Never retried:
+  # the sweep marks a run that didn't finish as failed. Named like the others (no dependency cycle; the Costs page).
+  SummaryFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-SummaryFunction-run'
+      CodeUri: ./
+      Handler: summary.handler
+      MemorySize: 2048
+      Timeout: 300
+      ReservedConcurrentExecutions: 5
+      Layers: [!Ref DuckDbLayer]
+      EventInvokeConfig:
+        MaximumRetryAttempts: 0
+        MaximumEventAgeInSeconds: 3600
+      Policies:
+        - S3ReadPolicy: { BucketName: !Ref DataBucket }
+        - Statement:
+            - Effect: Allow
+              Action: dsql:DbConnectAdmin
+              Resource: !GetAtt DsqlCluster.ResourceArn
+            # the Google Ads section reads the account with the install's Google OAuth client and Ads developer token
+            - Effect: Allow
+              Action: secretsmanager:GetSecretValue
+              Resource:
+                - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${AWS::StackName}/google-client-secret-*'
+                - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${AWS::StackName}/google-ads-developer-token-*'
+            # the recipients' email after scheduled runs (lib/email.ts)
+            - Effect: Allow
+              Action: ses:SendEmail
+              Resource: !Sub 'arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/*'
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: es2022
+        Sourcemap: true
+        External: [pg-native, '@duckdb/node-api']
+        EntryPoints: [src/handlers/summary.ts]
+
   # ---------------------------------------------------------------- schema migration
   MigrateFunction:
     Type: AWS::Serverless::Function
@@ -1906,7 +1960,7 @@ Resources:
       SchemaVersion: !Ref SchemaVersion
       # turning Workspaces on re-runs the migration, which moves existing projects into workspaces
       Workspaces: !Ref Workspaces
-      SchemaHash: '2026-12-16-1' # bump when src/lib/schema.ts changes
+      SchemaHash: '2026-12-16-2' # bump when src/lib/schema.ts changes
 
   # ---------------------------------------------------------------- dashboard + SDK hosting
   WebBucket:

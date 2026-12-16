@@ -35,6 +35,7 @@ import * as U from '../uptime';
 import * as LH from '../lighthouse';
 import * as QRY from '../query';
 import * as D from '../dashboards';
+import * as SUM from '../summaries';
 import * as FX from '../fixes';
 import * as SR from '../siteReviews';
 import * as GSC from '../searchConsole';
@@ -295,12 +296,13 @@ const triggerShape = {
     z.object({ reviews: z.enum(['done', 'all']) }),
     z.object({ outcomes: z.enum(['all', 'changes']) }),
     z.object({ competitorReports: z.enum(['changes', 'all']) }),
-  ]).optional().describe('threshold: {op, value}, e.g. {op: "below", value: 1} = nothing arrived. anomaly: {direction, sensitivity}. site_review: {reviews: "done"} (default) for finished reviews, {reviews: "all"} for failed ones too. ai_visibility: {outcomes: "all"} (default) for every final measurement, {outcomes: "changes"} only when answers improved or regressed. competitor_watch: {competitorReports: "changes"} (default) only when competitors changed something, {competitorReports: "all"} every finished report, failed ones too'),
+    z.object({ summaries: z.enum(['all', 'failed']), summaryId: z.string().nullable().optional() }),
+  ]).optional().describe('threshold: {op, value}, e.g. {op: "below", value: 1} = nothing arrived. anomaly: {direction, sensitivity}. site_review: {reviews: "done"} (default) for finished reviews, {reviews: "all"} for failed ones too. ai_visibility: {outcomes: "all"} (default) for every final measurement, {outcomes: "changes"} only when answers improved or regressed. competitor_watch: {competitorReports: "changes"} (default) only when competitors changed something, {competitorReports: "all"} every finished report, failed ones too. executive_summary: {summaries: "all"} (default) every finished run, {summaries: "failed"} only failed ones; summaryId limits it to one summary'),
   windowMinutes: z.number().int().optional().describe(`threshold/anomaly only: one of ${TRIGGER_WINDOWS.join(', ')}`),
   slackTemplate: slackTemplate.nullable().optional().describe('Its own Slack message, used when it notifies Slack; omit (or null) for the default message'),
 };
 const triggerScope = z.enum(['events', 'logs', 'spans', 'llm']).optional().describe('What it watches (default events): product events, OpenTelemetry logs or spans, or LLM calls (read from GenAI spans, see get_llm_usage)');
-const triggerKind = z.enum(['match', 'threshold', 'anomaly', 'site_review', 'ai_visibility', 'competitor_watch']).optional().describe('Default match');
+const triggerKind = z.enum(['match', 'threshold', 'anomaly', 'site_review', 'ai_visibility', 'competitor_watch', 'executive_summary']).optional().describe('Default match');
 
 /** Only one-off webhook triggers sign with their own secret (saved webhooks use the destination's), so only they show it. */
 const publicTrigger = ({ signingSecret, ...t }: Trigger) => (t.destination.type === 'webhook' ? { ...t, signingSecret } : t);
@@ -914,7 +916,7 @@ export function buildMcpServer(email: string, origin?: string, ingestOrigin?: st
   projectTool(
     'create_trigger',
     'Create a trigger (alert)',
-    `Saves a trigger shared with all project members. Kinds: "match" notifies on every new row matching all \`filters\` (checked as data arrives), e.g. errors on /checkout: scope events, filters [{field: "type", op: "eq", value: "error"}, {field: "path", op: "starts_with", value: "/checkout"}]. "threshold" notifies when \`metric\` over the last \`windowMinutes\` crosses \`condition\` and again when it resolves (checked every minute), e.g. no pageviews in 30 minutes: filters [{field: "type", op: "eq", value: "pageview"}], metric {agg: "count"}, condition {op: "below", value: 1}, windowMinutes 30. "anomaly" notifies when the metric is unusual for the time of day compared with the previous 7 days (needs 3 days of data). "site_review" notifies when a site review of the project finishes, with its counts and the most important new findings: filters [], no scope, metric or window. "ai_visibility" notifies when the before/after measurement of an AI visibility finding whose GitHub Agent pull request was deployed is final (28 days either side), with the verdict and the numbers: filters [], no scope, metric or window. "competitor_watch" notifies when a competitor report finishes and competitors changed something (condition {competitorReports: "all"}: every finished report, failed ones too), with the headline and the top changes: filters [], no scope, metric or window. Scope and kind can't be changed later. Notifications go to a saved destination from list_triggers.destinations (pass its \`ref\`), or a one-off public https webhook URL. Check list_triggers first: calling this twice creates two triggers. A one-off webhook trigger's result has signingSecret for verifying X-WGO-Signature; saved webhooks sign with the destination's secret. test_trigger sends a sample notification.`,
+    `Saves a trigger shared with all project members. Kinds: "match" notifies on every new row matching all \`filters\` (checked as data arrives), e.g. errors on /checkout: scope events, filters [{field: "type", op: "eq", value: "error"}, {field: "path", op: "starts_with", value: "/checkout"}]. "threshold" notifies when \`metric\` over the last \`windowMinutes\` crosses \`condition\` and again when it resolves (checked every minute), e.g. no pageviews in 30 minutes: filters [{field: "type", op: "eq", value: "pageview"}], metric {agg: "count"}, condition {op: "below", value: 1}, windowMinutes 30. "anomaly" notifies when the metric is unusual for the time of day compared with the previous 7 days (needs 3 days of data). "site_review" notifies when a site review of the project finishes, with its counts and the most important new findings: filters [], no scope, metric or window. "ai_visibility" notifies when the before/after measurement of an AI visibility finding whose GitHub Agent pull request was deployed is final (28 days either side), with the verdict and the numbers: filters [], no scope, metric or window. "competitor_watch" notifies when a competitor report finishes and competitors changed something (condition {competitorReports: "all"}: every finished report, failed ones too), with the headline and the top changes: filters [], no scope, metric or window. "executive_summary" notifies when an executive summary finishes a run (list_executive_summaries), with its headline KPIs and highlights: filters [], no scope, metric or window. Scope and kind can't be changed later. Notifications go to a saved destination from list_triggers.destinations (pass its \`ref\`), or a one-off public https webhook URL. Check list_triggers first: calling this twice creates two triggers. A one-off webhook trigger's result has signingSecret for verifying X-WGO-Signature; saved webhooks sign with the destination's secret. test_trigger sends a sample notification.`,
     { scope: triggerScope, kind: triggerKind, ...triggerShape },
     async (pid, a) => publicTrigger(await T.createTrigger(pid, email, a as never, origin)),
     TRIGGER_CREATE,
@@ -1977,6 +1979,46 @@ url and none are done at once; card, screenshot and drawing are made in the back
       return { deleted: a.dashboardId };
     },
     DELETE,
+  );
+
+  const summaryUrl = (pid: string, id: string, runId?: string) => (origin ? { url: `${origin}/#/p/${pid}/summaries/${id}${runId ? `?run=${runId}` : ''}` } : {});
+
+  projectTool(
+    'list_executive_summaries',
+    'List executive summaries',
+    'The project\'s saved executive summaries: which sections and metrics each shows, its period (e.g. last_week, compared with the week before), its schedule and recipients, and its latest run with up to 3 headline KPIs. Every member sees them.',
+    {},
+    async (pid) => (await SUM.listSummaries(pid)).map((x) => ({ ...x, ...summaryUrl(pid, x.id) })),
+  );
+
+  projectTool(
+    'get_executive_summary',
+    'Get an executive summary report',
+    'The report of an executive summary run (the latest finished one, or `runId` from list_executive_summaries / run_executive_summary): per section KPIs with the previous period\'s value, change and trend (verdict good/bad against which way is better), charts as data, computed bullets, and the top highlights. A section that isn\'t set up says so in its note. While a run is still running its status is "running": call again.',
+    {
+      summaryId: z.string().describe('Summary id from list_executive_summaries'),
+      runId: z.string().optional().describe('A run of it; default the latest finished run'),
+    },
+    async (pid, a) => {
+      const summary = await SUM.getSummary(pid, a.summaryId);
+      let runId = a.runId;
+      if (!runId) runId = (await SUM.listRuns(pid, a.summaryId)).find((r) => r.status === 'done')?.id;
+      if (!runId) return { summary, run: null, note: 'No finished run yet: run_executive_summary starts one' };
+      const run = await SUM.getRun(pid, a.summaryId, runId);
+      return { summary: { id: summary.id, name: summary.name, config: summary.config }, run, ...summaryUrl(pid, summary.id, run.id) };
+    },
+  );
+
+  projectTool(
+    'run_executive_summary',
+    'Run an executive summary',
+    'Starts a run of a saved executive summary now, for its period (computed in the background, usually within a minute; a run already in progress is returned instead of starting another). Then read it with get_executive_summary and the returned runId. Notifies the project\'s executive_summary triggers when done; recipients are only emailed after scheduled runs.',
+    { summaryId: z.string().describe('Summary id from list_executive_summaries') },
+    async (pid, a) => {
+      const run = await SUM.startRun(pid, a.summaryId, email, 'mcp');
+      return { runId: run.id, status: run.status, period: run.period, ...summaryUrl(pid, a.summaryId, run.id) };
+    },
+    CREATE,
   );
 
   projectTool(

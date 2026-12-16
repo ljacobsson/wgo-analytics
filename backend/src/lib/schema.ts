@@ -1493,4 +1493,44 @@ export const SCHEMA_STATEMENTS: string[] = [
      finished_at timestamptz,
      PRIMARY KEY (project_id, id)
    )`,
+  // executive summaries (lib/summaries/): a saved SummaryConfig, its schedule (as site_review_settings; last_slot: the
+  // latest slot it ran for), who's emailed after scheduled runs (recipients: emails of project members) and the dashboard
+  // the emails link to (dashboard_url: the origin it was last saved from)
+  `CREATE TABLE IF NOT EXISTS summaries (
+     project_id uuid NOT NULL,
+     id uuid NOT NULL,
+     name text NOT NULL,
+     config jsonb NOT NULL,
+     schedule text NOT NULL DEFAULT 'off',
+     weekday int NOT NULL DEFAULT 1,
+     monthday int NOT NULL DEFAULT 1,
+     hour int NOT NULL DEFAULT 7,
+     recipients jsonb,
+     last_slot timestamptz,
+     dashboard_url text,
+     created_by text NOT NULL,
+     created_at timestamptz NOT NULL DEFAULT now(),
+     updated_at timestamptz NOT NULL DEFAULT now(),
+     PRIMARY KEY (project_id, id)
+   )`,
+  // one run of a summary: the SummaryReport it computed (config: the SummaryConfig it ran with; headline: its first KPIs,
+  // for lists without reading the report), kept for the latest 52 runs
+  `CREATE TABLE IF NOT EXISTS summary_runs (
+     project_id uuid NOT NULL,
+     id uuid NOT NULL,
+     summary_id uuid NOT NULL,
+     trigger text NOT NULL,
+     status text NOT NULL,
+     requested_by text,
+     period_from timestamptz NOT NULL,
+     period_to timestamptz NOT NULL,
+     config jsonb,
+     report jsonb,
+     headline jsonb,
+     error text,
+     created_at timestamptz NOT NULL DEFAULT now(),
+     finished_at timestamptz,
+     PRIMARY KEY (project_id, id)
+   )`,
+  `CREATE INDEX ASYNC IF NOT EXISTS summary_runs_summary_idx ON summary_runs (project_id, summary_id, created_at)`,
 ];

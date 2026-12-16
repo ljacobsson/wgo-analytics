@@ -43,6 +43,7 @@ export const MCP_TOOLS: Array<{ group: string; tools: Array<[string, string]> }>
       ['query_measures', 'Any number, over time or split'], ['list_measure_names', 'Tracked clicks, events, metrics'], ['list_dashboards', 'Custom dashboards'],
       ['get_dashboard', 'One dashboard’s tiles'], ['create_dashboard', 'Build a dashboard'], ['update_dashboard', 'Change a dashboard'],
       ['add_dashboard_tile', 'Add a tile'], ['delete_dashboard', 'Remove a dashboard'],
+      ['list_executive_summaries', 'Saved executive summaries'], ['get_executive_summary', 'A summary’s KPIs, trends and charts'], ['run_executive_summary', 'Run a summary now'],
     ],
   },
   {

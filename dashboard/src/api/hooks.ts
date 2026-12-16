@@ -27,6 +27,7 @@ import type {
   AiSuggestionBatch, AiSuggestionState, AiAnalysis, AiAnalysisEstimate, AiOpportunityStatus,
 } from './contract';
 import type { DemoState } from './contract';
+import type { Summary, SummaryConfig, SummaryDeck, SummaryInput, SummaryReport, SummaryRun, SummaryRunSummary, SummarySources } from './contract';
 import type { LlmCallsResponse, LlmGroupBy, LlmUsageResponse } from './contract';
 import type { AdsAccount, AdsAppSettings, AdsChange, AdsPlan, AdsPlanStatus, AdsReport, AdsSettingsInput, AdsSetup } from './contract';
 import { previousWindow, type TimeRange } from '../lib/time';
@@ -863,6 +864,84 @@ export function useAddTile(pid: string) {
     onSettled: () => qc.invalidateQueries({ queryKey: dashboardsKey(pid) }),
   });
 }
+// ---------- executive summaries ----------
+const summariesKey = (pid: string) => ['summaries', pid] as const;
+const summaryKey = (pid: string, id: string) => ['summary', pid, id] as const;
+const summaryRunsKey = (pid: string, id: string) => ['summary-runs', pid, id] as const;
+export const useSummaries = (pid: string) =>
+  useQuery({
+    queryKey: summariesKey(pid), queryFn: () => api<Summary[]>(`${base(pid)}/summaries`), staleTime: 30_000,
+    refetchInterval: (q) => (q.state.data?.some((s) => s.lastRun?.status === 'running') ? 3_000 : false),
+  });
+export const useSummary = (pid: string, id: string | null) =>
+  useQuery({ queryKey: summaryKey(pid, id ?? ''), queryFn: () => api<Summary>(`${base(pid)}/summaries/${id}`), staleTime: 30_000, enabled: !!id });
+/** Which sections have data to show (the wizard greys out the others). */
+export const useSummarySources = (pid: string) =>
+  useQuery({ queryKey: ['summary-sources', pid] as const, queryFn: () => api<SummarySources>(`${base(pid)}/summaries/sources`), staleTime: 5 * 60_000 });
+/** The report of an unsaved configuration, computed now (the wizard's last step). */
+export const useSummaryPreview = (pid: string, config: SummaryConfig | null) =>
+  useQuery({
+    queryKey: ['summary-preview', pid, config] as const,
+    queryFn: ({ signal }) => api<SummaryReport>(`${base(pid)}/summaries/preview`, { method: 'POST', body: { config }, signal }),
+    enabled: !!config, staleTime: 5 * 60_000, retry: false,
+  });
+export function useSaveSummary(pid: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, input }: { id?: string; input: SummaryInput }) =>
+      api<Summary>(id ? `${base(pid)}/summaries/${id}` : `${base(pid)}/summaries`, { method: id ? 'PATCH' : 'POST', body: input }),
+    onSuccess: (s) => qc.setQueryData(summaryKey(pid, s.id), s),
+    onSettled: () => qc.invalidateQueries({ queryKey: summariesKey(pid) }),
+  });
+}
+export function useDeleteSummary(pid: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api<{ ok: true }>(`${base(pid)}/summaries/${id}`, { method: 'DELETE' }),
+    onMutate: async (id) => {
+      await qc.cancelQueries({ queryKey: summariesKey(pid) });
+      qc.setQueryData<Summary[]>(summariesKey(pid), (cur) => cur?.filter((s) => s.id !== id));
+    },
+    onSettled: () => qc.invalidateQueries({ queryKey: summariesKey(pid) }),
+  });
+}
+/** A summary's runs, newest first; polled while one is running. */
+export const useSummaryRuns = (pid: string, id: string) =>
+  useQuery({
+    queryKey: summaryRunsKey(pid, id), queryFn: () => api<SummaryRunSummary[]>(`${base(pid)}/summaries/${id}/runs`), staleTime: 30_000,
+    refetchInterval: (q) => (q.state.data?.some((r) => r.status === 'running') ? 3_000 : false),
+  });
+export const useSummaryRun = (pid: string, id: string, runId: string | null) =>
+  useQuery({
+    queryKey: ['summary-run', pid, id, runId] as const, queryFn: () => api<SummaryRun>(`${base(pid)}/summaries/${id}/runs/${runId}`),
+    enabled: !!runId, staleTime: Infinity,
+    refetchInterval: (q) => (q.state.data?.status === 'running' ? 3_000 : false),
+  });
+export function useStartSummaryRun(pid: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api<SummaryRun>(`${base(pid)}/summaries/${id}/runs`, { method: 'POST' }),
+    onSettled: (_r, _e, id) => Promise.all([qc.invalidateQueries({ queryKey: summaryRunsKey(pid, id) }), qc.invalidateQueries({ queryKey: summariesKey(pid) })]),
+  });
+}
+/** Downloads a run's PowerPoint: a short-lived link, or (local development) the file itself. */
+export async function downloadSummaryDeck(pid: string, id: string, runId: string): Promise<void> {
+  const d = await api<SummaryDeck>(`${base(pid)}/summaries/${id}/runs/${runId}/pptx`, { method: 'POST' });
+  const a = document.createElement('a');
+  a.download = d.filename;
+  let objectUrl: string | null = null;
+  if (d.content) {
+    const bin = atob(d.content), bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    a.href = objectUrl = URL.createObjectURL(new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' }));
+  } else if (d.url) a.href = d.url;
+  else throw new Error('The PowerPoint couldn’t be made');
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  if (objectUrl) setTimeout(() => URL.revokeObjectURL(objectUrl!), 10_000);
+}
+
 /** Names for the measure picker: tracked clicks, custom events and OpenTelemetry metrics seen in the last 7 days. */
 export const useMeasureNames = (pid: string) =>
   useQuery({ queryKey: ['measures', pid], queryFn: () => api<MeasureNames>(`${base(pid)}/measures`), staleTime: 5 * 60_000 });

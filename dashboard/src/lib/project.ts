@@ -12,6 +12,7 @@ export const PAGES: PageDef[] = [
   { id: 'overview', label: 'Overview', group: 'Home', key: 'o', icon: 'overview' },
   { id: 'live', label: 'Live', group: 'Home', key: 'l', icon: 'live' },
   { id: 'dashboards', label: 'Dashboards', group: 'Home', key: 'h', icon: 'dashboards' },
+  { id: 'summaries', label: 'Executive summaries', group: 'Home', key: '', icon: 'summaries' },
   { id: 'events', label: 'Events', group: 'Behavior', key: 'v', icon: 'events' },
   { id: 'clicks', label: 'Clicks', group: 'Behavior', key: 'c', icon: 'clicks' },
   { id: 'recordings', label: 'Recordings', group: 'Behavior', key: 'p', icon: 'recordings' },

@@ -41,6 +41,7 @@ const BULK_TABLES: Array<[table: string, key: string]> = [
   ['ai_search_analyses', 'id'],
   ['ai_search_competitor_suggestions', 'id'],
   ['ai_search_competitor_crawls', 'id'],
+  ['summary_runs', 'id'],
 ];
 
 export async function purgeDeletedProjects(deadline: number, now = Date.now()): Promise<{ done: boolean; purged: string[]; files: number }> {

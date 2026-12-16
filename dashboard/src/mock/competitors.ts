@@ -322,7 +322,7 @@ function localToInstant(y: number, m: number, d: number, h: number, tz: string):
   const guess = Date.UTC(y, m - 1, d, h);
   return guess - tzOffset(guess - tzOffset(guess, tz), tz);
 }
-function nextRunAt(s: Pick<CompetitorWatchSettings, 'schedule' | 'weekday' | 'monthday' | 'hour' | 'tz'>, now: number): string | null {
+export function nextRunAt(s: Pick<CompetitorWatchSettings, 'schedule' | 'weekday' | 'monthday' | 'hour' | 'tz'>, now: number): string | null {
   if (s.schedule === 'off') return null;
   for (let i = 0; i < 64; i++) {
     const p = tzParts(now + i * DAY, s.tz);

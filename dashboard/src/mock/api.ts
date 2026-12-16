@@ -34,6 +34,7 @@ import * as AIS from './aiSearchInstall';
 import * as AIP from './aiSearch';
 import * as WSM from './workspaces';
 import * as LLMM from './llm';
+import * as SUMM from './summaries';
 
 interface Db { budgets?: Budget[]; suppressions?: Record<string, ErrorSuppression[]>; projects: Project[]; members: Record<string, Member[]>; devices?: Device[]; triggers?: Record<string, Trigger[]>; integrations?: Record<string, SlackIntegration[]>; kiosks?: Record<string, Kiosk[]>; views?: Record<string, SavedView[]>; goals?: Record<string, Goal[]>; clickAliases?: Record<string, ClickAlias[]>; uptime?: Record<string, UP.MockCheck[]>; recordingSettings?: Record<string, RecordingSettings>; destinations?: MockDestination[] }
 /** A saved destination: a project's (projectId) or an account's (owner). Slack channels note their workspace. */
@@ -42,6 +43,7 @@ type MockDestination = Destination & { projectId: string | null; workspaceId?: s
 interface MockWorkspace { id: string; projectId: string | null; owner: string | null; teamName: string; createdBy: string; createdAt: string }
 interface Db { slackWorkspaces?: MockWorkspace[] }
 interface Db { dashboards?: Record<string, Dashboard[]> }
+interface Db { summaries?: Record<string, SUMM.MockSummaryStore> }
 interface Db { surveys?: Record<string, SV.StoredSurvey[]> }
 interface Db { lighthouse?: Record<string, LH.MockLighthouse> }
 const MOCK_CHANNELS = [
@@ -447,7 +449,7 @@ export function handleApi(method: string, url: URL, body: unknown, email: string
           cooldownSeconds: input.cooldownSeconds ?? 300, enabled: input.enabled ?? true, signingSecret: 'whsec_' + hex(24, Date.now(), 7),
           createdBy: email, createdAt: new Date().toISOString(), lastFiredAt: null, fireCount: 0, lastStatus: null,
           kind: input.kind ?? 'match', metric: input.metric ?? null, windowMinutes: input.windowMinutes ?? null,
-          condition: input.condition ?? (input.kind === 'site_review' ? { reviews: 'done' } : input.kind === 'ai_visibility' ? { outcomes: 'all' } : input.kind === 'competitor_watch' ? { competitorReports: 'changes' } : null),
+          condition: input.condition ?? (input.kind === 'site_review' ? { reviews: 'done' } : input.kind === 'ai_visibility' ? { outcomes: 'all' } : input.kind === 'competitor_watch' ? { competitorReports: 'changes' } : input.kind === 'executive_summary' ? { summaries: 'all' } : null),
           status: input.kind === 'threshold' || input.kind === 'anomaly' ? { state: 'ok', since: new Date().toISOString(), lastValue: 3, lastEvaluatedAt: new Date().toISOString(), baseline: input.kind === 'anomaly' ? { median: 4, low: 0, high: 10, days: 7 } : null } : null,
           destinationLabel: labelOf(db, input.destination!), slackTemplate: input.slackTemplate ?? null,
         };
@@ -672,6 +674,22 @@ export function handleApi(method: string, url: URL, body: unknown, email: string
       return QY.query(spec, from, to, checks, !!qp('filters'));
     }
     case 'measures': return QY.measureNames();
+    case 'summaries': {
+      const goals = db.goals?.[pid] ?? [];
+      const seeded = !db.summaries?.[pid];
+      const store = ((db.summaries ??= {})[pid] ??= SUMM.seedSummaries(email, goals));
+      if (seeded) save(db);
+      try {
+        if (parts[4] === 'runs' && parts[5] && parts[6] === 'pptx' && method === 'POST') return SUMM.mockDeck(store, project.name, parts[3], parts[5]).catch((e) => { throw e instanceof SUMM.SummaryMockError ? new MockHttpError(e.status, e.message) : e; });
+        const members = (db.members[pid] ?? []).map((m) => m.email.toLowerCase());
+        const r = SUMM.summariesApi(store, method, parts.slice(3), body, email, members.length ? members : [email.toLowerCase()], goals);
+        if (r.changed) save(db);
+        return r.result;
+      } catch (e) {
+        if (e instanceof SUMM.SummaryMockError) throw new MockHttpError(e.status, e.message);
+        throw e;
+      }
+    }
     case 'dashboards': {
       const list = ((db.dashboards ??= {})[pid] ??= []);
       const [, , , id, action] = parts;

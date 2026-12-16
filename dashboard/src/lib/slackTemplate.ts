@@ -1,4 +1,4 @@
-import type { AiOutcomeNotice, AnalyticsEvent, LlmCall, CompetitorReportNotice, FilterScope, LogRecord, SiteReviewNotice, SlackTemplate, Span, TriggerKind, TriggerMetric, TriggerWebhookPayload } from '../api/contract';
+import type { AiOutcomeNotice, AnalyticsEvent, ExecutiveSummaryNotice, LlmCall, CompetitorReportNotice, SummaryKpi, FilterScope, LogRecord, SiteReviewNotice, SlackTemplate, Span, TriggerKind, TriggerMetric, TriggerWebhookPayload } from '../api/contract';
 
 /**
  * Slack messages of triggers: the default one, and a trigger's own design (SlackTemplate: Block Kit blocks with
@@ -99,6 +99,34 @@ export function describeCompetitorReport(r: CompetitorReportNotice): string {
   return `Competitor report: ${r.headline ? r.headline.replace(/[.\s]+$/, '') : plural(r.changes, 'change')} (${plural(r.competitors, 'competitor')} checked).`;
 }
 
+/** "Visitors 4,210 ▲ +12%", "Bounce rate 41% ▼ −2.1 pts": a summary KPI with its change. */
+export function describeKpi(k: SummaryKpi): string {
+  const n = (v: number, d = 1) => v.toLocaleString('en-US', { maximumFractionDigits: d });
+  const v = k.value;
+  let value = '–';
+  if (v != null) {
+    if (k.unit === 'percent') value = `${n(v * 100, Math.abs(v) < 0.1 ? 2 : 1)}%`;
+    else if (k.unit === 'ms') value = Math.abs(v) >= 1000 ? `${n(v / 1000, 2)} s` : `${n(v, 0)} ms`;
+    else if (k.unit === 'money') value = `${n(v, Math.abs(v) >= 100 ? 0 : 2)}${k.currency ? ` ${k.currency}` : ''}`;
+    else if (k.unit === 'count' || k.unit === 'score') value = n(v, 0);
+    else value = n(v, 2);
+  }
+  let change = '';
+  if (k.trend && k.delta != null) {
+    const arrow = k.trend === 'up' ? '▲' : k.trend === 'down' ? '▼' : '–';
+    if (k.unit === 'percent') change = ` ${arrow} ${k.delta >= 0 ? '+' : '−'}${n(Math.abs(k.delta * 100))} pts`;
+    else if (k.unit === 'position') change = ` ${arrow} ${k.delta >= 0 ? '+' : '−'}${n(Math.abs(k.delta))}`;
+    else if (k.change != null) change = ` ${arrow} ${k.change >= 0 ? '+' : '−'}${n(Math.abs(k.change * 100), Math.abs(k.change) >= 0.1 ? 0 : 1)}%`;
+  }
+  return `${k.label} ${value}${change}`;
+}
+
+/** "Executive summary “Weekly”: 8–14 Dec 2026 is ready." / "… failed: why". */
+export function describeExecutiveSummary(n: ExecutiveSummaryNotice): string {
+  if (n.status === 'failed') return `The executive summary “${n.name}” for ${n.periodLabel} failed${n.error ? `: ${n.error.replace(/[.\s]+$/, '')}` : ''}.`;
+  return `The executive summary “${n.name}” for ${n.periodLabel} is ready.`;
+}
+
 const VERDICT_ICON: Record<AiOutcomeNotice['verdict'], string> = { improved: '📈', regressed: '📉', no_clear_change: '➖', too_few_answers: '❔', too_early: '⏳' };
 const VERDICT_LINE: Record<AiOutcomeNotice['verdict'], string> = {
   improved: 'improved after the deployment', regressed: 'worse after the deployment', no_clear_change: 'no clear change after the deployment',
@@ -178,6 +206,27 @@ export function templateVars(p: TriggerWebhookPayload): Vars {
       'report.changes': { plain: String(cr.changes) },
       'report.competitors': { plain: String(cr.competitors) },
       'report.error': { plain: cr.error ?? '' },
+      matches_list: { plain: '' },
+      matches: { plain: '' },
+      state: { plain: '' },
+      value: { plain: '' },
+      explanation: { plain: '' },
+    };
+  }
+  const es = p.executiveSummary;
+  if (p.kind === 'executive_summary' && es) {
+    const line = describeExecutiveSummary(es);
+    const kpis = es.kpis.map(describeKpi);
+    return {
+      ...common,
+      headline: { plain: `${test}${es.status === 'failed' ? '⚠️' : '📊'} ${p.trigger.name}` },
+      summary: { plain: `${line} Project ${p.project.name}.`, mrkdwn: `${esc(line)} Project *${esc(p.project.name)}*.` },
+      kpis_list: { plain: kpis.map((k) => `• ${k}`).join('\n'), mrkdwn: kpis.map((k) => `• ${esc(k)}`).join('\n').slice(0, 2900) },
+      highlights_list: { plain: es.highlights.map((h) => `• ${h}`).join('\n'), mrkdwn: es.highlights.map((h) => `• ${esc(h)}`).join('\n').slice(0, 2900) },
+      'summary.name': { plain: es.name },
+      'summary.status': { plain: es.status },
+      'summary.period': { plain: es.periodLabel },
+      'summary.error': { plain: es.error ?? '' },
       matches_list: { plain: '' },
       matches: { plain: '' },
       state: { plain: '' },
@@ -332,6 +381,7 @@ export function fallbackText(p: TriggerWebhookPayload): string {
   if (p.kind === 'site_review' && p.siteReview) return `${p.test ? '[test] ' : ''}${p.siteReview.status === 'failed' ? '⚠️' : '🔎'} ${p.trigger.name}: ${describeReview(p.siteReview)}`;
   if (p.kind === 'competitor_watch' && p.competitorReport) return `${p.test ? '[test] ' : ''}${p.competitorReport.status === 'failed' ? '⚠️' : '🕵️'} ${p.trigger.name}: ${describeCompetitorReport(p.competitorReport)}`;
   if (p.kind === 'ai_visibility' && p.aiOutcome) return `${p.test ? '[test] ' : ''}${VERDICT_ICON[p.aiOutcome.verdict]} ${p.trigger.name}: ${describeAiOutcome(p.aiOutcome)}`;
+  if (p.kind === 'executive_summary' && p.executiveSummary) return `${p.test ? '[test] ' : ''}${p.executiveSummary.status === 'failed' ? '⚠️' : '📊'} ${p.trigger.name}: ${describeExecutiveSummary(p.executiveSummary)}`;
   if (isAggregate(p)) return `${p.test ? '[test] ' : ''}${p.state === 'resolved' ? '✅ Resolved' : '🔔'} ${p.trigger.name}: ${describeAggregate(p)}`;
   return `🔔 ${p.test ? '[test] ' : ''}${p.trigger.name}: ${p.matches} matching ${NOUN[p.scope ?? 'events']}${p.matches === 1 ? '' : 's'}`;
 }
@@ -354,9 +404,10 @@ export function defaultSlackTemplate(kind: TriggerKind = 'match'): SlackTemplate
     blocks: [
       { type: 'header', text: { type: 'plain_text', text: '{{headline}}', emoji: true } },
       md('{{summary}}'),
-      md(kind === 'match' ? '{{matches_list}}' : kind === 'site_review' ? '{{findings_list}}' : kind === 'ai_visibility' ? '{{outcome.summary}}' : kind === 'competitor_watch' ? '{{changes_list}}' : '{{explanation}}'),
+      md(kind === 'match' ? '{{matches_list}}' : kind === 'site_review' ? '{{findings_list}}' : kind === 'ai_visibility' ? '{{outcome.summary}}' : kind === 'competitor_watch' ? '{{changes_list}}' : kind === 'executive_summary' ? '{{kpis_list}}' : '{{explanation}}'),
+      ...(kind === 'executive_summary' ? [md('{{highlights_list}}')] : []),
       { type: 'actions', elements: [
-        { type: 'button', text: { type: 'plain_text', text: kind === 'site_review' ? 'Open the review' : kind === 'ai_visibility' ? 'Open the opportunities' : kind === 'competitor_watch' ? 'Open the report' : 'Open in WGO' }, url: '{{url}}' },
+        { type: 'button', text: { type: 'plain_text', text: kind === 'site_review' ? 'Open the review' : kind === 'ai_visibility' ? 'Open the opportunities' : kind === 'competitor_watch' || kind === 'executive_summary' ? 'Open the report' : 'Open in WGO' }, url: '{{url}}' },
         ...(kind === 'ai_visibility' ? [{ type: 'button', text: { type: 'plain_text', text: 'Pull request #{{pr.number}}' }, url: '{{pr.url}}' }] : []),
       ] },
     ],
@@ -365,7 +416,7 @@ export function defaultSlackTemplate(kind: TriggerKind = 'match'): SlackTemplate
 
 /** Slack Block Kit message for a notification: its trigger's design, or the default one. */
 export function slackMessage(p: TriggerWebhookPayload, template?: SlackTemplate | null): { text: string; blocks: Obj[] } {
-  const kind: TriggerKind = p.kind === 'site_review' && p.siteReview ? 'site_review' : p.kind === 'ai_visibility' && p.aiOutcome ? 'ai_visibility' : p.kind === 'competitor_watch' && p.competitorReport ? 'competitor_watch' : isAggregate(p) ? 'threshold' : 'match';
+  const kind: TriggerKind = p.kind === 'site_review' && p.siteReview ? 'site_review' : p.kind === 'ai_visibility' && p.aiOutcome ? 'ai_visibility' : p.kind === 'competitor_watch' && p.competitorReport ? 'competitor_watch' : p.kind === 'executive_summary' && p.executiveSummary ? 'executive_summary' : isAggregate(p) ? 'threshold' : 'match';
   return (template && renderSlackTemplate(template, p)) ?? renderSlackTemplate(defaultSlackTemplate(kind), p)!;
 }
 
@@ -460,6 +511,30 @@ export function sampleCompetitorReport(status: 'done' | 'failed' = 'done'): Pick
         { competitor: 'Acme', type: 'added', kind: 'integration', text: 'Slack integration', importance: 'medium', url: 'https://www.example.com/integrations' },
         { competitor: 'Globex', type: 'removed', kind: 'offer', text: 'Free plan', importance: 'medium', url: 'https://www.example.com/pricing' },
       ],
+    },
+  };
+}
+
+/** What an executive_summary trigger's test notification reports: an example run. */
+export function sampleExecutiveSummary(status: 'done' | 'failed' = 'done'): Pick<TriggerWebhookPayload, 'kind' | 'executiveSummary' | 'events'> {
+  const failed = status === 'failed';
+  const k = (id: string, label: string, unit: SummaryKpi['unit'], better: SummaryKpi['better'], value: number, previous: number): SummaryKpi => {
+    const delta = value - previous, change = previous ? delta / previous : null;
+    const trend = Math.abs(change ?? 0) < 0.02 && unit !== 'percent' ? 'flat' : delta > 0 ? 'up' : 'down';
+    return { id, label, unit, better, value, previous, delta, change, trend, verdict: trend === 'flat' ? 'neutral' : (trend === 'up') === (better === 'up') ? 'good' : 'bad' };
+  };
+  return {
+    kind: 'executive_summary', events: [],
+    executiveSummary: {
+      summaryId: '00000000-0000-0000-0000-000000000000', name: 'Example: Weekly summary', runId: '00000000-0000-0000-0000-000000000001', status,
+      range: 'last_week', period: { from: '2026-12-07T00:00:00.000Z', to: '2026-12-14T00:00:00.000Z' }, previous: { from: '2026-11-30T00:00:00.000Z', to: '2026-12-07T00:00:00.000Z' },
+      periodLabel: '7–13 Dec 2026',
+      kpis: failed ? [] : [
+        k('traffic.visitors', 'Visitors', 'count', 'up', 4210, 3760), k('traffic.bounce_rate', 'Bounce rate', 'percent', 'down', 0.41, 0.432),
+        k('seo.clicks', 'Search clicks', 'count', 'up', 1830, 1550), k('ai_visibility.mentioned', 'Mention rate', 'percent', 'up', 0.34, 0.29),
+      ],
+      highlights: failed ? [] : ['Example: Search clicks up 18% to 1,830', 'Example: Mention rate in AI answers up 5 points to 34%', 'Example: chatgpt.com up 120% to 220 in top referrers'],
+      error: failed ? 'Example: the project’s data couldn’t be read' : null,
     },
   };
 }

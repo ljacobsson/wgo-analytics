@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { AnalyticsEvent, Span, TriggerWebhookPayload } from '../src/contract';
-import { defaultSlackTemplate, renderSlackTemplate, sampleAggregate, sampleCompetitorReport, sampleRows, sampleSiteReview, slackMessage, slackTemplateProblem } from '../src/lib/slackTemplate';
+import { defaultSlackTemplate, describeKpi, renderSlackTemplate, sampleAggregate, sampleCompetitorReport, sampleExecutiveSummary, sampleRows, sampleSiteReview, slackMessage, slackTemplateProblem } from '../src/lib/slackTemplate';
 
 const ev = (over: Partial<AnalyticsEvent> = {}): AnalyticsEvent => ({
   id: 'e1', type: 'error', ts: '2026-11-16T12:00:00.000Z', sessionId: 's', anonId: 'a', userId: 'u1', url: null, path: '/cart',
@@ -110,6 +110,22 @@ describe('Slack message templates', () => {
     const failed = slackMessage({ ...p, ...sampleCompetitorReport('failed') });
     expect(failed.text).toMatch(/^⚠️ Competitor report: The competitor report failed: Example: none of the competitors/);
     expect(failed.blocks).toHaveLength(3); // no changes: that block is left out
+  });
+
+  it('reports an executive summary run with its KPIs and highlights', () => {
+    const p: TriggerWebhookPayload = { ...base, trigger: { id: 't', name: 'Weekly numbers' }, ...sampleExecutiveSummary() };
+    const msg = slackMessage(p);
+    expect(msg.text).toBe('📊 Weekly numbers: The executive summary “Example: Weekly summary” for 7–13 Dec 2026 is ready.');
+    expect(msg.blocks.map((b) => b.type)).toEqual(['header', 'section', 'section', 'section', 'actions']);
+    expect(JSON.stringify(msg.blocks[2])).toContain('• Visitors 4,210 ▲ +12%');
+    expect(JSON.stringify(msg.blocks[2])).toContain('• Bounce rate 41% ▼ −2.2 pts');
+    expect(JSON.stringify(msg.blocks[3])).toContain('Search clicks up 18%');
+    expect(JSON.stringify(msg.blocks[4])).toContain('Open the report');
+    expect(render([md('{{summary.name}} · {{summary.period}} · {{summary.status}}')], p)).toEqual([md('Example: Weekly summary · 7–13 Dec 2026 · done')]);
+    const failed = slackMessage({ ...p, ...sampleExecutiveSummary('failed') });
+    expect(failed.text).toMatch(/^⚠️ Weekly numbers: The executive summary “Example: Weekly summary” for 7–13 Dec 2026 failed: Example: the project’s data couldn’t be read\.$/);
+    expect(failed.blocks.map((b) => b.type)).toEqual(['header', 'section', 'actions']); // nothing to list
+    expect(describeKpi({ id: 'x', label: 'Spend', unit: 'money', better: 'none', currency: 'EUR', value: 1240, previous: 1000, change: 0.24, delta: 240, trend: 'up', verdict: 'neutral' })).toBe('Spend 1,240 EUR ▲ +24%');
   });
 
   it('keeps the default message when a design renders to nothing', () => {

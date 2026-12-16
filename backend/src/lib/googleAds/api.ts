@@ -41,7 +41,7 @@ interface AdsErrorBody {
 
 /** Google's error codes, in words a project owner can act on. */
 const KNOWN: Record<string, string> = {
-  DEVELOPER_TOKEN_NOT_APPROVED: 'The developer token only has test account access. Pick a Google Ads test account, or ask Google for Basic access in the API Center',
+  DEVELOPER_TOKEN_NOT_APPROVED: 'The developer token only has test account access. Pick a Google Ads test account, or apply for Explorer or Basic access in the API Center of the Google Ads manager account that owns the token',
   DEVELOPER_TOKEN_PROHIBITED: 'Google doesn’t allow this developer token with this Google Cloud project',
   DEVELOPER_TOKEN_INVALID: 'Google doesn’t accept the developer token. An admin has to check it',
   USER_PERMISSION_DENIED: 'The Google account can’t reach that Ads account (through a manager account, it has to be picked through that manager)',
@@ -50,6 +50,8 @@ const KNOWN: Record<string, string> = {
   ACTION_NOT_PERMITTED: 'The Google account may only read this Ads account, not change it (it needs Standard or Admin access)',
   CUSTOMER_NOT_FOUND: 'Google Ads has no such account',
 };
+// newer API versions tie the access level to the Google Cloud project and answer with other codes; the words stay
+const TEST_ONLY = /only approved for use with test accounts/i;
 const AUTH_CODES = new Set(['USER_PERMISSION_DENIED', 'CUSTOMER_NOT_ENABLED', 'NOT_ADS_USER', 'DEVELOPER_TOKEN_INVALID', 'CUSTOMER_NOT_FOUND']);
 
 export function adsError(status: number, raw: AdsErrorBody | AdsErrorBody[]): HttpError {
@@ -59,7 +61,9 @@ export function adsError(status: number, raw: AdsErrorBody | AdsErrorBody[]): Ht
   for (const e of errs) {
     const code = Object.values(e.errorCode ?? {})[0];
     if (code && KNOWN[code]) return AUTH_CODES.has(code) ? new AdsAuthError(KNOWN[code]) : new HttpError(400, KNOWN[code]);
+    if (TEST_ONLY.test(e.message ?? '')) return new HttpError(400, KNOWN.DEVELOPER_TOKEN_NOT_APPROVED);
   }
+  if (TEST_ONLY.test(body.error?.message ?? '')) return new HttpError(400, KNOWN.DEVELOPER_TOKEN_NOT_APPROVED);
   const msg = errs[0]?.message ?? body.error?.message ?? `HTTP ${status}`;
   if (status === 401) return new AdsAuthError('Google access was revoked or has expired. Connect Google Ads again');
   if (status === 403 && /has not been used|is disabled/i.test(msg)) {

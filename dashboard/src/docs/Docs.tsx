@@ -16,7 +16,7 @@ const HOST = 'https://wgo.example.com';
 const GROUPS: Array<{ title: string; items: Array<[id: string, label: string]> }> = [
   { title: 'Getting started', items: [['install', 'Installation'], ['first-steps', 'First steps'], ['configuration', 'Configuration'], ['updating', 'Updating and removing']] },
   { title: 'Sending data', items: [['web', 'Web apps'], ['sourcemaps', 'Source maps'], ['otel', 'Backends (OpenTelemetry)'], ['llm', 'LLM apps'], ['trace-linking', 'Browser requests and traces']] },
-  { title: 'Features', items: [['campaigns', 'Campaigns'], ['search-console', 'Google Search Console'], ['flows', 'User flows'], ['retention', 'Retention and cohorts'], ['mcp', 'AI assistants (MCP)'], ['triggers', 'Filters and triggers'], ['suppress', 'Suppressing errors'], ['releases', 'Releases and deploys'], ['why', 'Why did this change?'], ['uptime', 'Uptime checks'], ['lighthouse', 'Lighthouse audits'], ['costs', 'What the install costs'], ['kiosks', 'Kiosk screens'], ['android', 'Android widget'], ['teams', 'Teams and access']] },
+  { title: 'Features', items: [['campaigns', 'Campaigns'], ['search-console', 'Google Search Console'], ['flows', 'User flows'], ['retention', 'Retention and cohorts'], ['mcp', 'AI assistants (MCP)'], ['triggers', 'Filters and triggers'], ['suppress', 'Suppressing errors'], ['releases', 'Releases and deploys'], ['why', 'Why did this change?'], ['uptime', 'Uptime checks'], ['lighthouse', 'Lighthouse audits'], ['summaries', 'Executive summaries'], ['costs', 'What the install costs'], ['kiosks', 'Kiosk screens'], ['android', 'Android widget'], ['teams', 'Teams and access']] },
   { title: 'Operating WGO', items: [['privacy', 'Cookies and privacy'], ['cost', 'Cost awareness'], ['architecture', 'How it works'], ['local-dev', 'Local development'], ['limits', 'Known limits']] },
 ];
 const IDS = GROUPS.flatMap((g) => g.items.map(([id]) => id));
@@ -397,6 +397,18 @@ sam delete --stack-name wgo-certificate --region us-east-1   # only if a certifi
               <><B>Lab numbers:</B> runs use Lighthouse's simulated throttling, so scores can differ a little from PageSpeed Insights. Audit traffic is marked as a bot and never counts as visitors.</>,
               <><B>In site reviews:</B> the failing accessibility, SEO and (when the performance score is below 90) performance audits of a reviewed page become findings, at most 3 per page and category. Checks the review already makes itself are left out.</>,
               <><B>Elsewhere:</B> scores and lab metrics are the <C>lighthouse</C> source of custom dashboards and <C>query_measures</C>, kept for 400 days. AI assistants get the <C>get_lighthouse</C> tool. Audits are run by the <C>LighthouseFunction</C> Lambda every 15 minutes when any are due.</>,
+            ]} />
+          </Section>
+
+          <Section id="summaries" title="Executive summaries">
+            <P>An executive summary is a one-page report of how a project is doing, for people who don't open WGO every day. On the <B>Executive summaries</B> page, a wizard picks what it covers: only search and AI visibility (Google Search, AI answers and AI referrals), traffic and conversions, site speed and reliability, or everything. It also picks the numbers and charts of each section, the period and a schedule. Every number shows its value, the previous period's, a ▲ or ▼ with the change, and a sparkline. The arrow is green when the change is good and red when it's bad: fewer errors are good, a lower average search position is good. The short bullets under <B>What changed</B> are computed from the numbers, without an AI model.</P>
+            <List items={[
+              <><B>Period:</B> the last 7, 14, 28, 30 or 90 whole days, last week (Monday to Sunday), last month, last quarter or the month so far, in the summary's time zone. Each is compared with the period of the same length right before it. Numbers read from raw events (bounce rate, Web Vitals, errors, AI referrals) only compare as far back as raw events are kept; the wizard says when they won't.</>,
+              <><B>Sections:</B> one that isn't set up (no Search Console site, Google Ads account or AI search) is greyed out in the wizard. A section that fails when a summary runs says why, and the rest of the report is still there.</>,
+              <><B>Runs:</B> every run is kept (the latest 52 of each summary) with the numbers it found, so last month's report stays as it was. <B>Run now</B> runs it at any time, and any member can see, run and edit a project's summaries.</>,
+              <><B>PowerPoint:</B> <B>Download PowerPoint</B> makes a deck of a run with native, editable charts: a title slide, the highlights, then a slide for each section. Print the page for a PDF.</>,
+              <><B>Schedule and delivery:</B> daily, weekly or monthly at an hour of your choice. After each scheduled run, the chosen project members get an email with the highlights, the headline numbers and links to the report and the PowerPoint. To post runs to Slack or a webhook, create a trigger of the kind <B>When an executive summary runs</B>, for every summary or one of them.</>,
+              <><B>Elsewhere:</B> AI assistants get the <C>list_executive_summaries</C>, <C>get_executive_summary</C> and <C>run_executive_summary</C> tools. Runs are computed by the <C>SummaryFunction</C> Lambda, and the monitor starts scheduled ones every 15 minutes.</>,
             ]} />
           </Section>
 

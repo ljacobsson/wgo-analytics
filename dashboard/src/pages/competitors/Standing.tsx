@@ -10,7 +10,7 @@ import { useProject } from '../../lib/project';
 import { Button, Card, CardHeader, Skeleton, useToast } from '../../ui/kit';
 import { usd } from './shared';
 import { OverlapCard, RivalMap, standingRows, useAiEntities } from './StandingCharts';
-import { TopicMatrix, TopicQuadrant, topicViews, VennAll, VennThree } from './TopicCharts';
+import { TopicMatrix, TopicQuadrant, TopicSpider, topicViews, VennAll, VennThree } from './TopicCharts';
 
 /**
  * Where you stand: the brand and its competitors compared on topics specific to their market (contract: "Topics"),
@@ -63,6 +63,7 @@ export function Standing({ state, onCompetitor }: { state: CompetitorWatchState;
         <>
           <VennAll views={views} competitors={competitors} onTopic={showTopic} />
           {competitors.length >= 2 && <VennThree views={views} competitors={competitors} closest={closest} onTopic={showTopic} />}
+          <TopicSpider views={views} competitors={competitors} closest={closest} onTopic={showTopic} onCompetitor={onCompetitor} />
           <TopicQuadrant views={views} competitors={competitors} onCompetitor={onCompetitor} />
           <TopicMatrix views={views} competitors={competitors} items={items} open={open} onOpen={setOpen} onCompetitor={onCompetitor} />
           {rows.some((x) => x.share != null) && <OverlapCard rows={rows} onCompetitor={onCompetitor} />}

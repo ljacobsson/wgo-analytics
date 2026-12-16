@@ -79,6 +79,8 @@ export const FUNCTIONS: Record<string, { category: CostCategory; memoryMb: numbe
   SiteReviewFunction: { category: 'other', memoryMb: 3008 },
   GoogleAdsFunction: { category: 'other', memoryMb: 1024 },
   AiSearchFunction: { category: 'other', memoryMb: 512 },
+  // executive summary runs; named `${stack}-SummaryFunction-run` like FixAgentFunction
+  SummaryFunction: { category: 'other', memoryMb: 2048 },
   GithubFunction: { category: 'other', memoryMb: 256 },
   // Workspaces mode: the platform API (IAM-authorized, for a billing service)
   PlatformFunction: { category: 'other', memoryMb: 512 },

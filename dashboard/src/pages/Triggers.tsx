@@ -4,7 +4,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { BellRing, Check, Copy, Hash, MessageSquareText, Pencil, Plus, Send, Slack, Trash2, Webhook } from 'lucide-react';
 import { SLACK_BOT_SCOPES } from '../api/contract';
 import type { Destination, DestinationLevel, Filter, FilterScope, SlackTemplate, Trigger, TriggerAgg, TriggerCondition, TriggerDestination, TriggerInput, TriggerKind, TriggerMetric } from '../api/contract';
-import { useDeleteDestination, useDeleteTrigger, useDestinations, useDisconnectSlackWorkspace, useFeatures, useSaveDestination, useSaveTrigger, useSlackSetup, useTestDestination, useTestTrigger, useTriggerPreview, useTriggers } from '../api/hooks';
+import { useDeleteDestination, useDeleteTrigger, useDestinations, useDisconnectSlackWorkspace, useFeatures, useSaveDestination, useSaveTrigger, useSlackSetup, useTestDestination, useTestTrigger, useSummaries, useTriggerPreview, useTriggers } from '../api/hooks';
 import { SlackChannelDialog } from './SlackConnect';
 import { SlackMessageEditor } from './SlackMessageEditor';
 import { cn, relTime } from '../lib/format';
@@ -49,7 +49,7 @@ function isSlackUrl(url: string): boolean {
 }
 const optionLabel = (d: Pick<Destination, 'type' | 'name' | 'detail'>) => `${d.type === 'slack' ? 'Slack ' : ''}${d.name}${d.detail ? ` · ${d.detail}` : ''}`;
 
-interface Prefill { scope: FilterScope; filters: Filter[]; name?: string; kind?: TriggerKind }
+interface Prefill { scope: FilterScope; filters: Filter[]; name?: string; kind?: TriggerKind; summaryId?: string }
 const NO_PREFILL: Prefill = { scope: 'events', filters: [] };
 const SCOPES: FilterScope[] = ['events', 'logs', 'spans', 'llm'];
 const SCOPE_HINT: Record<FilterScope, string> = {
@@ -89,7 +89,7 @@ export function describeAggregate(t: Pick<Trigger, 'metric' | 'condition' | 'win
   const what = m.agg === 'count' ? `matching ${SCOPE_ROWS[t.scope]}s` : m.agg === 'sessions' ? 'sessions with a match' : m.agg === 'session_rate' ? 'share of sessions with a match' : `${m.agg} of ${m.field}`;
   const c = t.condition;
   const v = (n: number) => (m.agg === 'session_rate' ? `${+(n * 100).toFixed(2)}%` : String(n));
-  if ('reviews' in c || 'outcomes' in c || 'competitorReports' in c) return '';
+  if ('reviews' in c || 'outcomes' in c || 'competitorReports' in c || 'summaries' in c) return '';
   const cond = 'op' in c ? `${c.op} ${v(c.value)}` : `unusually ${c.direction === 'up' ? 'high' : c.direction === 'down' ? 'low' : 'high or low'}`;
   return `Fires when the ${what} over ${windowLabel(t.windowMinutes)} is ${cond}`;
 }
@@ -111,6 +111,17 @@ const COMPETITOR_NAME = 'Competitor report';
 const competitorReportsOf = (t: Pick<Trigger, 'condition'>): 'changes' | 'all' => (t.condition && 'competitorReports' in t.condition ? t.condition.competitorReports : 'changes');
 const describeCompetitorTrigger = (t: Pick<Trigger, 'condition'>) =>
   competitorReportsOf(t) === 'all' ? 'Fires when a competitor check finishes or fails' : 'Fires when a competitor check finds that competitors changed something';
+
+const SUMMARY_NAME = 'Executive summary';
+const summaryCond = (t: Pick<Trigger, 'condition'>): { summaries: 'all' | 'failed'; summaryId: string | null } =>
+  (t.condition && 'summaries' in t.condition ? { summaries: t.condition.summaries, summaryId: t.condition.summaryId ?? null } : { summaries: 'all', summaryId: null });
+function describeSummaryTrigger(t: Pick<Trigger, 'condition'>, names: Map<string, string>) {
+  const c = summaryCond(t);
+  const which = c.summaryId ? `“${names.get(c.summaryId) ?? 'a deleted summary'}”` : 'an executive summary';
+  return c.summaries === 'failed' ? `Fires when a run of ${which} fails` : `Fires when a run of ${which} finishes or fails`;
+}
+/** Trigger kinds that watch no rows: something in WGO finished. */
+const NO_ROWS = (k: TriggerKind) => k === 'site_review' || k === 'ai_visibility' || k === 'competitor_watch' || k === 'executive_summary';
 
 function TriggerDialog({ open, initial, prefill, onClose }: { open: boolean; initial: Trigger | null; prefill: Prefill; onClose: () => void }) {
   const { project } = useProject();
@@ -137,6 +148,9 @@ function TriggerDialog({ open, initial, prefill, onClose }: { open: boolean; ini
   const [reviews, setReviews] = useState<'done' | 'all'>('done');
   const [outcomes, setOutcomes] = useState<'all' | 'changes'>('all');
   const [competitorReports, setCompetitorReports] = useState<'changes' | 'all'>('changes');
+  const [summaries, setSummaries] = useState<'all' | 'failed'>('all');
+  const [summaryId, setSummaryId] = useState('');
+  const summaryList = useSummaries(project.id);
   const [slackTemplate, setSlackTemplate] = useState<SlackTemplate | null>(null);
   const [designing, setDesigning] = useState(false);
   const hasVisitCond = scope === 'events' && filters.some((f) => isVisitField(f.field));
@@ -165,15 +179,17 @@ function TriggerDialog({ open, initial, prefill, onClose }: { open: boolean; ini
     setReviews(c && 'reviews' in c ? c.reviews : 'done');
     setOutcomes(c && 'outcomes' in c ? c.outcomes : 'all');
     setCompetitorReports(c && 'competitorReports' in c ? c.competitorReports : 'changes');
+    setSummaries(c && 'summaries' in c ? c.summaries : 'all');
+    setSummaryId((c && 'summaries' in c ? c.summaryId : prefill.summaryId) ?? '');
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
   // a new trigger defaults to the first saved destination once they've loaded
   useEffect(() => { if (open && !initial && destKey === 'url' && !url && destinations.data?.[0]) setDestKey(keyOf(destinations.data[0].ref)); }, [destinations.data]); // eslint-disable-line react-hooks/exhaustive-deps
   // the name follows the conditions until you type one yourself
-  useEffect(() => { if (open && !nameTouched) setName(kind === 'site_review' ? REVIEW_NAME : kind === 'ai_visibility' ? OUTCOME_NAME : kind === 'competitor_watch' ? COMPETITOR_NAME : filters.length ? suggestName(scope, filters) : ''); }, [filters, scope, kind]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (open && !nameTouched) setName(kind === 'site_review' ? REVIEW_NAME : kind === 'ai_visibility' ? OUTCOME_NAME : kind === 'competitor_watch' ? COMPETITOR_NAME : kind === 'executive_summary' ? SUMMARY_NAME : filters.length ? suggestName(scope, filters) : ''); }, [filters, scope, kind]); // eslint-disable-line react-hooks/exhaustive-deps
   const changeKind = (k: TriggerKind) => {
     setKind(k);
     // site review and AI search triggers watch no rows
-    if (k === 'site_review' || k === 'ai_visibility' || k === 'competitor_watch') { setScope('events'); setFilters([]); }
+    if (NO_ROWS(k)) { setScope('events'); setFilters([]); }
   };
   const changeScope = (s: FilterScope) => {
     if (s === scope) return;
@@ -197,7 +213,7 @@ function TriggerDialog({ open, initial, prefill, onClose }: { open: boolean; ini
   };
   const aggregateValid = !isAggregate || ((!needsField || !!field) && (kind === 'anomaly' || (value.trim() !== '' && Number.isFinite(numValue))));
   const preview = useTriggerPreview(project.id, open && isAggregate && aggregateValid ? { kind, scope, filters, ...aggregate! } : null);
-  const definition: Pick<TriggerInput, 'metric' | 'condition' | 'windowMinutes'> = kind === 'site_review' ? { condition: { reviews } } : kind === 'ai_visibility' ? { condition: { outcomes } } : kind === 'competitor_watch' ? { condition: { competitorReports } } : aggregate ?? {};
+  const definition: Pick<TriggerInput, 'metric' | 'condition' | 'windowMinutes'> = kind === 'site_review' ? { condition: { reviews } } : kind === 'ai_visibility' ? { condition: { outcomes } } : kind === 'competitor_watch' ? { condition: { competitorReports } } : kind === 'executive_summary' ? { condition: { summaries, summaryId: summaryId || null } } : aggregate ?? {};
 
   const destination = destinationOf(destKey, url);
   const projectDests = destinations.data?.filter((d) => d.level === 'project') ?? [];
@@ -209,7 +225,7 @@ function TriggerDialog({ open, initial, prefill, onClose }: { open: boolean; ini
   const kinds: Array<readonly [TriggerKind, string]> = [['match', 'On each match'], ['threshold', 'When a number crosses a value'], ['anomaly', 'When a number is unusual']];
   if (siteReviews || kind === 'site_review') kinds.push(['site_review', 'When a site review finishes']);
   if (aiSearch || kind === 'ai_visibility') kinds.push(['ai_visibility', 'When an AI search change is measured']);
-  kinds.push(['competitor_watch', 'When a competitor check finishes']);
+  kinds.push(['competitor_watch', 'When a competitor check finishes'], ['executive_summary', 'When an executive summary runs']);
   const slackBound = (key: string) =>
     key === 'url' ? isSlackUrl(url)
       : key.startsWith('slack:') ? true
@@ -235,7 +251,7 @@ function TriggerDialog({ open, initial, prefill, onClose }: { open: boolean; ini
       footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button variant="primary" disabled={!valid || save.isPending} onClick={submit}>{initial ? 'Save' : 'Create trigger'}</Button></>}>
       <div className="space-y-4">
         <Field label="Name"><input autoFocus className="field" value={name} onChange={(e) => { setName(e.target.value); setNameTouched(true); }} placeholder="Checkout API failing" /></Field>
-        {kind !== 'site_review' && kind !== 'ai_visibility' && kind !== 'competitor_watch' && <div>
+        {!NO_ROWS(kind) && <div>
           <div className="mb-1.5 text-[12px] font-medium text-muted">Watch</div>
           <div className="inline-flex rounded-lg border border-line bg-[var(--hl)] p-0.5" title={initial ? 'A trigger’s scope can’t be changed' : undefined}>
             {SCOPES.map((s) => (
@@ -290,6 +306,23 @@ function TriggerDialog({ open, initial, prefill, onClose }: { open: boolean; ini
               {([['changes', 'Only when competitors changed something'], ['all', 'Every report']] as const).map(([v, label]) => (
                 <label key={v} className="flex cursor-pointer items-center gap-2">
                   <input type="radio" name="trigger-competitor-reports" className="accent-[var(--accent)]" checked={competitorReports === v} onChange={() => setCompetitorReports(v)} />{label}
+                </label>))}
+            </div>
+          </div>
+        ) : kind === 'executive_summary' ? (
+          <div className="space-y-2.5 rounded-lg border border-line p-3">
+            <p className="text-[12.5px] text-muted">Sent when a run of an executive summary ends, scheduled or started by hand, with its headline numbers, the highlights and a link to the report.</p>
+            <Field label="Summary">
+              <select className="field" value={summaryId} onChange={(e) => setSummaryId(e.target.value)}>
+                <option value="">Every summary of this project</option>
+                {summaryList.data?.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+                {summaryId && summaryList.data && !summaryList.data.some((x) => x.id === summaryId) && <option value={summaryId}>A deleted summary</option>}
+              </select>
+            </Field>
+            <div className="flex flex-wrap gap-x-5 gap-y-1.5 text-[12.5px]">
+              {([['all', 'Every run'], ['failed', 'Only failed runs']] as const).map(([v, label]) => (
+                <label key={v} className="flex cursor-pointer items-center gap-2">
+                  <input type="radio" name="trigger-summaries" className="accent-[var(--accent)]" checked={summaries === v} onChange={() => setSummaries(v)} />{label}
                 </label>))}
             </div>
           </div>
@@ -374,6 +407,7 @@ function TriggerDialog({ open, initial, prefill, onClose }: { open: boolean; ini
                     : kind === 'site_review' ? 'Trigger name, the review’s counts, the most important new findings and a link to the review'
                       : kind === 'ai_visibility' ? 'Trigger name, the finding, the numbers before and after, and links to the pull request and WGO'
                         : kind === 'competitor_watch' ? 'Trigger name, the report’s headline, the most important changes and a link to the report'
+                        : kind === 'executive_summary' ? 'Trigger name, the period, the headline numbers with their trend, the highlights and a link to the report'
                         : 'Trigger name, a summary, the latest matches and a link to WGO'}
                 </div>
               </div>
@@ -381,7 +415,7 @@ function TriggerDialog({ open, initial, prefill, onClose }: { open: boolean; ini
             </div>
           )}
         </div>
-        <Field label="At most once per" hint={kind === 'match' ? 'Matches in between are counted and reported with the next notification' : kind === 'site_review' ? 'A review that ends sooner after the last notification isn’t reported' : kind === 'ai_visibility' ? 'A measurement done sooner after the last notification isn’t reported' : kind === 'competitor_watch' ? 'A report that finishes sooner after the last notification isn’t reported' : 'If it keeps flapping, it notifies about firing at most this often'}>
+        <Field label="At most once per" hint={kind === 'match' ? 'Matches in between are counted and reported with the next notification' : kind === 'site_review' ? 'A review that ends sooner after the last notification isn’t reported' : kind === 'ai_visibility' ? 'A measurement done sooner after the last notification isn’t reported' : kind === 'competitor_watch' ? 'A report that finishes sooner after the last notification isn’t reported' : kind === 'executive_summary' ? 'A run that ends sooner after the last notification isn’t reported' : 'If it keeps flapping, it notifies about firing at most this often'}>
           <select className="field" value={cooldown} onChange={(e) => setCooldown(Number(e.target.value))}>
             {COOLDOWNS.map((c) => <option key={c.s} value={c.s}>{c.label}</option>)}
           </select>
@@ -424,6 +458,8 @@ function TriggerRow({ t, onEdit }: { t: Trigger; onEdit: () => void }) {
   const test = useTestTrigger(project.id);
   const toast = useToast();
   const [copied, setCopied] = useState(false);
+  const summaryList = useSummaries(project.id);
+  const summaryNames = useMemo(() => new Map(summaryList.data?.map((x) => [x.id, x.name])), [summaryList.data]);
   const runTest = async () => {
     const r = await test.mutateAsync(t.id);
     toast({ title: r.ok ? 'Test notification sent' : 'Test notification failed', body: r.status, tone: r.ok ? 'good' : 'bad' });
@@ -441,6 +477,7 @@ function TriggerRow({ t, onEdit }: { t: Trigger; onEdit: () => void }) {
         {t.kind === 'site_review' ? <div className="text-[12.5px] text-muted">{describeReviewTrigger(t)}</div>
           : t.kind === 'ai_visibility' ? <div className="text-[12.5px] text-muted">{describeOutcomeTrigger(t)}</div>
           : t.kind === 'competitor_watch' ? <div className="text-[12.5px] text-muted">{describeCompetitorTrigger(t)}</div>
+          : t.kind === 'executive_summary' ? <div className="text-[12.5px] text-muted">{describeSummaryTrigger(t, summaryNames)}</div>
           : t.kind !== 'match' && <div className="text-[12.5px] text-muted">{describeAggregate(t)}</div>}
         {t.filters.length > 0 && <div className="text-[12px] text-muted">{t.kind !== 'match' && 'Counting rows where '}{t.filters.map(describeFilter).join(' and ')}</div>}
         {t.status && t.enabled && (
@@ -625,12 +662,13 @@ export function TriggersPage() {
     const scope: FilterScope = raw === 'logs' || raw === 'spans' ? raw : 'events';
     const k = route.params.get('kind');
     if (k === 'site_review' || k === 'ai_visibility' || k === 'competitor_watch') return { scope: 'events', filters: [], kind: k };
+    if (k === 'executive_summary') return { scope: 'events', filters: [], kind: k, summaryId: route.params.get('summaryId') || undefined };
     return { scope, filters: decodeFilters(route.params.get('pf') ?? route.params.get(FILTER_PARAM.events)), name: route.params.get('name') || undefined };
   }, [route.params]);
   useEffect(() => {
     if (!wantsNew) return;
     setDialog({ open: true, t: null, prefill });
-    set({ new: null, pf: null, scope: null, name: null });
+    set({ new: null, pf: null, scope: null, name: null, kind: null, summaryId: null });
   }, [wantsNew]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // back from Slack's consent screen: a workspace was connected, so pick a channel of it

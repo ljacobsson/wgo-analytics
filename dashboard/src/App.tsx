@@ -54,6 +54,7 @@ import { LlmDocs } from './docs/LlmDocs';
 import { Docs } from './docs/Docs';
 import { DashboardsPage } from './dashboards/DashboardsPage';
 import { DashboardPage } from './dashboards/DashboardPage';
+import { SummariesRoute } from './pages/summaries/SummariesPage';
 import { WelcomePage, WorkspacePage } from './pages/Workspace';
 import { PlatformWorkspacesPage } from './pages/PlatformWorkspaces';
 import { workspacesMode } from './api/workspaces';
@@ -95,6 +96,7 @@ function Authed({ email }: { email: string }) {
   const body = (() => {
     switch (page) {
       case 'dashboards': return sub ? <DashboardPage id={sub} /> : <DashboardsPage />;
+      case 'summaries': return <SummariesRoute sub={sub ?? null} />;
       case 'live': return <LivePage />;
       case 'clicks': return <ClicksPage />;
       case 'errors': return <ErrorsPage />;

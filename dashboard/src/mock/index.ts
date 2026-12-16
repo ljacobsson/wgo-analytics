@@ -59,7 +59,7 @@ export function installMock() {
       await delay(60 + Math.random() * 140);
       const headers = new Headers(init?.headers);
       try {
-        return json(handleApi((init?.method ?? 'GET').toUpperCase(), url, init?.body ? JSON.parse(String(init.body)) : undefined, emailFromAuth(headers)));
+        return json(await handleApi((init?.method ?? 'GET').toUpperCase(), url, init?.body ? JSON.parse(String(init.body)) : undefined, emailFromAuth(headers)));
       } catch (e) {
         if (e instanceof MockHttpError) return json({ message: e.message }, e.status);
         throw e;

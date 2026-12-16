@@ -167,6 +167,10 @@ describe('Google Ads API', () => {
     const notApproved = adsError(403, body({ authorizationError: 'DEVELOPER_TOKEN_NOT_APPROVED' }));
     expect(notApproved.message).toContain('test account access');
     expect(notApproved).not.toBeInstanceOf(AdsAuthError);
+    // a code WGO doesn't know, with Google's test-only words
+    const cloudProject = adsError(403, { error: { code: 403, message: 'x', details: [{ errors: [{ errorCode: { authorizationError: 'SOMETHING_NEW' },
+      message: 'The Google Cloud project is only approved for use with test accounts. To access non-test accounts, apply for Explorer, Basic or Standard access.' }] }] } });
+    expect(cloudProject.message).toContain('test account access');
     expect(adsError(403, body({ authorizationError: 'USER_PERMISSION_DENIED' }))).toBeInstanceOf(AdsAuthError);
     expect(adsError(401, {})).toBeInstanceOf(AdsAuthError);
     expect(adsError(400, body({ queryError: 'BAD_FIELD' })).message).toBe('Google Ads: raw');

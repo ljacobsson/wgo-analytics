@@ -8,6 +8,7 @@ import { autoSweep, sweepPrStates } from '../lib/fixes';
 import { runMonitor } from '../lib/monitor';
 import { sweepUsage } from '../lib/limits';
 import { sweep as siteReviewSweep } from '../lib/siteReviews';
+import { sweep as summarySweep } from '../lib/summaries';
 
 /**
  * Scheduled every minute: evaluates threshold and anomaly triggers, starts automatic GitHub Agent runs (every five
@@ -29,6 +30,8 @@ export async function handler(): Promise<object> {
     sweepDeployments().catch((err) => console.warn(JSON.stringify({ msg: 'checking deployments failed', error: String(err) }))),
     // scheduled site reviews (every 15 minutes)
     siteReviewSweep().catch((err) => console.warn(JSON.stringify({ msg: 'site review sweep failed', error: String(err) }))),
+    // scheduled executive summaries, and runs that died (every 15 minutes)
+    summarySweep().catch((err) => console.warn(JSON.stringify({ msg: 'executive summary sweep failed', error: String(err) }))),
     // scheduled AI search runs, and questions that can't finish any more (every 15 minutes)
     aiSearchSweep().catch((err) => console.warn(JSON.stringify({ msg: 'ai search sweep failed', error: String(err) }))),
     // analyses of AI search answers waiting for SiteReviewFunction, or whose function ran out of time
