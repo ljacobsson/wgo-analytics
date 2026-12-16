@@ -48,9 +48,12 @@ export interface RenderedPage {
 }
 
 export interface SiteBrowser {
-  render(url: string, opts?: { mobile?: boolean; screenshot?: boolean; extract?: boolean }): Promise<RenderedPage>;
+  /** focus: text on the page to scroll to before the screenshot (the top of the page when it isn't found) */
+  render(url: string, opts?: RenderOpts): Promise<RenderedPage>;
   close(): Promise<void>;
 }
+
+export interface RenderOpts { mobile?: boolean; screenshot?: boolean; extract?: boolean; focus?: string }
 
 export type FetchText = (url: string, opts?: { method?: 'GET' | 'HEAD'; maxBytes?: number }) => Promise<{ status: number; finalUrl: string; contentType: string | null; text: string | null }>;
 
@@ -143,7 +146,7 @@ export async function openSiteBrowser(origin: string): Promise<SiteBrowser> {
 }
 
 async function renderPage(browser: Browser, ua: string, dns: Map<string, Promise<boolean>>, siteHost: string, url: string,
-  opts: { mobile?: boolean; screenshot?: boolean; extract?: boolean }): Promise<RenderedPage> {
+  opts: RenderOpts): Promise<RenderedPage> {
   const started = Date.now();
   const out: RenderedPage = { status: 0, finalUrl: url, contentType: null, data: null, consoleErrors: [], failed: [], loadMs: 0, screenshot: null, error: null };
   let page: Page | null = null;
@@ -173,6 +176,7 @@ async function renderPage(browser: Browser, ua: string, dns: Map<string, Promise
       // a single-page app that sends signed-out visitors to /login does it in the page, not with an HTTP redirect
       if (out.data.href) out.finalUrl = out.data.href;
     }
+    if (opts.screenshot && opts.focus) await page.evaluate<boolean>(focusScript(opts.focus)).catch(() => false);
     if (opts.screenshot) out.screenshot = await page.screenshot({ type: 'jpeg', quality: 55 });
   } catch (err) {
     out.error = String((err as Error)?.message ?? err).slice(0, 300);
@@ -182,6 +186,21 @@ async function renderPage(browser: Browser, ua: string, dns: Map<string, Promise
   }
   return out;
 }
+
+/**
+ * Scrolls the innermost element whose text contains `want` (its first 80 characters, spaces and case aside) to a
+ * quarter of the way down the window; whether it found one. Plain JavaScript in a string, like EXTRACT.
+ */
+export const focusScript = (want: string) => `((want) => {
+  const norm = (s) => String(s || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+  const w = norm(want).slice(0, 80);
+  const has = (el) => !/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(el.tagName) && norm(el.innerText || el.textContent).includes(w);
+  if (!w || !document.body || !has(document.body)) return false;
+  let el = document.body;
+  for (let next; (next = [...el.children].find(has)); ) el = next;
+  window.scrollTo(0, Math.max(0, el.getBoundingClientRect().top + window.scrollY - window.innerHeight / 4));
+  return true;
+})(${JSON.stringify(want)})`;
 
 const MAX_REDIRECTS = 5;
 

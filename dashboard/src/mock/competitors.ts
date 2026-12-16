@@ -1,5 +1,5 @@
 import type {
-  Competitor, CompetitorChange, CompetitorCheck, CompetitorDetail, CompetitorDigest, CompetitorImportance, CompetitorItem, CompetitorItemKind, CompetitorPage, CompetitorPageRole,
+  Competitor, CompetitorChange, CompetitorCheck, CompetitorDetail, CompetitorDigest, CompetitorDigestShot, CompetitorImportance, CompetitorItem, CompetitorItemKind, CompetitorPage, CompetitorPageRole,
   CompetitorReport, CompetitorReportSummary, CompetitorSuggestion, CompetitorSuggestionBatch, CompetitorTopic as CompetitorTopicT, CompetitorWatchSettings, CompetitorWatchState,
 } from '../api/contract';
 import { uuidOf } from './rng';
@@ -156,6 +156,31 @@ function mkReport(id: string, trigger: CompetitorReport['trigger'], by: string |
   };
 }
 
+/** Marks the check's page as shot (scrolled to `focus`) and places it after paragraph `after` of the digest. */
+function shoot(c: CompetitorCheck, path: string, focus: string | null, after: number): CompetitorDigestShot {
+  const page = c.pages.find((x) => x.path === path)!;
+  page.shot = { focus };
+  return { after, checkId: c.id, competitorId: c.competitorId, url: page.url, path, caption: page.title ?? path };
+}
+
+const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+/** A drawing of a web page standing in for a screenshot: the site's bar, the page's heading, the quote and lines of text. */
+function shotImage(name: string, page: CompetitorPage): string {
+  let hue = 0;
+  for (const ch of name) hue = (hue * 31 + ch.charCodeAt(0)) % 360;
+  const lines = Array.from({ length: 9 }, (_, i) => `<rect x="120" y="${430 + i * 34}" width="${(1040 - ((i * 137) % 380))}" height="12" rx="6" fill="#d9d4cc"/>`).join('');
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="800" viewBox="0 0 1280 800">
+<rect width="1280" height="800" fill="hsl(${hue} 30% 97%)"/>
+<rect width="1280" height="72" fill="hsl(${hue} 35% 28%)"/>
+<text x="48" y="45" font-family="Georgia, serif" font-size="24" fill="#fff">${esc(name)}</text>
+<text x="860" y="44" font-family="Helvetica, Arial, sans-serif" font-size="16" fill="#fffc">Shop   Workshops   About   Contact</text>
+<text x="120" y="210" font-family="Georgia, serif" font-size="56" fill="hsl(${hue} 35% 22%)">${esc((page.title ?? page.path).split(' | ')[0])}</text>
+${page.shot?.focus ? `<rect x="104" y="270" width="1072" height="96" rx="12" fill="hsl(${hue} 60% 90%)"/><text x="132" y="330" font-family="Helvetica, Arial, sans-serif" font-size="30" fill="hsl(${hue} 40% 25%)">${esc(page.shot.focus)}</text>` : `<rect x="120" y="270" width="320" height="56" rx="28" fill="hsl(${hue} 35% 35%)"/>`}
+${lines}
+</svg>`;
+  return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+}
+
 /** What the ledger looks like after a check: its baseline items, or the previous ledger with the changes applied. */
 function applyCheck(ledger: CompetitorItem[], c: CompetitorCheck): CompetitorItem[] {
   const at = c.finishedAt ?? c.createdAt;
@@ -251,6 +276,10 @@ function seedDemo(email: string, now: number): Proj {
       { title: 'Run a seconds sale of your own, or send your list a reason to wait', why: 'Clayworks is pulling bargain hunters this weekend; a short offer to Acme’s newsletter keeps them from leaving.', competitorIds: [CLAY] },
     ],
   };
+
+  // the screenshots the checks took, and where the digests placed them
+  d2.shots = [shoot(r2checks[0], '/workshops', 'Beginner workshop – SEK 750', 0), shoot(r2checks[0], '/gift-cards', 'Give a afternoon of clay', 0), shoot(r2checks[1], '/shipping', null, 1)];
+  d3.shots = [shoot(r3checks[1], '/about/materials', 'Lead-free glazes, lab tested', 0), shoot(r3checks[0], '/blog/seconds-sale', 'Imperfect, not less loved.', 1), shoot(r3checks[2], '/corporate-gifting', 'Gifts your clients will actually keep', 1)];
 
   const reports = [
     mkReport('rep_1', 'manual', email, t1, r1, null),
@@ -534,6 +563,12 @@ export function competitorsApi(method: string, pid: string, rest: string[], url:
     const r = p.reports.find((x) => x.id === sub);
     if (!r) throw new CompetitorsMockError(404, 'Report not found');
     return viewReport(r, now);
+  }
+  if (what === 'checks' && sub && action === 'shot' && method === 'GET') {
+    const c = p.reports.flatMap((r) => r.checks).find((x) => x.id === sub);
+    const page = c?.pages.find((x) => x.path === url.searchParams.get('path') && x.shot);
+    if (!c || !page) throw new CompetitorsMockError(404, 'No screenshot of that page');
+    return { image: shotImage(c.name, page) };
   }
   if (!owner && method !== 'GET') throw new CompetitorsMockError(403, 'Only project owners can do that');
 

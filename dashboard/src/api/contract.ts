@@ -4174,6 +4174,11 @@ export interface CompetitorPage {
   changed: boolean | null; // its text changed since the last check; null: read for the first time
   rendered: boolean; // read with JavaScript (its HTML had too little text)
   error: string | null;
+  // a screenshot the check took of the page (GET …/competitors/checks/{checkId}/shot?path=…), on desktop; focus: the
+  // text it's scrolled to (a change's quote), null: the top of the page. A check shoots at most 3 of its pages: on a
+  // first look the home, pricing and product pages, later the pages of its most important changes. Kept for the
+  // competitor's latest 20 checks with screenshots.
+  shot?: { focus: string | null } | null;
 }
 export interface CompetitorPriceChange { url: string; before: string[]; after: string[] } // prices on the page, as written
 export interface Competitor {
@@ -4216,7 +4221,11 @@ export interface CompetitorDigest {
   headline: string; // one sentence
   summary: string; // Markdown, a few short paragraphs
   moves: Array<{ title: string; why: string; competitorIds: string[] }>; // what the brand could do about it, most useful first
+  // the checks' screenshots that go with the summary: after = the index of the paragraph (summary split at blank lines)
+  // they follow; one or two per competitor, in the summary's order
+  shots?: CompetitorDigestShot[];
 }
+export interface CompetitorDigestShot { after: number; checkId: string; competitorId: string; url: string; path: string; caption: string }
 export interface CompetitorReport {
   id: string;
   trigger: 'manual' | 'scheduled' | 'mcp';

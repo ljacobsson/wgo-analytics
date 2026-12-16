@@ -75,7 +75,7 @@ d('Competitor watch (PostgreSQL)', async () => {
   const call = async (method: string, path: string, body?: unknown, email = OWNER) => {
     IS.forgetSettings();
     const res = (await api({
-      rawPath: path, headers: { origin: 'https://wgo.example.com' }, queryStringParameters: {}, body: body === undefined ? undefined : JSON.stringify(body), isBase64Encoded: false,
+      rawPath: path.split('?')[0], headers: { origin: 'https://wgo.example.com' }, queryStringParameters: Object.fromEntries(new URLSearchParams(path.split('?')[1] ?? '')), body: body === undefined ? undefined : JSON.stringify(body), isBase64Encoded: false,
       requestContext: { http: { method }, domainName: 'api.example.com', authorizer: { jwt: { claims: { email } } } },
     } as unknown as APIGatewayProxyEventV2 as never)) as APIGatewayProxyStructuredResultV2;
     return { status: res.statusCode!, body: JSON.parse(res.body as string) };
@@ -99,7 +99,15 @@ d('Competitor watch (PostgreSQL)', async () => {
     const html = site?.[path];
     return html ? { status: 200, finalUrl: u, contentType: 'text/html', text: html } : { status: site ? 404 : 0, finalUrl: u, contentType: 'text/html', text: site ? 'Not found' : null };
   };
-  const browser = async () => { throw new Error('no browser in tests'); };
+  // the browser only takes screenshots here: rendered with JavaScript, a page says no more than its HTML
+  const shots: Array<{ url: string; focus?: string }> = [];
+  const browser = async () => ({
+    render: async (url: string, o: { screenshot?: boolean; focus?: string } = {}) => {
+      if (o.screenshot) shots.push({ url, focus: o.focus });
+      return { status: 200, finalUrl: url, contentType: 'text/html', data: null, consoleErrors: [], failed: [], loadMs: 1, screenshot: o.screenshot ? new TextEncoder().encode(`jpeg of ${url}`) : null, error: null };
+    },
+    close: async () => undefined,
+  });
   const long = (s: string) => `${s} ${'Lorem ipsum dolor sit amet. '.repeat(30)}`;
 
   /** Run every check handed to SiteReviewFunction since `from` (then the report ends). */
@@ -165,7 +173,7 @@ d('Competitor watch (PostgreSQL)', async () => {
     expect(r.body).toMatchObject({ status: 'running', trigger: 'manual', checks: [expect.objectContaining({ name: 'Acme', status: 'queued', baseline: true })] });
     expect((await call('POST', `${base()}/reports`)).status).toBe(409); // one at a time
     const model = new Scripted((msg) => msg.includes('submit_digest')
-      ? { headline: 'Acme leads on free shipping.', summary: 'Acme sells lamps.\n\nThey ship free over $50.', moves: [{ title: 'Show your shipping terms', why: 'Acme does.', competitors: ['c1', 'c9'] }] }
+      ? { headline: 'Acme (c1) leads on free shipping.', summary: 'Acme sells lamps.\n\nThey ship free over $50.\n[[s2]] [[s7]]', moves: [{ title: 'Show your shipping terms', why: 'Acme does.', competitors: ['c1', 'c9'] }] }
       : {
         summary: 'Acme sells lamps for every room.',
         items: [
@@ -179,13 +187,23 @@ d('Competitor watch (PostgreSQL)', async () => {
     expect(model.calls[0]).toContain('<untrusted_data source="competitor_pages">');
     expect(fetched.some((u) => u.endsWith('/privacy'))).toBe(false); // legal pages aren't read
     const rep = await call('GET', `${base()}/reports/${firstReport}`, undefined, MEMBER);
-    expect(rep.body).toMatchObject({ status: 'done', baseline: true, changes: 0, digest: { headline: 'Acme leads on free shipping.' } });
+    expect(rep.body).toMatchObject({ status: 'done', baseline: true, changes: 0, digest: { headline: 'Acme leads on free shipping.' } }); // without the ref
     expect(rep.body.digest.moves[0].competitorIds).toEqual([rep.body.checks[0].competitorId]); // c9 isn't a competitor in it
     const c = rep.body.checks[0];
     expect(c.items.map((i: { key: string }) => i.key)).toEqual(['pricing-desk-lamp', 'offer-free-shipping']);
     expect(c.summary).toBe('Acme sells lamps for every room.');
     expect(c.pages.map((p: { path: string }) => p.path)).toEqual(expect.arrayContaining(['/', '/pricing', '/features']));
     expect(c.costUsd).toBeGreaterThan(0);
+    // screenshots of the home, pricing and product pages, offered to the digest, which placed one of them
+    expect(shots.map((x) => [new URL(x.url).pathname, x.focus])).toEqual([['/', undefined], ['/pricing', undefined], ['/features', undefined]]);
+    expect(c.pages.filter((p: { shot?: unknown }) => p.shot).map((p: { path: string }) => p.path)).toEqual(['/', '/pricing', '/features']);
+    expect(model.calls[1]).toContain('"ref": "s2"');
+    expect(rep.body.digest.summary).toBe('Acme sells lamps.\n\nThey ship free over $50.');
+    expect(rep.body.digest.shots).toEqual([{ after: 1, checkId: c.id, competitorId: c.competitorId, url: 'https://acme.example/pricing', path: '/pricing', caption: 'Pricing' }]);
+    const img = await call('GET', `${base()}/checks/${c.id}/shot?path=%2Fpricing`, undefined, MEMBER);
+    expect(img.status, JSON.stringify(img.body)).toBe(200);
+    expect(Buffer.from(img.body.image.replace('data:image/jpeg;base64,', ''), 'base64').toString()).toBe('jpeg of https://acme.example/pricing');
+    expect((await call('GET', `${base()}/checks/${c.id}/shot?path=%2Fprivacy`)).status).toBe(404);
     expect(notices).toEqual([expect.objectContaining({ id: firstReport, status: 'done', baseline: true, headline: 'Acme leads on free shipping.' })]);
     // the first report started the schedule, in the owner's time zone
     const s = (await call('GET', base())).body;
@@ -263,8 +281,10 @@ d('Competitor watch (PostgreSQL)', async () => {
     const r = await call('POST', `${base()}/reports`);
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     const model = new Scripted(() => { throw new Error('not asked'); });
+    const shot = shots.length;
     await runAll(model, from);
     expect(model.calls).toHaveLength(0);
+    expect(shots.length).toBe(shot); // nothing to show
     const rep = (await call('GET', `${base()}/reports/${r.body.id}`)).body;
     expect(rep).toMatchObject({ status: 'done', baseline: false, changes: 0, digest: null });
     expect(rep.checks[0]).toMatchObject({ skipped: 'unchanged', changes: [], costUsd: null, baseline: false });
@@ -292,7 +312,10 @@ d('Competitor watch (PostgreSQL)', async () => {
         ],
       };
     });
+    const shot = shots.length;
     await runAll(model, from);
+    // the pages of the most important changes, scrolled to their quotes
+    expect(shots.slice(shot).map((x) => [new URL(x.url).pathname, x.focus])).toEqual([['/pricing', 'Desk lamp costs $35'], ['/integrations', 'Works with HomeKit']]);
     const rep = (await call('GET', `${base()}/reports/${r.body.id}`)).body;
     expect(rep).toMatchObject({ status: 'done', baseline: false, changes: 4, digest: { headline: 'Acme raised prices and dropped free shipping.' } });
     const c = rep.checks[0];
@@ -328,8 +351,10 @@ d('Competitor watch (PostgreSQL)', async () => {
     const r = await call('POST', `${base()}/reports`);
     expect(r.status, JSON.stringify(r.body)).toBe(200);
     const model = new Scripted(() => { throw new Error('not asked'); });
+    const shot = shots.length;
     await runAll(model, from);
     expect(model.calls).toHaveLength(0);
+    expect(shots.slice(shot).map((x) => new URL(x.url).pathname)).toEqual(['/pricing']); // its prices changed
     const c = (await call('GET', `${base()}/reports/${r.body.id}`)).body.checks[0];
     expect(c).toMatchObject({ skipped: 'cap', changes: [], prices: [{ url: 'https://acme.example/pricing', before: ['$35'], after: ['$39'] }] });
     await call('PATCH', `${base()}/settings`, { capUsd: null });

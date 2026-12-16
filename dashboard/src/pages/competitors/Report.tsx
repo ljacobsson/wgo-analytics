@@ -1,10 +1,10 @@
 import { useState } from 'react';
-import { AlertTriangle, ChevronDown, ChevronRight, Loader2 } from 'lucide-react';
-import type { CompetitorCheck, CompetitorReport, CompetitorWatchState } from '../../api/contract';
-import { useCompetitorReport } from '../../api/competitors';
+import { AlertTriangle, ChevronDown, ChevronRight, ExternalLink, Loader2 } from 'lucide-react';
+import type { CompetitorCheck, CompetitorDigestShot, CompetitorReport, CompetitorWatchState } from '../../api/contract';
+import { useCompetitorReport, useCompetitorShot } from '../../api/competitors';
 import { cn, fmtNum } from '../../lib/format';
 import { useProject } from '../../lib/project';
-import { Button, Card, CardHeader, ErrorState, Skeleton } from '../../ui/kit';
+import { Button, Card, CardHeader, Dialog, ErrorState, Skeleton } from '../../ui/kit';
 import { Markdown } from '../siteReview/shared';
 import { ChangeRow, dayTime, hostOf, ItemList, pathOf, PageLink, usd } from './shared';
 
@@ -95,7 +95,7 @@ function Digest({ r, onCompetitor }: { r: CompetitorReport; onCompetitor: (id: s
     <Card>
       <div className="px-5 pb-4 pt-5">
         <p className="text-[17px] font-semibold leading-snug">{d.headline}</p>
-        <Markdown text={d.summary} className="mt-3 !text-[13px]" />
+        <Summary text={d.summary} shots={d.shots ?? []} names={names} />
       </div>
       {d.moves.length > 0 && (
         <div className="border-t border-line px-5 py-4">
@@ -124,6 +124,61 @@ function Digest({ r, onCompetitor }: { r: CompetitorReport; onCompetitor: (id: s
       )}
       <p className="border-t border-line px-5 py-2 text-[11.5px] text-faint">Written by the agents’ model from what WGO found on their sites, your site and your company context. Check what matters before acting on it.</p>
     </Card>
+  );
+}
+
+/** The digest's summary, a paragraph at a time, with the screenshots the digest placed after each one. */
+function Summary({ text, shots, names }: { text: string; shots: CompetitorDigestShot[]; names: Map<string, string> }) {
+  const paragraphs = text.split(/\n\s*\n/);
+  if (!shots.length) return <Markdown text={text} className="mt-3 !text-[13px]" />;
+  return (
+    <div className="mt-3 space-y-3">
+      {paragraphs.map((p, i) => {
+        const here = shots.filter((x) => x.after === i || (i === paragraphs.length - 1 && x.after >= paragraphs.length));
+        return (
+          <div key={i} className="space-y-3">
+            <Markdown text={p} className="!text-[13px]" />
+            {here.length > 0 && (
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                {here.map((x) => <Shot key={`${x.checkId}:${x.path}`} shot={x} name={names.get(x.competitorId) ?? null} />)}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** One screenshot: the top of it, the whole window on a click; under it whose page it is. */
+function Shot({ shot, name }: { shot: CompetitorDigestShot; name: string | null }) {
+  const { project } = useProject();
+  const q = useCompetitorShot(project.id, shot.checkId, shot.path);
+  const [open, setOpen] = useState(false);
+  if (q.isError) return null;
+  // page titles often end in the site's name ("Pricing | Acme"): it's said once
+  const title = name ? shot.caption.split(/\s+[|–—·-]\s+/).filter((x) => x.toLowerCase() !== name.toLowerCase()).join(' · ') : shot.caption;
+  const label = [name, title].filter(Boolean).join(' · ');
+  return (
+    <figure className="min-w-0">
+      <button className="block w-full overflow-hidden rounded-lg border border-line bg-[var(--hl)] cursor-zoom-in" onClick={() => setOpen(true)} disabled={!q.data} aria-label={`Show the screenshot of ${label}`}>
+        {q.data ? <img src={q.data} alt={`Screenshot of ${label}`} className="aspect-[16/10] w-full object-cover object-top" loading="lazy" /> : <div className="aspect-[16/10] w-full animate-pulse" />}
+      </button>
+      <figcaption className="mt-1 flex min-w-0 flex-col gap-x-1.5 text-[11.5px] text-faint sm:flex-row sm:items-center">
+        <span className="min-w-0 truncate" title={label}>{label}</span>
+        <a href={shot.url} target="_blank" rel="noreferrer noopener" className="inline-flex min-w-0 items-center gap-1 font-mono hover:text-accent sm:ml-auto sm:shrink-0" title={shot.url}>
+          <span className="truncate">{pathOf(shot.url)}</span><ExternalLink size={10} className="shrink-0" />
+        </a>
+      </figcaption>
+      {q.data && (
+        <Dialog open={open} onClose={() => setOpen(false)} title={label} width={1100}>
+          <img src={q.data} alt={`Screenshot of ${label}`} className="w-full rounded-lg border border-line" />
+          <p className="mt-2 text-[11.5px] text-faint">
+            How <a href={shot.url} target="_blank" rel="noreferrer noopener" className="font-mono hover:text-accent">{shot.url}</a> looked when WGO checked it.
+          </p>
+        </Dialog>
+      )}
+    </figure>
   );
 }
 

@@ -33,6 +33,14 @@ export const useCompetitorDetail = (pid: string, id: string | null) =>
     enabled: !!id, staleTime: 30_000,
   });
 
+/** A check's screenshot of one of its pages, as a data URL (it never changes). */
+export const useCompetitorShot = (pid: string, checkId: string, path: string) =>
+  useQuery({
+    queryKey: ['competitor-shot', pid, checkId, path] as const,
+    queryFn: ({ signal }) => api<{ image: string }>(`${base(pid)}/checks/${checkId}/shot`, { params: { path }, signal }).then((r) => r.image),
+    staleTime: Infinity, gcTime: 30 * 60_000, retry: false,
+  });
+
 /** Changes that answer with the whole state: it replaces the cached one. */
 function useStateMutation<T>(pid: string, fn: (b: T) => Promise<CompetitorWatchState>) {
   const qc = useQueryClient();

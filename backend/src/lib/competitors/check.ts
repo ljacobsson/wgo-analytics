@@ -14,8 +14,9 @@ import {
   checkRows, competitorRows, dataPrefix, fitsCap, getReport, noticeOf, settingsRow, type CheckRow, type CompetitorRow, type ReportRow, type StoredChanges, type StoredState,
 } from '.';
 import { diffText, htmlText, newPaths, pathOn, planPages, priceChange, prices, roleOf, textHash, type PageText, type Planned } from './pages';
-import { CHECK_ESTIMATE, DIGEST_ESTIMATE, readCompetitor, writeDigest, type Brand, type CheckInput, type DigestInput, type ReadPage } from './prompt';
+import { CHECK_ESTIMATE, DIGEST_ESTIMATE, readCompetitor, writeDigest, type Brand, type CheckInput, type DigestInput, type ReadPage, type ShotRef } from './prompt';
 import { parseRobots } from '../siteReview/crawl';
+import { planShots, pruneShots, takeShots } from './shots';
 
 /**
  * One competitor's check, in SiteReviewFunction (mode 'competitor_check'), and the report's end once its last check
@@ -26,12 +27,15 @@ import { parseRobots } from '../siteReview/crawl';
  *    didn't change, noise aside, isn't sent to the model, and when none changed the model isn't asked at all;
  * 3. asks the model what changed (or, the first time, what the pages say), reserving the estimate under the project's
  *    cap; WGO keeps a change only when its quote is on the page, and an item is removed only from a page it read;
- * 4. keeps the ledger (state) and the changes, and the pages' texts for the next check (the latest 2 per competitor).
+ * 4. screenshots the pages that show what it found (shots.ts), for the digest;
+ * 5. keeps the ledger (state) and the changes, and the pages' texts for the next check (the latest 2 per competitor).
  * WGO's own findings (prices that changed, pages new in the sitemap, pages gone) are kept even when the model isn't asked.
  */
 
 const READ_MS = 8 * 60_000;
 const CALL_MS = 4 * 60_000;
+/** The most a check spends on its screenshots (after reading and the model, within CHECK_MS). */
+const SHOTS_MS = 90_000;
 /** A page whose HTML has fewer words than this is read with JavaScript too. */
 const THIN_WORDS = 120;
 const KEEP_DATA = 2;
@@ -264,6 +268,12 @@ async function check(pid: string, r: CheckRow, deps: Deps): Promise<void> {
     await location().put(key, gzipSync(Buffer.from(JSON.stringify(data))));
     return finish(pid, r.id, { status: skipped === 'model' ? 'failed' : 'done', pages, dataKey: key, skipped, costUsd, error, changes: { changes: [], newPages: [], gonePages: [], prices: [] } });
   }
+  // screenshots of the pages that show what the check found, for the digest (none when it found nothing)
+  if (!browserFailed && ((baseline && state.items.length) || changes.length || priceChanges.length)) {
+    const plan = planShots(pages, { baseline, changes, prices: priceChanges });
+    const shot = await takeShots(pid, c.id, r.id, plan, () => deps.browser(origin), Math.min(Date.now() + SHOTS_MS, started + READ_MS + CALL_MS + SHOTS_MS));
+    for (const p of pages) if (shot.has(p.path)) p.shot = shot.get(p.path);
+  }
   const key = dataKey(pid, c.id, r.id);
   await location().put(key, gzipSync(Buffer.from(JSON.stringify(data))));
   await finish(pid, r.id, {
@@ -271,6 +281,7 @@ async function check(pid: string, r: CheckRow, deps: Deps): Promise<void> {
     changes: { changes, newPages: baseline ? [] : newPages, gonePages, prices: priceChanges },
   });
   await pruneData(pid, c.id);
+  await pruneShots(pid, c.id).catch((err) => console.warn(JSON.stringify({ msg: 'pruning competitor screenshots failed', error: String(err) })));
 }
 
 /** Keep the pages' texts of the competitor's latest KEEP_DATA checks only. */
@@ -342,6 +353,12 @@ export async function finishReport(pid: string, reportId: string, deps: Pick<Dep
     if (!(await fitsCap(pid, per))) error = 'This month’s cap was reached: no digest';
     else {
       const ids = new Map<string, string>();
+      const shotRefs = new Map<string, ShotRef>();
+      const shotsOf = (c: CheckRow, name: string) => (c.pages ?? []).filter((p) => p.shot).map((p) => {
+        const ref = `s${shotRefs.size + 1}`;
+        shotRefs.set(ref, { checkId: c.id, competitorId: c.competitor_id, url: p.url, path: p.path, caption: (p.title || p.path).slice(0, 120), name });
+        return { ref, url: p.url, title: p.title, focus: p.shot!.focus };
+      });
       const input: DigestInput = {
         brand: await brandOf(pid, changed.map((c) => comps.get(c.competitor_id)?.name ?? '')),
         baseline: changed.every((c) => c.baseline),
@@ -352,12 +369,13 @@ export async function finishReport(pid: string, reportId: string, deps: Pick<Dep
             items: c.baseline ? (c.state?.items ?? []).map((x) => ({ kind: x.kind, text: x.text, you: x.you ?? 'unknown' })) : [],
             changes: (c.changes?.changes ?? []).map((x) => ({ type: x.type, kind: x.kind, before: x.before, after: x.after, importance: x.importance, why: x.why, you: x.you })),
             newPages: (c.changes?.newPages ?? []).map((p) => p.url), prices: c.changes?.prices ?? [],
+            shots: shotsOf(c, comps.get(c.competitor_id)?.name ?? ''),
           };
         }),
       };
       let usage: Usage = { inputTokens: 0, outputTokens: 0 };
       try {
-        const out = await writeDigest(await deps.model(cfg), input, ids, AbortSignal.timeout(CALL_MS));
+        const out = await writeDigest(await deps.model(cfg), input, ids, AbortSignal.timeout(CALL_MS), shotRefs);
         usage = out.usage;
         digest = out.result;
         if (!digest) error = 'The model didn’t write a digest';

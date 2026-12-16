@@ -60,6 +60,7 @@ import { workspacesOn } from '../lib/tenancy';
 import * as CW from '../lib/competitors';
 import * as CWS from '../lib/competitors/suggest';
 import * as CWC from '../lib/competitors/compare';
+import * as CWSH from '../lib/competitors/shots';
 import * as WS from '../lib/workspaces';
 import * as WAI from '../lib/workspaceAi';
 import * as PL from '../lib/platform';
@@ -511,7 +512,8 @@ async function route(method: string, parts: string[], q: Q, email: string, event
     const [what, id, action] = rest;
     if (!what && method === 'GET') return CW.getState(pid, owner);
     if (what === 'reports' && id && method === 'GET') return CW.getReport(pid, id);
-    if (what && !['reports', 'suggestions', 'settings', 'topics', 'comparisons'].includes(what) && !id && method === 'GET') return CW.getCompetitor(pid, what);
+    if (what === 'checks' && id && action === 'shot' && method === 'GET') return CWSH.getShot(pid, id, q.path);
+    if (what && !['reports', 'suggestions', 'settings', 'topics', 'comparisons', 'checks'].includes(what) && !id && method === 'GET') return CW.getCompetitor(pid, what);
     if (!owner) throw new HttpError(403, 'Only project owners can do that');
     if (!what && method === 'POST') return CW.addCompetitor(pid, email, jsonBody(event));
     if (what === 'settings' && !id && method === 'PATCH') return CW.saveSettings(pid, email, jsonBody(event));
