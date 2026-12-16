@@ -1,5 +1,5 @@
 // Pure code, copied verbatim to dashboard/src/lib/summaries/slides.ts (only the contract import differs): keep them the same.
-import type { SummaryChart, SummaryKpi, SummaryReport, SummarySection } from '../../api/contract';
+import type { SummaryChart, SummaryCompetitorBrief, SummaryKpi, SummaryMatrixChart, SummaryRadarChart, SummaryReport, SummarySection, TopicCoverage } from '../../api/contract';
 import { arrow, formatChange, formatValue } from './format';
 import { periodLabel } from './window';
 
@@ -17,6 +17,14 @@ export const W = 13.333, H = 7.5;
 const M = 0.55; // margin
 export const INK = '1A1A1A', MUTED = '5F6368', FAINT = '8C8C8C', RULE = 'E3E3E8', TILE = 'F5F5F8';
 export const ACCENT = '6250D6', PREVIOUS = '8C8C8C';
+/** Competitors in the spider, after you (ACCENT) and their average (PREVIOUS, dashed). */
+export const SERIES = ['1B87AC', 'D97706', '0F9D58'];
+/** Radar series' colours, the same in both renderers: you, the competitors' average (dashed), then each competitor. */
+export function radarColors(c: SummaryRadarChart): string[] {
+  let k = 0;
+  return c.series.map((x) => (x.role === 'you' ? ACCENT : x.role === 'average' ? PREVIOUS : SERIES[k++ % SERIES.length]));
+}
+
 const GOOD = '047857', BAD = 'C62828';
 const MAX_TILES_PER_ROW = 5;
 const CHARTS_PER_SLIDE = 2;
@@ -28,7 +36,8 @@ export interface TextOpts { size: number; color: string; bold?: boolean; align?:
 export interface Gradient { angle: number; stops: Array<{ pos: number; color: string }> }
 /** An outer shadow, in points; angle 90 falls straight down. */
 export interface Shadow { blur: number; offset: number; angle: number; color: string; opacity: number }
-export interface ShapeOpts { fill: string; line?: string; lineWidth?: number; radius?: number; ellipse?: boolean; shadow?: Shadow }
+/** transparent: no fill (a frame), fill is then ignored */
+export interface ShapeOpts { fill: string; line?: string; lineWidth?: number; radius?: number; ellipse?: boolean; shadow?: Shadow; transparent?: boolean }
 /** A JPEG or PNG as a data URL, with its size in pixels (images are cropped from the top to fill their box). */
 export interface SlideImage { data: string; width: number; height: number }
 
@@ -43,7 +52,8 @@ export interface Surface {
 }
 
 export interface DeckSite { origin: string | null; desktop: SlideImage | null; mobile: SlideImage | null }
-export interface DeckInput { projectName: string; summaryName: string; report: SummaryReport; site?: DeckSite | null }
+/** shots: the competitor report's screenshots, by `${checkId}:${path}` (deck.ts loads them; missing ones are left out) */
+export interface DeckInput { projectName: string; summaryName: string; report: SummaryReport; site?: DeckSite | null; shots?: Record<string, SlideImage> }
 
 /** The part of an image that fills a box: scaled to cover it, cropped from the top (pages start at the top). */
 export function coverCrop(img: Pick<SlideImage, 'width' | 'height'>, b: Box): { w: number; h: number; x: number } {
@@ -100,7 +110,99 @@ function kpiRows(s: Surface, kpis: SummaryKpi[], x: number, y: number, w: number
 
 function chart(s: Surface, c: SummaryChart, tz: string, b: Box): void {
   s.text({ x: b.x, y: b.y, w: b.w, h: 0.32 }, c.title, { size: 12, bold: true, color: INK });
-  s.chart({ x: b.x, y: b.y + 0.34, w: b.w, h: b.h - 0.34 }, c, tz);
+  const area = { x: b.x, y: b.y + 0.34, w: b.w, h: b.h - 0.34 };
+  if (c.kind === 'matrix') matrix(s, c, area);
+  else s.chart(area, c, tz);
+}
+
+// ---------------------------------------------------------------- competitors: the matrix and the report
+
+/** At most this many topics on a slide: more continue on the next. */
+const MATRIX_ROWS = 12;
+const COVERAGE_LABEL: Record<TopicCoverage, string> = { yes: 'Covers it', partly: 'Partly', no: 'Doesn’t', unknown: 'Can’t tell' };
+
+/** Covers it: a filled dot; partly: a ring with a dot in it; doesn't: an empty ring; can't tell: a question mark. */
+function coverageMark(s: Surface, c: TopicCoverage, cx: number, cy: number, color: string): void {
+  const r = 0.085;
+  if (c === 'unknown') { s.text({ x: cx - 0.2, y: cy - 0.14, w: 0.4, h: 0.28 }, '?', { size: 11, bold: true, color: FAINT, align: 'center' }); return; }
+  s.shape({ x: cx - r, y: cy - r, w: 2 * r, h: 2 * r }, c === 'yes' ? { fill: color, ellipse: true } : { fill: 'FFFFFF', line: color, lineWidth: 1.25, ellipse: true });
+  if (c === 'partly') s.shape({ x: cx - r / 2, y: cy - r / 2, w: r, h: r }, { fill: color, ellipse: true });
+}
+
+function matrix(s: Surface, c: SummaryMatrixChart, b: Box): void {
+  const legendH = 0.32, headH = 0.42;
+  const labelW = Math.min(4.6, b.w * 0.38), colW = (b.w - labelW) / c.columns.length;
+  const rowH = Math.min(0.4, (b.h - headH - legendH) / Math.max(1, c.rows.length));
+  c.columns.forEach((name, i) => s.text({ x: b.x + labelW + i * colW, y: b.y, w: colW, h: headH }, clip(name, Math.max(6, Math.floor(colW * 13))),
+    { size: 10, bold: i === 0, color: i === 0 ? INK : MUTED, align: 'center', valign: 'bottom' }));
+  s.shape({ x: b.x, y: b.y + headH, w: b.w, h: 0.012 }, { fill: RULE });
+  c.rows.forEach((r, j) => {
+    const y = b.y + headH + j * rowH;
+    const tag: Run[] = r.mark === 'gap' ? [{ text: '  gap', color: BAD }] : r.mark === 'lead' ? [{ text: '  only you', color: GOOD }] : [];
+    s.text({ x: b.x, y, w: labelW, h: rowH }, [{ text: clip(r.label, Math.floor(labelW * 15)) }, ...tag], { size: 11, color: INK });
+    r.cells.forEach((cell, i) => coverageMark(s, cell, b.x + labelW + (i + 0.5) * colW, y + rowH / 2, i === 0 ? ACCENT : SERIES[0]));
+    if (j < c.rows.length - 1) s.shape({ x: b.x, y: y + rowH, w: b.w, h: 0.008 }, { fill: TILE });
+  });
+  // the legend
+  let x = b.x;
+  for (const k of ['yes', 'partly', 'no', 'unknown'] as const) {
+    coverageMark(s, k, x + 0.1, b.y + b.h - legendH / 2, MUTED);
+    s.text({ x: x + 0.2, y: b.y + b.h - legendH, w: 1.2, h: legendH }, COVERAGE_LABEL[k], { size: 10, color: MUTED });
+    x += 1.35;
+  }
+}
+
+/** A matrix with many topics as several, each on a slide of its own. */
+function matrixPages(c: SummaryMatrixChart): SummaryMatrixChart[] {
+  if (c.rows.length <= MATRIX_ROWS) return [c];
+  const out: SummaryMatrixChart[] = [];
+  for (let i = 0; i < c.rows.length; i += MATRIX_ROWS) out.push({ ...c, title: i ? `${c.title} (continued)` : c.title, rows: c.rows.slice(i, i + MATRIX_ROWS) });
+  return out;
+}
+
+/** "**Acme** raised prices" as runs, the bold ones bold. */
+function markdownRuns(md: string): Run[] {
+  return md.split(/(\*\*[^*]+\*\*)/).filter(Boolean).map((t) => (/^\*\*[^*]+\*\*$/.test(t) ? { text: t.slice(2, -2), bold: true } : { text: t.replace(/\*\*/g, '') }));
+}
+const SUMMARY_CHARS = 1900;
+
+/** The latest competitor report: its headline and summary beside two of its screenshots, then what the brand could do. */
+function briefSlides(s: Surface, d: DeckInput, sec: SummarySection, b: SummaryCompetitorBrief): void {
+  const tz = d.report.tz;
+  const when = new Intl.DateTimeFormat('en-GB', { timeZone: tz, day: 'numeric', month: 'long', year: 'numeric' }).format(new Date(b.at));
+  s.slide();
+  heading(s, `${sec.title}: the latest report`, `Competitor report of ${when}, written by the agents’ model from what WGO found on their sites`);
+  s.text({ x: M, y: 1.35, w: W - 2 * M, h: 0.95 }, clip(b.headline, 240), { size: 18, bold: true, color: INK, valign: 'top' });
+  const shots = b.shots.map((x) => ({ x, img: d.shots?.[`${x.checkId}:${x.path}`] })).filter((x) => x.img).slice(0, 2);
+  const sw = shots.length ? 3.2 : 0, top = 2.4, bottom = H - 0.6;
+  let text = '';
+  for (const p of b.summary.split(/\n\s*\n/)) {
+    if (text.length + p.length > SUMMARY_CHARS) { text += text ? '\n\n…' : clip(p, SUMMARY_CHARS); break; }
+    text += (text ? '\n\n' : '') + p;
+  }
+  s.text({ x: M, y: top, w: W - 2 * M - (sw ? sw + 0.35 : 0), h: bottom - top }, markdownRuns(text), { size: 12, color: INK, valign: 'top' });
+  shots.forEach(({ x, img }, i) => {
+    const ih = sw * 10 / 16, y = top + i * (ih + 0.34);
+    s.image({ x: W - M - sw, y, w: sw, h: ih }, img!, { radius: 0.05, alt: `Screenshot of ${x.url}` });
+    s.shape({ x: W - M - sw, y, w: sw, h: ih }, { fill: 'FFFFFF', line: RULE, lineWidth: 0.75, radius: 0.05, transparent: true });
+    s.text({ x: W - M - sw, y: y + ih, w: sw, h: 0.3 }, clip([x.competitor, x.caption.split(/\s+[|–—·-]\s+/).filter((t) => t.toLowerCase() !== x.competitor.toLowerCase()).join(' · ')].filter(Boolean).join(' · '), 60), { size: 9, color: FAINT });
+  });
+  footer(s, d);
+
+  if (!b.moves.length) return;
+  s.slide();
+  heading(s, `${sec.title}: what you could do`, `From the competitor report of ${when}`);
+  const each = Math.min(1.3, (H - 0.6 - 1.45) / b.moves.length);
+  b.moves.slice(0, 4).forEach((m, i) => {
+    const y = 1.45 + i * each;
+    s.shape({ x: M, y: y + 0.04, w: 0.36, h: 0.36 }, { fill: TILE, line: RULE, lineWidth: 0.75, ellipse: true });
+    s.text({ x: M, y: y + 0.04, w: 0.36, h: 0.36 }, String(i + 1), { size: 12, bold: true, color: MUTED, align: 'center' });
+    const x = M + 0.55, w = W - M - x;
+    s.text({ x, y, w, h: 0.42 }, clip(m.title, 140), { size: 15, bold: true, color: INK });
+    s.text({ x, y: y + 0.4, w, h: 0.5 }, clip(m.why, 300), { size: 12, color: INK, valign: 'top' });
+    if (m.competitors.length) s.text({ x, y: y + 0.86, w, h: 0.28 }, `Answers ${m.competitors.join(', ')}`, { size: 10, color: FAINT, valign: 'top' });
+  });
+  footer(s, d);
 }
 
 function sectionSlides(s: Surface, d: DeckInput, sec: SummarySection): void {
@@ -113,8 +215,11 @@ function sectionSlides(s: Surface, d: DeckInput, sec: SummarySection): void {
     return;
   }
   const groups: SummaryChart[][] = [];
-  for (let i = 0; i < sec.charts.length; i += CHARTS_PER_SLIDE) groups.push(sec.charts.slice(i, i + CHARTS_PER_SLIDE));
+  const paired = sec.charts.filter((c) => c.kind !== 'matrix');
+  for (let i = 0; i < paired.length; i += CHARTS_PER_SLIDE) groups.push(paired.slice(i, i + CHARTS_PER_SLIDE));
   if (!groups.length) groups.push([]);
+  // a matrix needs the slide's width and height: on slides of its own
+  for (const c of sec.charts) if (c.kind === 'matrix') for (const page of matrixPages(c)) groups.push([page]);
   groups.forEach((charts, gi) => {
     s.slide();
     heading(s, gi ? `${sec.title} (continued)` : sec.title, gi ? null : sec.note);
@@ -133,6 +238,7 @@ function sectionSlides(s: Surface, d: DeckInput, sec: SummarySection): void {
     }
     footer(s, d);
   });
+  if (sec.brief) briefSlides(s, d, sec, sec.brief);
 }
 
 // ---------------------------------------------------------------- the cover

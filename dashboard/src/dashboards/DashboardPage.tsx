@@ -180,7 +180,7 @@ function Header({ name, id, readOnly, editing, saving, updatedAt, onEdit, onAdd,
   const item = 'flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[12.5px] hover:bg-[var(--hl)] cursor-pointer';
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <div className="flex min-w-0 flex-1 items-center gap-1">
+      <div className="flex flex-fill items-center gap-1">
         {editing ? (
           <input className="field !h-9 max-w-[420px] !text-[16px] font-semibold" value={draft} maxLength={120} aria-label="Dashboard name"
             onChange={(e) => setDraft(e.target.value)} onBlur={rename} onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); }} />

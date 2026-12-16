@@ -4,6 +4,7 @@ import { jpegSize } from '../src/lib/summaries/deck';
 import { deckHtml } from '../src/lib/summaries/html';
 import { buildDeck } from '../src/lib/summaries/pptx';
 import type { DeckInput } from '../src/lib/summaries/slides';
+import type { SummarySection } from '../src/contract';
 import { sampleReport } from './fixtures/summaryReport';
 
 // a 2×1 JPEG's bytes: SOI, an APP0 segment, then the SOF0 frame header with the size
@@ -73,6 +74,63 @@ describe('deckHtml', () => {
     const html = deckHtml({ ...withSite(), summaryName: '<img src=x onerror=alert(1)> & co' });
     expect(html).not.toContain('<img src=x');
     expect(html).toContain('&lt;img src=x onerror=alert(1)&gt; &amp; co');
+  });
+});
+
+/** A report with only the competitors section: the spider, a matrix of 14 topics (two slides) and the latest report. */
+function competitorsDeck(): DeckInput {
+  const r = sampleReport();
+  const topics = Array.from({ length: 14 }, (_, i) => `Topic ${i + 1}`);
+  const section: SummarySection = {
+    id: 'competitors', title: 'Competitors', page: 'competitors', status: 'ok', note: 'Topics compared 13 Dec 2026',
+    kpis: [], bullets: [{ text: 'Acme raised prices.', tone: 'neutral', weight: 1.2 }],
+    charts: [
+      { id: 'spider', title: 'Topic by topic, at a glance', kind: 'radar', axes: topics.slice(0, 5), series: [
+        { label: 'You', role: 'you', values: [1, 0.5, 0, null, 1] },
+        { label: 'Competitors’ average', role: 'average', values: [0.5, 0.5, 1, 0, 0] },
+        { label: 'Acme <Lamps>', role: 'competitor', values: [1, 1, 1, 0, null] },
+      ] },
+      { id: 'matrix', title: 'Who covers what', kind: 'matrix', columns: ['You', 'Acme <Lamps>'],
+        rows: topics.map((label, i) => ({ label, cells: [i % 2 ? 'yes' : 'no', i % 3 ? 'partly' : 'yes'], mark: i % 2 ? null : 'gap' })) },
+    ],
+    brief: {
+      reportId: 'r1', at: '2026-12-12T08:00:00Z', current: true, headline: 'Acme raised prices and dropped free shipping.',
+      summary: '**Acme** raised its desk lamp to $35.\n\nIt also dropped free shipping.',
+      moves: [{ title: 'Show your shipping terms', why: 'Acme dropped theirs.', competitors: ['Acme <Lamps>'] }],
+      shots: [{ after: 0, checkId: 'k1', competitorId: 'c1', url: 'https://acme.example/pricing', path: '/pricing', caption: 'Pricing | Acme <Lamps>', competitor: 'Acme <Lamps>' }],
+    },
+  };
+  return { projectName: 'Acme', summaryName: 'Weekly summary', report: { ...r, highlights: [], sections: [section] }, shots: { 'k1:/pricing': img(1280, 800) } };
+}
+
+describe('the competitors section', () => {
+  it('draws a native radar, the matrix over two slides, and the report with its screenshot and moves', async () => {
+    const zip = await JSZip.loadAsync(await buildDeck(competitorsDeck()));
+    const slides = Object.keys(zip.files).filter((f) => /^ppt\/slides\/slide\d+\.xml$/.test(f));
+    // cover, the section (spider), the matrix, the matrix continued, the report, what you could do
+    expect(slides).toHaveLength(6);
+    const charts = Object.keys(zip.files).filter((f) => /^ppt\/charts\/chart\d+\.xml$/.test(f));
+    expect(charts).toHaveLength(1);
+    expect(await zip.file(charts[0])!.async('string')).toContain('<c:radarChart>');
+    const text = (await Promise.all(slides.map((x) => zip.file(x)!.async('string')))).join('\n');
+    expect(text).toContain('Who covers what (continued)');
+    expect(text).toContain('Topic 14');
+    expect(text).toContain('Acme raised prices and dropped free shipping.');
+    expect(text).toContain('Competitors: what you could do');
+    expect(text).toContain('Answers Acme &lt;Lamps&gt;');
+    expect(text).toMatch(/<a:rPr[^>]*b="1"[^>]*>[\s\S]*?<a:t>Acme<\/a:t>/); // **Acme** in bold
+    expect(Object.keys(zip.files).filter((f) => f.startsWith('ppt/media/') && !zip.files[f].dir)).toHaveLength(1);
+  });
+
+  it('prints the same, the radar as SVG', () => {
+    const html = deckHtml(competitorsDeck());
+    expect(html.match(/<section class="s"/g)).toHaveLength(6);
+    expect(html).toContain('stroke-dasharray="4 3"'); // the competitors' average
+    expect(html).toContain('Who covers what (continued)');
+    expect(html).toContain('Acme &lt;Lamps&gt;');
+    expect(html).not.toContain('<Lamps>');
+    expect(html).toContain('<img alt="Screenshot of https://acme.example/pricing"');
+    expect(html).toContain('<span style="font-weight:700">Acme</span>');
   });
 });
 

@@ -141,7 +141,7 @@ function Share({ report }: { report: DemoReport }) {
     return (
       <Card className="flex flex-wrap items-center gap-3 px-4 py-3">
         <Share2 size={16} className="shrink-0 text-accent" />
-        <span className="min-w-0 flex-1 text-[13px]"><span className="font-medium">Private.</span> <span className="text-muted">Only people with this demo’s link can see this report.</span></span>
+        <span className="flex-fill text-[13px]"><span className="font-medium">Private.</span> <span className="text-muted">Only people with this demo’s link can see this report.</span></span>
         <Button variant="primary" size="sm" onClick={() => setOpen(true)}>Share a public version</Button>
         <PublishDialog open={open} onClose={() => setOpen(false)} report={report} />
       </Card>

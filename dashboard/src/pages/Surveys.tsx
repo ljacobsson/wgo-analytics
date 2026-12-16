@@ -234,7 +234,7 @@ function SurveyResultsPage({ id }: { id: string }) {
     <div className="space-y-4">
       <div className="flex flex-wrap items-start gap-3">
         <button onClick={() => navigate(pageHref(project.id, 'surveys', route.params))} className="mt-0.5 rounded-lg p-1.5 text-muted hover:bg-[var(--hl)] hover:text-fg cursor-pointer" title="All surveys"><ArrowLeft size={17} /></button>
-        <div className="min-w-0 flex-1">
+        <div className="flex-fill">
           <h2 className="truncate text-[17px] font-semibold tracking-tight">{s.name}</h2>
           <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px] text-muted"><Status s={s.status} /><span>{whereText(s)}</span></div>
         </div>

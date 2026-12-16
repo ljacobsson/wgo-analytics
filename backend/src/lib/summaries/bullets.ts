@@ -18,7 +18,7 @@ const MIN_ROW_VALUE = 10;
 
 /** How much a section's news counts for the highlights. */
 const SECTION_WEIGHT: Record<SummarySectionId, number> = {
-  traffic: 1, conversions: 1.2, seo: 1, ai_visibility: 1, ai_traffic: 0.9, paid: 1, performance: 0.8, reliability: 0.9, site_health: 0.7,
+  traffic: 1, conversions: 1.2, seo: 1, ai_visibility: 1, ai_traffic: 0.9, paid: 1, performance: 0.8, reliability: 0.9, site_health: 0.7, competitors: 0.9,
 };
 
 const pct = (v: number) => `${Math.round(Math.abs(v) * 100)}%`;
@@ -103,6 +103,8 @@ export function sectionBullets(s: SummarySection, periodMs: number): SummaryBull
     if (b) all.push(b);
   });
   all.push(...riserBullets(s));
+  // the latest competitor report's headline, when it's of this period: the news in a sentence
+  if (s.brief?.current) all.push({ text: s.brief.headline, tone: 'neutral', weight: 1.2 });
   const seen = new Set<string>();
   return all
     .filter((b) => !seen.has(b.text) && !!seen.add(b.text))

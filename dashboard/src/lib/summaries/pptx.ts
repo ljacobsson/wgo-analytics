@@ -1,8 +1,8 @@
 // Pure code, copied verbatim to dashboard/src/lib/summaries/pptx.ts (only the contract import differs): keep them the same.
 import JSZip from 'jszip';
 import PptxGenJS from 'pptxgenjs';
-import type { SummaryBarChart, SummaryChart, SummaryLineChart, SummaryUnit } from '../../api/contract';
-import { ACCENT, clip, coverCrop, drawDeck, INK, MUTED, PREVIOUS, RULE, type Box, type DeckInput, type Gradient, type Run, type ShapeOpts, type SlideImage, type Surface, type TextOpts } from './slides';
+import type { SummaryBarChart, SummaryChart, SummaryLineChart, SummaryRadarChart, SummaryUnit } from '../../api/contract';
+import { ACCENT, clip, coverCrop, drawDeck, INK, MUTED, PREVIOUS, radarColors, RULE, type Box, type DeckInput, type Gradient, type Run, type ShapeOpts, type SlideImage, type Surface, type TextOpts } from './slides';
 
 /**
  * The deck as a PowerPoint with native charts (editable in PowerPoint, Keynote and Google Slides), drawn from the
@@ -61,6 +61,18 @@ function barChart(pptx: PptxGenJS, slide: PptxGenJS.Slide, c: SummaryBarChart, b
   });
 }
 
+/** A native radar chart: 0 doesn't, 0.5 partly, 1 covers it (can't tell is drawn as doesn't: a radar has no gaps). */
+function radarChart(pptx: PptxGenJS, slide: PptxGenJS.Slide, c: SummaryRadarChart, b: Box): void {
+  if (c.axes.length < 3) return;
+  const labels = c.axes.map((a) => clip(a, 28));
+  slide.addChart(pptx.ChartType.radar, c.series.map((x) => ({ name: x.label, labels, values: x.values.map((v) => v ?? 0) })), {
+    ...b, fontFace: FONT, radarStyle: 'marker', chartColors: radarColors(c), lineSize: 2, lineDataSymbolSize: 5,
+    valAxisMinVal: 0, valAxisMaxVal: 1, valAxisMajorUnit: 0.5, valAxisHidden: true, valGridLine: { color: RULE, size: 0.5 },
+    catAxisLabelFontSize: 9, catAxisLabelColor: INK,
+    showLegend: true, legendPos: 'b', legendFontSize: 9, legendColor: MUTED,
+  });
+}
+
 const gradFill = (g: Gradient) =>
   `<a:gradFill rotWithShape="1"><a:gsLst>${g.stops.map((s) => `<a:gs pos="${Math.round(s.pos * 100000)}"><a:srgbClr val="${s.color}"/></a:gs>`).join('')}</a:gsLst><a:lin ang="${Math.round(g.angle * 60000)}" scaled="0"/></a:gradFill>`;
 
@@ -95,7 +107,7 @@ class PptxSurface implements Surface {
   shape(b: Box, o: ShapeOpts): void {
     const type = o.ellipse ? this.pptx.ShapeType.ellipse : o.radius ? this.pptx.ShapeType.roundRect : this.pptx.ShapeType.rect;
     this.s.addShape(type, {
-      ...b, fill: { color: o.fill },
+      ...b, fill: o.transparent ? { color: 'FFFFFF', transparency: 100 } : { color: o.fill },
       line: o.line ? { color: o.line, width: o.lineWidth ?? 0.75 } : { type: 'none' },
       ...(o.radius && !o.ellipse ? { rectRadius: o.radius } : {}),
       ...(o.shadow ? { shadow: { type: 'outer', blur: o.shadow.blur, offset: o.shadow.offset, angle: o.shadow.angle, color: o.shadow.color, opacity: o.shadow.opacity } } : {}),
@@ -114,7 +126,9 @@ class PptxSurface implements Surface {
 
   chart(b: Box, c: SummaryChart, tz: string): void {
     if (c.kind === 'line') lineChart(this.pptx, this.s, c, tz, b);
-    else barChart(this.pptx, this.s, c, b);
+    else if (c.kind === 'bars') barChart(this.pptx, this.s, c, b);
+    else if (c.kind === 'radar') radarChart(this.pptx, this.s, c, b);
+    // a matrix is drawn by slides.ts, from shapes and text
   }
 }
 

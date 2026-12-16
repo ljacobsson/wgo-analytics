@@ -30,7 +30,7 @@ export function OutreachPage() {
   return (
     <div className="mx-auto max-w-[920px] space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="min-w-0 flex-1 text-[13px] text-muted">
+        <p className="flex-fill text-[13px] text-muted">
           Outreach writes social posts about your pages and what AI search, Google Search and Google Ads show, and publishes them through{' '}
           <a className="text-accent hover:underline" href="https://buffer.com" target="_blank" rel="noreferrer">Buffer</a>, which posts to the social accounts you connect there.
         </p>

@@ -213,12 +213,13 @@ export async function deleteSummary(pid: string, id: string): Promise<void> {
 
 export async function sources(pid: string, now = Date.now()): Promise<SummarySources> {
   const one = (sql: string) => query<{ x: number }>(sql, [pid]).then((r) => r.length > 0).catch(() => false);
-  const [goals, search, ai, ads, site, raw] = await Promise.all([
+  const [goals, search, ai, ads, site, watched, raw] = await Promise.all([
     listGoals(pid),
     one('SELECT 1 AS x FROM search_days WHERE project_id = $1 LIMIT 1'),
     one('SELECT 1 AS x FROM ai_search_settings WHERE project_id = $1 AND enabled'),
     one('SELECT 1 AS x FROM google_ads_connections WHERE project_id = $1 AND customer_id IS NOT NULL'),
     one(`SELECT 1 AS x FROM site_findings WHERE project_id = $1 LIMIT 1`).then(async (f) => f || one('SELECT 1 AS x FROM site_review_settings WHERE project_id = $1')),
+    one('SELECT 1 AS x FROM competitors WHERE project_id = $1 LIMIT 1'),
     rawStartOf(pid, now),
   ]);
   const ok = { available: true, reason: null };
@@ -233,6 +234,7 @@ export async function sources(pid: string, now = Date.now()): Promise<SummarySou
     performance: ok,
     reliability: ok,
     site_health: site ? ok : no('Run a site review first'),
+    competitors: watched ? ok : no('Watch competitors on the Competitors page first'),
   };
   return { sections, goals: goals.map((g) => ({ id: g.id, name: g.name })), rawDays: raw.days };
 }

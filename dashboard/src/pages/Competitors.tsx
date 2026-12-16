@@ -40,7 +40,7 @@ export function CompetitorsPage() {
   return (
     <div className="mx-auto max-w-[920px] space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="min-w-0 flex-1 text-[13px] text-muted">
+        <p className="flex-fill text-[13px] text-muted">
           WGO reads your competitors’ websites {s.settings.schedule === 'off' || !s.settings.nextRunAt ? 'when you ask' : s.settings.schedule === 'daily' ? 'every day' : s.settings.schedule === 'weekly' ? 'every week' : 'every month'} and keeps what they say: products, prices, offers, claims, integrations and customers. Each report shows what changed since the last one.
         </p>
         {s.latest && <Segmented<Tab> value={tab} onChange={(v) => setParams({ tab: v, report: null })} options={[

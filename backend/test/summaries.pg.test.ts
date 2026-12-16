@@ -102,6 +102,7 @@ d('executive summaries (PostgreSQL)', async () => {
     expect(r.body.sections.conversions.available).toBe(true);
     expect(r.body.sections.seo).toEqual({ available: false, reason: expect.stringMatching(/Search Console/) });
     expect(r.body.sections.paid.available).toBe(false);
+    expect(r.body.sections.competitors).toEqual({ available: false, reason: expect.stringMatching(/Competitors page/) });
     expect(r.body.goals).toEqual([{ id: goalId, name: 'Signup' }]);
   });
 
@@ -127,6 +128,111 @@ d('executive summaries (PostgreSQL)', async () => {
     expect(conv.kpis[1].value).toBeCloseTo(0.25);
     expect(seo).toMatchObject({ status: 'not_connected', kpis: [], note: expect.stringMatching(/Search Console/) });
     expect(rep.highlights.length).toBeGreaterThan(0);
+  });
+
+  it('compares the competitors: their changes, where you stand, the spider, the matrix and the latest report', async () => {
+    const competitorsOnly = { sections: [{ id: 'competitors', metrics: ['changes', 'important', 'covered', 'gaps', 'new_pages'], charts: ['report', 'spider', 'matrix'] }] };
+    const none = await call<SummaryReport>('POST', `/api/projects/${pid}/summaries/preview`, { config: config(competitorsOnly) });
+    expect(none.body.sections[0]).toMatchObject({ status: 'not_connected', note: expect.stringMatching(/No competitors/) });
+
+    const [c1, c2, c3] = [randomUUID(), randomUUID(), randomUUID()];
+    for (const [id, name] of [[c1, 'Clayworks'], [c2, 'Glaze House'], [c3, 'Kiln Co']]) {
+      await query(`INSERT INTO competitors (project_id, id, name, origin, source) VALUES ($1, $2, $3, $4, 'manual')`, [pid, id, name, `https://${id}.test`]);
+    }
+    const [t1, t2, t3, t4] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    for (const [i, [id, name]] of ([[t1, 'Pricing'], [t2, 'Shipping'], [t3, 'Gifts'], [t4, 'Workshops']] as const).entries()) {
+      await query(`INSERT INTO competitor_topics (project_id, id, name, source, position) VALUES ($1, $2, $3, 'manual', $4)`, [pid, id, name, i]);
+    }
+    const reportId = randomUUID(), oldReport = randomUUID(); // the latest, and one before it
+    await query(`INSERT INTO competitor_reports (project_id, id, trigger, status, digest, finished_at) VALUES ($1, $2, 'manual', 'done', $3, $4), ($1, $5, 'manual', 'done', $6, $7)`, [
+      pid, reportId, JSON.stringify({
+        headline: 'Clayworks cut its prices', summary: '**Clayworks** cut prices.\n\nGlaze House is quiet.',
+        moves: [{ title: 'Answer on price', why: 'Buyers compare', competitorIds: [c1, c2, randomUUID()] }],
+        shots: [{ after: 0, checkId: 'k1', competitorId: c1, url: 'https://c1.test/pricing', path: '/pricing', caption: 'Their pricing' }],
+      }), new Date(today - 2 * DAY),
+      oldReport, JSON.stringify({ headline: 'Old news', summary: '', moves: [] }), new Date(today - 20 * DAY),
+    ]);
+    const change = (importance: string) => ({ type: 'added', key: randomUUID(), kind: 'offer', before: null, after: 'x', quote: null, url: 'https://x.test', importance, why: '', you: 'unknown' });
+    const check = (competitor: string, at: number, baseline: boolean, changes: object) => query(
+      `INSERT INTO competitor_checks (project_id, id, report_id, competitor_id, status, baseline, changes, finished_at) VALUES ($1, $2, $3, $4, 'done', $5, $6, $7)`,
+      [pid, randomUUID(), reportId, competitor, baseline, JSON.stringify(changes), new Date(at)]);
+    // this period: 3 changes, 2 of them high, a new page; a first look counts nothing. The previous period: one change.
+    await check(c1, today - 2 * DAY, false, { changes: [change('high'), change('medium')], newPages: [{ url: 'https://c1.test/gifts' }] });
+    await check(c2, today - 2 * DAY, false, { changes: [change('high')] });
+    await check(c3, today - 2 * DAY, true, { changes: [change('high')], newPages: [{}] });
+    await check(c1, today - 10 * DAY, false, { changes: [change('medium')] });
+    await query(`INSERT INTO competitor_checks (project_id, id, report_id, competitor_id, status, changes, finished_at) VALUES ($1, $2, $3, $4, 'failed', $5, $6)`,
+      [pid, randomUUID(), reportId, c2, JSON.stringify({ changes: [change('high')] }), new Date(today - 2 * DAY)]);
+
+    type Cov = 'yes' | 'partly' | 'no' | 'unknown';
+    const standing = (topicId: string, you: Cov, them: Cov[]) => ({
+      topicId, you: { coverage: you, note: null }, competitors: them.map((coverage, i) => ({ competitorId: [c1, c2][i], coverage, note: null, itemKeys: [] })),
+    });
+    const comparison = (at: number, standings: object[]) => query(
+      `INSERT INTO competitor_comparisons (project_id, id, trigger, status, ledgers, standings, finished_at) VALUES ($1, $2, 'manual', 'done', $3, $4, $5)`,
+      [pid, randomUUID(), JSON.stringify({ [c1]: 'k1', [c2]: 'k2' }), JSON.stringify(standings), new Date(at)]);
+    // before the period: you cover 1 of 4, with gaps on Shipping and Gifts
+    await comparison(today - 9 * DAY, [standing(t1, 'yes', ['yes', 'no']), standing(t2, 'no', ['yes', 'no']), standing(t3, 'no', ['yes', 'no']), standing(t4, 'unknown', ['no', 'no'])]);
+    // now: 2 of 4, one gap (Gifts), Shipping only you; and a topic that was deleted since
+    await comparison(today - 2 * DAY, [
+      standing(t1, 'yes', ['yes', 'partly']), standing(t2, 'partly', ['no', 'no']), standing(t3, 'no', ['yes', 'no']), standing(t4, 'no', ['no', 'no']),
+      standing(randomUUID(), 'yes', ['yes', 'yes']),
+    ]);
+    // a comparison after the period doesn't count
+    await comparison(now + DAY, [standing(t1, 'no', ['yes', 'yes'])]);
+
+    const src = await call<SummarySources>('GET', `/api/projects/${pid}/summaries/sources`);
+    expect(src.body.sections.competitors).toEqual({ available: true, reason: null });
+
+    const r = await call<SummaryReport>('POST', `/api/projects/${pid}/summaries/preview`, { config: config(competitorsOnly) });
+    expect(r.status).toBe(200);
+    const [s] = r.body.sections;
+    expect(s.status).toBe('ok');
+    const k = Object.fromEntries(s.kpis.map((x) => [x.id, x]));
+    expect(k.changes).toMatchObject({ value: 3, previous: 1 });
+    expect(k.important).toMatchObject({ value: 2, previous: 0 });
+    expect(k.new_pages).toMatchObject({ value: 1, previous: 0 });
+    expect(k.covered).toMatchObject({ value: 0.5, previous: 0.25 });
+    expect(k.gaps).toMatchObject({ value: 1, previous: 2 });
+
+    const spider = s.charts.find((c) => c.id === 'spider');
+    expect(spider).toEqual({
+      id: 'spider', title: expect.any(String), kind: 'radar', axes: ['Pricing', 'Shipping', 'Gifts', 'Workshops'],
+      series: [
+        { label: 'You', role: 'you', values: [1, 0.5, 0, 0] },
+        { label: 'Competitors’ average', role: 'average', values: [0.75, 0, 0.5, 0] },
+        { label: 'Glaze House', role: 'competitor', values: [0.5, 0, 0, 0] }, // all you cover too: the closest
+        { label: 'Clayworks', role: 'competitor', values: [1, 0, 1, 0] },
+      ],
+    });
+    const matrix = s.charts.find((c) => c.id === 'matrix');
+    expect(matrix).toMatchObject({ kind: 'matrix', columns: ['You', 'Clayworks', 'Glaze House'] });
+    expect(matrix?.kind === 'matrix' && matrix.rows).toEqual([
+      { label: 'Pricing', cells: ['yes', 'yes', 'partly'], mark: null },
+      { label: 'Shipping', cells: ['partly', 'no', 'no'], mark: 'lead' },
+      { label: 'Gifts', cells: ['no', 'yes', 'no'], mark: 'gap' },
+      { label: 'Workshops', cells: ['no', 'no', 'no'], mark: null },
+    ]);
+
+    expect(s.brief).toEqual({
+      reportId, at: new Date(today - 2 * DAY).toISOString(), current: true, headline: 'Clayworks cut its prices', summary: expect.stringContaining('**Clayworks**'),
+      moves: [{ title: 'Answer on price', why: 'Buyers compare', competitors: ['Clayworks', 'Glaze House'] }],
+      shots: [expect.objectContaining({ checkId: 'k1', path: '/pricing', competitor: 'Clayworks' })],
+    });
+    expect(s.note).toMatch(/^Topics compared /);
+    expect(s.bullets.map((b) => b.text)).toContain('Clayworks cut its prices');
+
+    // without the report chart there's no brief; a report from before the period is earlier news, and no highlight
+    const noReport = await call<SummaryReport>('POST', `/api/projects/${pid}/summaries/preview`, {
+      config: config({ sections: [{ id: 'competitors', metrics: ['changes'], charts: ['spider'] }] }),
+    });
+    expect(noReport.body.sections[0].brief).toBeUndefined();
+    await query('UPDATE competitor_reports SET finished_at = $3 WHERE project_id = $1 AND id = $2', [pid, reportId, new Date(today - 8 * DAY)]);
+    const earlier = await call<SummaryReport>('POST', `/api/projects/${pid}/summaries/preview`, { config: config(competitorsOnly) });
+    const e = earlier.body.sections[0];
+    expect(e.brief).toMatchObject({ reportId, current: false });
+    expect(e.note).toMatch(/latest competitor report is from .* · Topics compared/);
+    expect(e.bullets.map((b) => b.text)).not.toContain('Clayworks cut its prices');
   });
 
   it('rejects broken configs and recipients who aren’t members', async () => {

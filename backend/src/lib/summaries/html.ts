@@ -1,7 +1,7 @@
 // Pure code, copied verbatim to dashboard/src/lib/summaries/html.ts (only the contract import differs): keep them the same.
-import type { SummaryBarChart, SummaryChart, SummaryLineChart, SummaryUnit } from '../../contract';
+import type { SummaryBarChart, SummaryChart, SummaryLineChart, SummaryRadarChart, SummaryUnit } from '../../contract';
 import {
-  ACCENT, clip, coverCrop, drawDeck, H, INK, MUTED, PREVIOUS, RULE, W,
+  ACCENT, clip, coverCrop, drawDeck, H, INK, MUTED, PREVIOUS, radarColors, RULE, W,
   type Box, type DeckInput, type Gradient, type Run, type ShapeOpts, type SlideImage, type Surface, type TextOpts,
 } from './slides';
 
@@ -125,6 +125,39 @@ function barSvg(c: SummaryBarChart, wp: number, hp: number): string {
   ].join('');
 }
 
+/** One spoke per topic, rings at doesn't (the centre ring), partly and covers it; can't tell sits on the centre ring. */
+function radarSvg(c: SummaryRadarChart, wp: number, hp: number): string {
+  const n_ = c.axes.length;
+  if (n_ < 3) return '';
+  const legendH = 22;
+  const cx = wp / 2, cy = (hp - legendH) / 2 + 2, R = Math.max(20, Math.min(wp / 2 - 90, (hp - legendH) / 2 - 22)), R0 = R * 0.14;
+  const ang = (i: number) => -Math.PI / 2 + (i / n_) * 2 * Math.PI;
+  const pt = (i: number, v: number) => ({ x: cx + (R0 + v * (R - R0)) * Math.cos(ang(i)), y: cy + (R0 + v * (R - R0)) * Math.sin(ang(i)) });
+  const poly = (vs: number[]) => vs.map((v, i) => pt(i, v)).map((p) => `${n(p.x)},${n(p.y)}`).join(' ');
+  const colors = radarColors(c);
+  const out: string[] = [];
+  for (const v of [0, 0.5, 1]) out.push(`<polygon points="${poly(c.axes.map(() => v))}" fill="none" stroke="#${RULE}" stroke-width="${v === 1 ? 0.9 : 0.6}"${v === 0.5 ? ' stroke-dasharray="3 3"' : ''}/>`);
+  c.axes.forEach((a, i) => {
+    const p0 = pt(i, 0), p1 = pt(i, 1), lab = pt(i, 1.1), cos = Math.cos(ang(i));
+    out.push(`<line x1="${n(p0.x)}" y1="${n(p0.y)}" x2="${n(p1.x)}" y2="${n(p1.y)}" stroke="#${RULE}" stroke-width="0.6"/>`);
+    out.push(svgText(lab.x, lab.y, clip(a, 28), { anchor: cos > 0.2 ? 'start' : cos < -0.2 ? 'end' : 'middle', color: INK }));
+  });
+  // you last, on top
+  c.series.map((x, k) => ({ x, k })).reverse().forEach(({ x, k }) => {
+    const vs = x.values.map((v) => v ?? 0);
+    const dash = x.role === 'average' ? ' stroke-dasharray="4 3"' : '';
+    out.push(`<polygon points="${poly(vs)}" fill="#${colors[k]}" fill-opacity="${x.role === 'you' ? 0.14 : 0.06}" stroke="#${colors[k]}" stroke-width="${x.role === 'you' ? 2.25 : 1.5}" stroke-linejoin="round"${dash}/>`);
+    vs.forEach((v, i) => {
+      const p = pt(i, v);
+      out.push(x.values[i] == null
+        ? `<circle cx="${n(p.x)}" cy="${n(p.y)}" r="2.2" fill="#FFFFFF" stroke="#${colors[k]}" stroke-width="1"/>`
+        : `<circle cx="${n(p.x)}" cy="${n(p.y)}" r="2.2" fill="#${colors[k]}"/>`);
+    });
+  });
+  out.push(legend(c.series.map((x, k) => ({ label: clip(x.label, 30), color: colors[k], dash: x.role === 'average' })), wp / 2, hp - 8));
+  return out.join('');
+}
+
 // ---------------------------------------------------------------- the surface
 
 class HtmlSurface implements Surface {
@@ -160,7 +193,7 @@ class HtmlSurface implements Surface {
     const sh = o.shadow;
     const shadow = sh ? `;box-shadow:${n(Math.cos((sh.angle * Math.PI) / 180) * sh.offset)}pt ${n(Math.sin((sh.angle * Math.PI) / 180) * sh.offset)}pt ${sh.blur}pt rgba(${parseInt(sh.color.slice(0, 2), 16)},${parseInt(sh.color.slice(2, 4), 16)},${parseInt(sh.color.slice(4, 6), 16)},${sh.opacity})` : '';
     const radius = o.ellipse ? '50%' : o.radius ? `${o.radius}in` : '0';
-    this.items.push(`<div class="r" style="${box(b)};background:#${o.fill};border-radius:${radius}${o.line ? `;border:${o.lineWidth ?? 0.75}pt solid #${o.line}` : ''}${shadow}"></div>`);
+    this.items.push(`<div class="r" style="${box(b)};background:${o.transparent ? 'transparent' : `#${o.fill}`};border-radius:${radius}${o.line ? `;border:${o.lineWidth ?? 0.75}pt solid #${o.line}` : ''}${shadow}"></div>`);
   }
 
   image(b: Box, img: SlideImage, o: { radius?: number; alt: string }): void {
@@ -170,7 +203,7 @@ class HtmlSurface implements Surface {
 
   chart(b: Box, c: SummaryChart, tz: string): void {
     const wp = b.w * 72, hp = b.h * 72;
-    const svg = c.kind === 'line' ? lineSvg(c, tz, wp, hp) : barSvg(c, wp, hp);
+    const svg = c.kind === 'line' ? lineSvg(c, tz, wp, hp) : c.kind === 'bars' ? barSvg(c, wp, hp) : c.kind === 'radar' ? radarSvg(c, wp, hp) : ''; // a matrix is drawn by slides.ts
     this.items.push(`<svg class="c" style="${box(b)}" viewBox="0 0 ${n(wp)} ${n(hp)}">${svg}</svg>`);
   }
 }

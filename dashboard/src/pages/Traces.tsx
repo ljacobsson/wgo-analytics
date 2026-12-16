@@ -185,7 +185,7 @@ function BrowserOrigin({ b }: { b: BrowserRequest }) {
   return (
     <Card className="flex flex-wrap items-center gap-x-5 gap-y-2 px-4 py-3">
       <MonitorSmartphone size={18} className="shrink-0 text-muted" />
-      <div className="min-w-0 flex-1">
+      <div className="flex-fill">
         <div className="text-[13px] font-medium">Started in the browser: {b.method} {b.route ?? b.url} failed with {b.status ? `HTTP ${b.status}` : 'a network error'}{b.durationMs != null && <span className="font-normal text-muted"> after {fmtMs(b.durationMs)}</span>}</div>
         <div className="mt-0.5 truncate text-[12px] text-muted">{who} on <Mono>{b.path ?? '?'}</Mono> · {fmtTime(b.ts)}{where && ` · ${where}`}</div>
       </div>
@@ -294,7 +294,7 @@ function LlmOriginCard({ o }: { o: LlmOrigin }) {
   return (
     <Card className="flex flex-wrap items-center gap-x-5 gap-y-2 px-4 py-3">
       <MousePointerClick size={18} className="shrink-0 text-muted" />
-      <div className="min-w-0 flex-1">
+      <div className="flex-fill">
         <div className="text-[13px] font-medium">Started in the browser: {o.type === 'click' ? <>a click on {o.label ? `“${o.label}”` : <Mono>{o.selector}</Mono>}</> : 'a page view'}</div>
         <div className="mt-0.5 truncate text-[12px] text-muted">{who} on <Mono>{o.path ?? '?'}</Mono> · {fmtTime(o.ts)}</div>
       </div>
@@ -314,7 +314,7 @@ function TraceDetail({ traceId }: { traceId: string }) {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-3">
         <Button onClick={() => navigate(pageHref(project.id, 'traces', route.params))}><ArrowLeft size={14} />Traces</Button>
-        <div className="min-w-0 flex-1"><div className="truncate text-[15px] font-semibold">{root?.name ?? 'Trace'}</div><div className="flex min-w-0 items-center gap-2"><Mono className="min-w-0 truncate text-faint">{traceId}</Mono><CopyButton text={traceId} className="shrink-0" /></div></div>
+        <div className="flex-fill"><div className="truncate text-[15px] font-semibold">{root?.name ?? 'Trace'}</div><div className="flex min-w-0 items-center gap-2"><Mono className="min-w-0 truncate text-faint">{traceId}</Mono><CopyButton text={traceId} className="shrink-0" /></div></div>
       </div>
       {t.data?.browser?.map((b) => <BrowserOrigin key={b.eventId} b={b} />)}
       {t.data?.origin && !t.data.browser?.length && <LlmOriginCard o={t.data.origin} />}

@@ -11,6 +11,7 @@ import { navigate, pageHref, useRoute, useSetParams } from '../../lib/router';
 import { formatChange, formatValue } from '../../lib/summaries/format';
 import { periodLabel } from '../../lib/summaries/window';
 import { Button, Card, Dialog, EmptyState, ErrorState, Skeleton, useToast } from '../../ui/kit';
+import { BriefView, MatrixView, RadarView } from './CompetitorViews';
 import { KpiTile } from './KpiTile';
 import { scheduleText } from './schedule';
 
@@ -56,13 +57,25 @@ function BarChartView({ c }: { c: SummaryBarChart }) {
   );
 }
 
-function ChartCard({ c, report }: { c: SummaryChart; report: SummaryReport }) {
+function ChartCard({ c, report, wide }: { c: SummaryChart; report: SummaryReport; wide: boolean }) {
   return (
-    <div className="min-w-0 rounded-xl border border-line break-inside-avoid">
+    <div className={cn('min-w-0 rounded-xl border border-line break-inside-avoid', wide && 'md:col-span-2')}>
       <div className="px-4 pb-2 pt-3 text-[12.5px] font-medium">{c.title}</div>
-      {c.kind === 'line' ? <div className="px-2 pb-2"><LineChartView c={c} report={report} /></div> : <BarChartView c={c} />}
+      {c.kind === 'line' ? <div className="px-2 pb-2"><LineChartView c={c} report={report} /></div>
+        : c.kind === 'bars' ? <BarChartView c={c} />
+        : c.kind === 'radar' ? <RadarView c={c} />
+        : <MatrixView c={c} />}
     </div>
   );
+}
+
+/** In the two-column grid of a section's charts, a matrix takes a row of its own, and so does a chart that would be alone in its row. */
+function wideAt(charts: SummaryChart[], i: number): boolean {
+  if (charts.length < 2 || charts[i].kind === 'matrix') return true;
+  let col = 0;
+  for (let j = 0; j < i; j++) col = charts[j].kind === 'matrix' ? 0 : (col + 1) % 2;
+  const next = charts[i + 1];
+  return col === 0 && (!next || next.kind === 'matrix');
 }
 
 function SectionView({ s, report }: { s: SummarySection; report: SummaryReport }) {
@@ -91,7 +104,7 @@ function SectionView({ s, report }: { s: SummarySection; report: SummaryReport }
       )}
       {(s.charts.length > 0 || s.bullets.length > 0) && (
         <div className={cn('mt-3 grid gap-3', s.bullets.length ? 'lg:grid-cols-[minmax(0,1fr)_280px]' : '')}>
-          <div className={cn('grid gap-3', s.charts.length > 1 ? 'md:grid-cols-2' : '')}>{s.charts.map((c) => <ChartCard key={c.id} c={c} report={report} />)}</div>
+          <div className={cn('grid gap-3', s.charts.length > 1 ? 'md:grid-cols-2' : '')}>{s.charts.map((c, i) => <ChartCard key={c.id} c={c} report={report} wide={wideAt(s.charts, i)} />)}</div>
           {s.bullets.length > 0 && (
             <div className="rounded-xl border border-line p-4 break-inside-avoid">
               <div className="mb-2 text-[12.5px] font-medium">What changed</div>
@@ -100,6 +113,7 @@ function SectionView({ s, report }: { s: SummarySection; report: SummaryReport }
           )}
         </div>
       )}
+      {s.brief && <div className="mt-3"><BriefView b={s.brief} /></div>}
     </Card>
   );
 }

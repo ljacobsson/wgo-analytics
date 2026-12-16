@@ -148,7 +148,7 @@ function BudgetRow({ b, onEdit }: { b: Budget; onEdit: () => void }) {
       </div>
       {s.paused && (
         <div className="flex flex-wrap items-center gap-3 rounded-lg bg-bad/10 px-3 py-2 text-[12.5px] text-bad">
-          <PauseCircle size={15} /><span className="flex-1">Collection stopped {s.pausedAt && relTime(s.pausedAt)}. New data for {b.scope === 'install' ? 'every project' : 'this project'} is dropped until next month.</span>
+          <PauseCircle size={15} /><span className="flex-fill">Collection stopped {s.pausedAt && relTime(s.pausedAt)}. New data for {b.scope === 'install' ? 'every project' : 'this project'} is dropped until next month.</span>
           <Button size="sm" disabled={resume.isPending} onClick={() => { if (confirm('Collect data again for the rest of the month, even past the limit?')) resume.mutate(b.id); }}>Resume collecting</Button>
         </div>
       )}

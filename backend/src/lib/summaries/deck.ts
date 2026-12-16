@@ -1,6 +1,7 @@
 import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
 import { randomUUID } from 'node:crypto';
-import type { Project, SummaryDeck } from '../../contract';
+import type { Project, SummaryDeck, SummaryReport } from '../../contract';
+import { shotKey } from '../competitors/shots';
 import { HttpError } from '../http';
 import { siteShots } from '../sites';
 import { location } from '../store/files';
@@ -36,12 +37,23 @@ const slideImage = (b: Uint8Array | null): SlideImage | null => {
   return size ? { data: `data:image/jpeg;base64,${Buffer.from(b).toString('base64')}`, ...size } : null;
 };
 
+/** The competitor report's screenshots the slides show (two per brief), by `${checkId}:${path}`; pruned ones are left out. */
+async function reportShots(pid: string, report: SummaryReport): Promise<Record<string, SlideImage>> {
+  const wanted = report.sections.flatMap((s) => s.brief?.shots.slice(0, 2) ?? []);
+  const out: Record<string, SlideImage> = {};
+  await Promise.all(wanted.map(async (x) => {
+    const img = slideImage(await location().get(shotKey(pid, x.competitorId, x.checkId, x.path)).catch(() => null));
+    if (img) out[`${x.checkId}:${x.path}`] = img;
+  }));
+  return out;
+}
+
 /** What a deck is drawn from: the run's stored report and the site's latest screenshots (for the cover). */
 async function deckInput(project: Pick<Project, 'id' | 'name'>, id: string, runId: string): Promise<{ d: DeckInput; filename: string }> {
   const [{ summary, run }, shots] = await Promise.all([runForDeck(project.id, id, runId), siteShots(project.id).catch(() => null)]);
   const site = shots && { origin: shots.origin, desktop: slideImage(shots.desktop), mobile: slideImage(shots.mobile) };
   return {
-    d: { projectName: project.name, summaryName: summary.name, report: run.report!, site },
+    d: { projectName: project.name, summaryName: summary.name, report: run.report!, site, shots: await reportShots(project.id, run.report!) },
     filename: `${slug(project.name) || 'wgo'}-${slug(summary.name) || 'summary'}-${run.period.from.slice(0, 10)}`,
   };
 }

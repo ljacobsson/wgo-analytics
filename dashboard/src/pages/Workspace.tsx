@@ -76,7 +76,7 @@ export function InvitesCard({ invites }: { invites: WorkspaceInvite[] }) {
         {invites.map((i) => (
           <div key={i.id} className="flex flex-wrap items-center gap-3 px-4 py-3 text-[13px]">
             <Users size={15} className="text-faint" />
-            <span className="min-w-0 flex-1"><span className="font-medium">{i.workspaceName}</span>
+            <span className="flex-fill"><span className="font-medium">{i.workspaceName}</span>
               <span className="text-muted"> as {ROLE_LABEL[i.role].toLowerCase()}, from {i.invitedBy}</span>
               <span className="block text-[11.5px] text-faint">Expires {expiry(i.expiresAt)}</span></span>
             <Button variant="ghost" size="sm" disabled={answer.isPending} onClick={() => go(i, false)}>Decline</Button>

@@ -61,7 +61,7 @@ export function DemoProgress({ st }: { st: DemoState }) {
     if (dismissed) return null;
     return (
       <Card className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-3 text-[13px]" role="status">
-        <span className="min-w-0 flex-1">The visitors are done: {plural(st.visitors.reduce((n, v) => n + v.visits, 0), 'visit')}, {plural(st.pages, 'page')} viewed, {plural(st.interactions, 'interaction')}.</span>
+        <span className="flex-fill">The visitors are done: {plural(st.visitors.reduce((n, v) => n + v.visits, 0), 'visit')}, {plural(st.pages, 'page')} viewed, {plural(st.interactions, 'interaction')}.</span>
         <a href={'#' + pageHref(project.id, 'report', route.params)} className="inline-flex items-center gap-1.5 font-medium text-accent hover:underline"><FileChartColumn size={14} />See the report</a>
         <a href={'#' + pageHref(project.id, 'recordings', route.params)} className="inline-flex items-center gap-1.5 text-accent hover:underline"><MonitorPlay size={14} />Watch the recordings</a>
         <button onClick={() => setDismissed(true)} aria-label="Dismiss" className="rounded-md p-1 text-faint hover:text-fg cursor-pointer"><X size={14} /></button>

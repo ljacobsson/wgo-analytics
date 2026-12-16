@@ -2,6 +2,7 @@ import { lookup } from 'node:dns/promises';
 import { createRequire } from 'node:module';
 import { isIP } from 'node:net';
 import { pathToFileURL } from 'node:url';
+import { acceptCookies } from './consent';
 import type { Shooter } from './sites';
 import { isPublicHost } from './triggers';
 
@@ -202,6 +203,7 @@ export async function openBrowser(): Promise<{ shoot: Shooter; close: () => Prom
       if (!/text\/html|xhtml/i.test(res.headers()['content-type'] ?? '')) throw new Error('the homepage is not an HTML page');
       // late fonts, images and entrance animations
       await new Promise((r) => setTimeout(r, SETTLE_MS));
+      const accepted = await acceptCookies(page);
       const image = await page.screenshot({ type: 'jpeg', quality: 60 });
       // the same page on a phone; a site that fails there still gets its desktop image
       let mobile: Uint8Array | null = null;
@@ -211,6 +213,8 @@ export async function openBrowser(): Promise<{ shoot: Shooter; close: () => Prom
         // the page is cached from the desktop load, so the server usually answers 304 Not Modified this time
         if (!again || again.status() >= 400) throw new Error(`the homepage answered ${again?.status() ?? 'nothing'}`);
         await new Promise((r) => setTimeout(r, SETTLE_MS));
+        // the banner's cookie keeps it away once accepted; a phone layout can show another one
+        await acceptCookies(page, { tries: accepted ? 1 : 2 });
         mobile = await page.screenshot({ type: 'jpeg', quality: 65 });
       } catch (err) {
         console.warn(JSON.stringify({ screenshot: origin, mobile: ((err as Error)?.message ?? 'failed').slice(0, 300) }));

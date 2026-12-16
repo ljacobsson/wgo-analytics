@@ -1,3 +1,4 @@
+import { acceptCookiesScript } from '../consent';
 import { sameSite } from '../siteReview/browser';
 
 /**
@@ -77,58 +78,8 @@ export const locate = (what: 'link' | 'control', i: number, text: string) => `((
   return { x: r.left, y: r.top, w: r.width, h: r.height };
 })()`;
 
-/**
- * Consent managers' own "accept all" buttons. Each of these only accepts cookies; whatever their label says, they
- * are found by the id or class the consent manager gives them.
- */
-const CMP_ACCEPT = [
-  '#onetrust-accept-btn-handler', '#CybotCookiebotDialogBodyLevelButtonLevelOptinAllowAll', '#CybotCookiebotDialogBodyButtonAccept',
-  '#didomi-notice-agree-button', '#truste-consent-button', '#axeptio_btn_acceptAll', '[data-testid="uc-accept-all-button"]',
-  '.cky-btn-accept', '.cmplz-accept', '.osano-cm-accept-all', '.iubenda-cs-accept-btn', '[data-tid="banner-accept"]',
-  '.cm-btn-accept-all', '.fc-cta-consent', '.qc-cmp2-summary-buttons button[mode="primary"]', '#wt-cli-accept-all-btn',
-  '#cn-accept-cookie', '.cc-allow', '.cc-accept-all', '.moove-gdpr-infobar-allow-all', 'a[data-cookie-accept-all]',
-  'button[data-cookiefirst-action="accept"]', '.cookie-notice-accept', '#cookie_action_close_header',
-].join(',');
-/** What an "accept all cookies" button says, in the languages sites use most. The whole label, nothing more. */
-export const ACCEPT_TEXT = /^(accept|accept all|accept all cookies|accept cookies|accept and close|accept & close|allow|allow all|allow all cookies|allow cookies|agree|i agree|agree and close|yes,? i agree|got it|ok|okay|i understand|acceptera|acceptera alla|acceptera alla cookies|acceptera cookies|acceptera och stäng|godkänn|godkänn alla|godkänn alla cookies|godkänn cookies|tillåt alla|tillåt alla cookies|jag godkänner|jag förstår|alle akzeptieren|alle cookies akzeptieren|akzeptieren|einverstanden|zustimmen|alle zulassen|tout accepter|accepter|accepter et fermer|j'accepte|aceptar|aceptar todo|aceptar todas|aceptar cookies|acepto|accetta|accetta tutti|accetto|alles accepteren|accepteren|akkoord|alle cookies toestaan|godta|godta alle|aksepter|aksepter alle|accepter alle|tillad alle|hyväksy|hyväksy kaikki|zaakceptuj|akceptuję|aceitar|aceitar todos)$/i;
-/** Where a cookie banner is: an element named like one. */
-const CONSENT_BOX = /cookie|consent|gdpr|\bcmp|privacy|samtycke|kakor/i;
-
-/**
- * Finds a cookie banner's "accept all" button, scrolls it into view and returns its box and label, or null. A button
- * counts when it is a consent manager's own (CMP_ACCEPT), or says only "Accept all" or the like (ACCEPT_TEXT) inside
- * an element named like a cookie banner. Open shadow roots are searched too (some consent managers draw in one).
- */
-export const ACCEPT_COOKIES = `(() => {${QUERIES}
-  const KNOWN = ${JSON.stringify(CMP_ACCEPT)};
-  const ACCEPT = ${ACCEPT_TEXT};
-  const BOX = ${CONSENT_BOX};
-  const up = (n) => n.parentElement || (n.parentNode && n.parentNode.host) || null;
-  const inBanner = (el) => {
-    for (let n = up(el), d = 0; n && n !== document.body && d < 12; n = up(n), d++) {
-      const name = (n.id || '') + ' ' + (typeof n.className === 'string' ? n.className : '') + ' ' + (n.getAttribute('aria-label') || '');
-      if (BOX.test(name)) return true;
-    }
-    return false;
-  };
-  const text = (el) => clean(el.innerText || el.value || el.getAttribute('aria-label')).replace(/[!.]+$/, '');
-  const roots = [document];
-  document.querySelectorAll('body *').forEach((el) => { if (el.shadowRoot && roots.length < 20) roots.push(el.shadowRoot); });
-  let found = null;
-  for (const root of roots) {
-    for (const el of root.querySelectorAll(KNOWN)) { if (shown(el)) { found = el; break; } }
-    if (found) break;
-    for (const el of root.querySelectorAll('button, [role=button], input[type=button], a[href="#"], a:not([href])')) {
-      const t = text(el);
-      if (t.length <= 40 && ACCEPT.test(t) && shown(el) && inBanner(el)) { found = el; break; }
-    }
-    if (found) break;
-  }
-  if (!found) return null;
-  found.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
-  const r = found.getBoundingClientRect();
-  return { x: r.left, y: r.top, w: r.width, h: r.height, text: text(found).slice(0, 60) || 'Accept cookies' };
-})()`;
+/** Finds a cookie banner's "accept all" button and returns its box (lib/consent.ts). */
+export const ACCEPT_COOKIES = acceptCookiesScript('locate');
 
 /** Words in a link or control that mean it acts instead of showing something (or leads to a sign-in). */
 const UNSAFE_TEXT = /\b(log ?out|sign ?out|log ?in|sign ?in|sign ?up|register|create (an )?account|my account|delete|remove|unsubscribe|cancel|checkout|check out|add to (cart|bag|basket)|buy|purchase|order now|pay|donate|subscribe|download|install|book (a|now)|reserve|apply now|accept|agree|confirm|submit|send|upload|reset|print|share|tweet|post|join|waitlist|wait list|free trial|start (a |your )?trial|get started|start now|request|claim|contact sales|talk to|chat)\b/i;

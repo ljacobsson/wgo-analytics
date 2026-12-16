@@ -4382,7 +4382,7 @@ export interface NavBadges {
 // POST   /api/projects/{pid}/summaries/{id}/runs/{runId}/pptx -> SummaryDeck (a PowerPoint of the run, native charts)
 // POST   /api/projects/{pid}/summaries/{id}/runs/{runId}/pdf  -> SummaryDeck (the same slides as a PDF)
 
-export type SummarySectionId = 'traffic' | 'conversions' | 'seo' | 'ai_visibility' | 'ai_traffic' | 'paid' | 'performance' | 'reliability' | 'site_health';
+export type SummarySectionId = 'traffic' | 'conversions' | 'seo' | 'ai_visibility' | 'ai_traffic' | 'paid' | 'performance' | 'reliability' | 'site_health' | 'competitors';
 /**
  * The period a run covers, in the summary's time zone. last_Nd: the N whole days before today. last_week: Monday to
  * Sunday. month_to_date: the 1st until the run. Each is compared with the period of the same length right before it
@@ -4510,13 +4510,29 @@ export const SUMMARY_SECTIONS: readonly SummarySectionDef[] = [
     ],
     charts: [sChart('categories', 'Open findings per category', true)],
   },
+  {
+    id: 'competitors', title: 'Competitors', page: 'competitors',
+    description: 'What your competitors changed on their sites, where you stand on the topics buyers choose on, and the latest competitor report.',
+    metrics: [
+      sMetric('changes', 'Competitor changes', 'count', 'none', true, 'Things competitors added, changed or removed on their sites, in the reports of the period'),
+      sMetric('important', 'Important changes', 'count', 'none', true, 'Changes the agents’ model rated important'),
+      sMetric('covered', 'Topics you cover', 'percent', 'up', true, 'Topics you cover or partly cover, of the topics compared (the latest comparison)'),
+      sMetric('gaps', 'Gaps', 'count', 'down', true, 'Topics a competitor covers and you don’t'),
+      sMetric('new_pages', 'New competitor pages', 'count', 'none', false, 'Pages new in competitors’ sitemaps'),
+    ],
+    charts: [
+      sChart('report', 'The latest competitor report: its summary, what you could do and screenshots', true),
+      sChart('spider', 'Topic by topic, at a glance', true),
+      sChart('matrix', 'Who covers what', true),
+    ],
+  },
 ];
 
 export const SUMMARY_PRESETS: ReadonlyArray<{ id: string; label: string; description: string; sections: SummarySectionId[] }> = [
   { id: 'search', label: 'Search & AI visibility', description: 'SEO, GEO and AEO: Google Search, AI answers and AI referrals.', sections: ['seo', 'ai_visibility', 'ai_traffic'] },
-  { id: 'marketing', label: 'Marketing', description: 'Traffic, conversions, search, AI referrals and ads.', sections: ['traffic', 'conversions', 'seo', 'ai_traffic', 'paid'] },
+  { id: 'marketing', label: 'Marketing', description: 'Traffic, conversions, search, AI referrals and ads.', sections: ['traffic', 'conversions', 'seo', 'ai_traffic', 'paid', 'competitors'] },
   { id: 'health', label: 'Product health', description: 'Traffic, site speed, reliability and site review findings.', sections: ['traffic', 'performance', 'reliability', 'site_health'] },
-  { id: 'all', label: 'Everything', description: 'Every section that has data.', sections: ['traffic', 'conversions', 'seo', 'ai_visibility', 'ai_traffic', 'paid', 'performance', 'reliability', 'site_health'] },
+  { id: 'all', label: 'Everything', description: 'Every section that has data.', sections: ['traffic', 'conversions', 'seo', 'ai_visibility', 'ai_traffic', 'paid', 'performance', 'reliability', 'site_health', 'competitors'] },
 ];
 
 export interface SummarySectionConfig {
@@ -4575,7 +4591,29 @@ export interface SummaryBarChart {
   id: string; title: string; kind: 'bars'; unit: SummaryUnit; currency?: string;
   rows: Array<{ label: string; value: number; previous: number | null; change: number | null }>; // at most 10, biggest first
 }
-export type SummaryChart = SummaryLineChart | SummaryBarChart;
+/** Topic by topic: one spoke per topic, a shape for each series; 1 covers it, 0.5 partly, 0 doesn't, null can't tell. */
+export interface SummaryRadarChart {
+  id: string; title: string; kind: 'radar';
+  axes: string[]; // the topics' names, in the topics' order
+  series: Array<{ label: string; role: 'you' | 'competitor' | 'average'; values: Array<number | null> }>; // you first
+}
+/** Who covers what: a row per topic, a column for you and for each competitor compared. */
+export interface SummaryMatrixChart {
+  id: string; title: string; kind: 'matrix';
+  columns: string[]; // 'You', then the competitors
+  rows: Array<{ label: string; cells: TopicCoverage[]; mark: 'gap' | 'lead' | null }>; // gap: a competitor covers it and you don't; lead: only you
+}
+export type SummaryChart = SummaryLineChart | SummaryBarChart | SummaryRadarChart | SummaryMatrixChart;
+/** The competitors section's report: the latest competitor report's digest (CompetitorDigest), with names for ids. */
+export interface SummaryCompetitorBrief {
+  reportId: string;
+  at: string; // when the report finished
+  current: boolean; // it finished in the period (else it's the latest one before)
+  headline: string;
+  summary: string; // Markdown, paragraphs split at blank lines
+  moves: Array<{ title: string; why: string; competitors: string[] }>; // the competitors' names
+  shots: Array<CompetitorDigestShot & { competitor: string }>; // GET …/competitors/checks/{checkId}/shot?path=…; may be gone once old
+}
 export interface SummaryBullet {
   text: string; // one line, e.g. "Search clicks up 18% to 4,210"
   tone: 'good' | 'bad' | 'neutral';
@@ -4590,6 +4628,7 @@ export interface SummarySection {
   kpis: SummaryKpi[];
   charts: SummaryChart[];
   bullets: SummaryBullet[];
+  brief?: SummaryCompetitorBrief; // competitors, with its 'report' chart picked: the latest competitor report
 }
 export interface SummaryPeriod { from: string; to: string } // [from, to) ISO
 export interface SummaryReport {

@@ -14,6 +14,8 @@ import { report as searchReport } from '../searchConsole';
 import { rawQuery } from '../store/duck';
 import { summary as uptimeSummary } from '../uptime';
 import { highlights, sectionBullets } from './bullets';
+import { competitorsSection } from './competitors';
+import { NotConnected } from './errors';
 import { changeOf, kpi, vitalRating, type KpiInput } from './trend';
 import { localDays, summaryWindows, toPeriod, type Windows } from './window';
 
@@ -38,11 +40,9 @@ interface Ctx {
   memo: <T>(key: string, fn: () => Promise<T>) => Promise<T>;
 }
 interface Wanted { metrics: string[]; charts: string[]; goalId?: string }
-interface Built { status?: SummarySection['status']; note?: string | null; kpis: Record<string, KpiInput>; charts: Record<string, SummaryChart | null> }
+interface Built { status?: SummarySection['status']; note?: string | null; kpis: Record<string, KpiInput>; charts: Record<string, SummaryChart | null>; brief?: SummarySection['brief'] | null }
 type Builder = (ctx: Ctx, want: Wanted) => Promise<Built>;
 
-/** A section's source isn't set up: shown as such, not as a failure. */
-class NotConnected extends Error {}
 
 const qs = (w: Win, extra: Record<string, string | undefined> = {}) => ({ from: w.from.toISOString(), to: w.to.toISOString(), ...extra });
 const sum = (xs: Array<number | null | undefined>) => xs.reduce<number>((a, b) => a + (b ?? 0), 0);
@@ -433,9 +433,11 @@ const siteHealth: Builder = async (ctx, want) => {
   return { status: rows.length ? 'ok' : 'no_data', note: rows.length ? null : 'The site reviews found nothing yet', kpis, charts };
 };
 
+const competitors: Builder = (ctx, want) => competitorsSection(ctx.pid, ctx.tz, ctx.W, ctx.P, ctx.now, want);
+
 const BUILDERS: Record<SummarySectionId, Builder> = {
   traffic, conversions: conversionsSection, seo, ai_visibility: aiVisibility, ai_traffic: aiTrafficSection,
-  paid, performance, reliability, site_health: siteHealth,
+  paid, performance, reliability, site_health: siteHealth, competitors,
 };
 
 export const sectionDef = (id: SummarySectionId): SummarySectionDef => SUMMARY_SECTIONS.find((s) => s.id === id)!;
@@ -451,7 +453,7 @@ async function buildSection(ctx: Ctx, cfg: SummarySectionConfig): Promise<Summar
       return m && input ? [kpi(m, input)] : [];
     });
     const charts = cfg.charts.flatMap((id) => (built.charts[id] ? [built.charts[id]!] : []));
-    const s: SummarySection = { ...base, status: built.status ?? 'ok', note: built.note ?? null, kpis, charts };
+    const s: SummarySection = { ...base, status: built.status ?? 'ok', note: built.note ?? null, kpis, charts, ...(built.brief ? { brief: built.brief } : {}) };
     s.bullets = sectionBullets(s, ctx.W.to.getTime() - ctx.W.from.getTime());
     return s;
   } catch (err) {

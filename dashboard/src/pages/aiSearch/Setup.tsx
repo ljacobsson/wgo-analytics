@@ -384,7 +384,7 @@ function AutofillPanel({ fill, d, onUseBrand, onAdd, onClose }: {
         <div className="divide-y divide-line border-t border-line">
           {b && (
             <div className="flex flex-wrap items-start gap-x-4 gap-y-2 px-3.5 py-3">
-              <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex-fill space-y-1">
                 <div><span className="font-medium">{b.name || d.brand}</span>
                   {b.aliases.length > 0 && <span className="text-muted">, also {b.aliases.join(', ')}</span>}
                   {b.domains.length > 0 && <span className="ml-2 font-mono text-[11.5px] text-faint">{b.domains.join(', ')}</span>}

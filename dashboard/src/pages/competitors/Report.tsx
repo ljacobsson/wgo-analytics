@@ -27,7 +27,7 @@ export function ReportView({ state, reportId, onPick, onCheck, checking, onCompe
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-3">
-        <div className="min-w-0 flex-1">
+        <div className="flex-fill">
           <div className="text-[15px] font-semibold">{r.baseline ? 'First look at your competitors' : 'What changed'}</div>
           <div className="text-[12px] text-muted">
             {running ? `Checking ${r.checks.length} competitors: ${fmtNum(r.checks.length - checking_)} of ${r.checks.length} done` : [
@@ -95,7 +95,7 @@ function Digest({ r, onCompetitor }: { r: CompetitorReport; onCompetitor: (id: s
     <Card>
       <div className="px-5 pb-4 pt-5">
         <p className="text-[17px] font-semibold leading-snug">{d.headline}</p>
-        <Summary text={d.summary} shots={d.shots ?? []} names={names} />
+        <DigestSummary text={d.summary} shots={d.shots ?? []} names={names} />
       </div>
       {d.moves.length > 0 && (
         <div className="border-t border-line px-5 py-4">
@@ -127,8 +127,8 @@ function Digest({ r, onCompetitor }: { r: CompetitorReport; onCompetitor: (id: s
   );
 }
 
-/** The digest's summary, a paragraph at a time, with the screenshots the digest placed after each one. */
-function Summary({ text, shots, names }: { text: string; shots: CompetitorDigestShot[]; names: Map<string, string> }) {
+/** The digest's summary, a paragraph at a time, with the screenshots the digest placed after each one (also in executive summaries). */
+export function DigestSummary({ text, shots, names }: { text: string; shots: CompetitorDigestShot[]; names: Map<string, string> }) {
   const paragraphs = text.split(/\n\s*\n/);
   if (!shots.length) return <Markdown text={text} className="mt-3 !text-[13px]" />;
   return (

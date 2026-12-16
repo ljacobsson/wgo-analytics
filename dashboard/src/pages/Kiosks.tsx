@@ -119,7 +119,7 @@ function KioskCard({ k, onSetup }: { k: Kiosk; onSetup: () => void }) {
     <Card>
       <div className="flex flex-wrap items-center gap-3 border-b border-line px-4 py-3">
         <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-[var(--hl)] text-muted"><Tv size={16} /></span>
-        <input className="min-w-0 flex-1 rounded-md bg-transparent px-1 py-0.5 text-[15px] font-semibold tracking-tight outline-none hover:bg-[var(--hl)] focus:bg-[var(--hl)]"
+        <input className="flex-fill rounded-md bg-transparent px-1 py-0.5 text-[15px] font-semibold tracking-tight outline-none hover:bg-[var(--hl)] focus:bg-[var(--hl)]"
           value={name} onChange={(e) => setName(e.target.value)} maxLength={60} aria-label="Kiosk name" />
         <KioskStatus k={k} />
         <div className="flex items-center gap-1">

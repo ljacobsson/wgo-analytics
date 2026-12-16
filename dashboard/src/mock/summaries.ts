@@ -1,13 +1,13 @@
 import {
   SUMMARY_SECTIONS, type Goal, type Summary, type SummaryBarChart, type SummaryChart, type SummaryConfig, type SummaryInput, type SummaryKpi,
   type SummaryLineChart, type SummaryReport, type SummaryRun, type SummaryRunSummary, type SummarySection, type SummarySectionConfig,
-  type SummaryDeck, type SummarySectionId, type SummarySources, type SummaryUnit,
+  type SummaryDeck, type SummarySectionId, type SummarySources, type SummaryUnit, type TopicCoverage,
 } from '../api/contract';
 import { highlights, sectionBullets } from '../lib/summaries/bullets';
 import { changeOf, kpi, vitalRating, type KpiInput } from '../lib/summaries/trend';
 import { localDays, summaryWindows, toPeriod, SUMMARY_RANGE_IDS } from '../lib/summaries/window';
 import type { DeckInput, SlideImage } from '../lib/summaries/slides';
-import { nextRunAt } from './competitors';
+import { competitorsApi, nextRunAt } from './competitors';
 import * as D from './data';
 import { rnd } from './rng';
 import { mockMobileSiteSvg, mockSite, mockSiteImage } from './site';
@@ -30,7 +30,7 @@ const level = (seed: number, t: number, now: number, base: number, growth: numbe
 const days = (w: { from: Date; to: Date }, tz: string) => localDays(w, tz);
 interface Win { from: Date; to: Date }
 interface Ctx { tz: string; now: number; W: Win; P: Win; goals: Goal[] }
-interface Built { status?: SummarySection['status']; note?: string | null; kpis: Record<string, KpiInput>; charts: Record<string, SummaryChart | null> }
+interface Built { status?: SummarySection['status']; note?: string | null; kpis: Record<string, KpiInput>; charts: Record<string, SummaryChart | null>; brief?: SummarySection['brief'] }
 
 function line(ctx: Ctx, id: string, title: string, unit: SummaryUnit, f: (t: number) => number, currency?: string): SummaryLineChart {
   const cur = days(ctx.W, ctx.tz), prev = days(ctx.P, ctx.tz);
@@ -273,6 +273,68 @@ function siteHealth(ctx: Ctx, charts: string[]): Built {
   return out;
 }
 
+/** The demo's competitors (mock/competitors.ts): the latest report's digest and its screenshots, and the topics. */
+function competitorsMock(ctx: Ctx, charts: string[]): Built {
+  const names = ['Clayworks Studio', 'Glaze House', 'Kiln & Co'];
+  const T: Array<[string, TopicCoverage[]]> = [
+    ['Beginner workshops', ['yes', 'yes', 'no', 'partly']],
+    ['Gift cards', ['no', 'yes', 'no', 'no']],
+    ['Free shipping', ['yes', 'partly', 'no', 'no']],
+    ['Lead-free, tested glazes', ['unknown', 'unknown', 'no', 'yes']],
+    ['Corporate gifting', ['no', 'no', 'yes', 'partly']],
+    ['Custom orders', ['partly', 'no', 'yes', 'yes']],
+    ['Locally sourced clay', ['yes', 'yes', 'unknown', 'no']],
+  ];
+  const SCORE: Record<TopicCoverage, number | null> = { yes: 1, partly: 0.5, no: 0, unknown: null };
+  const avg = (i: number) => { const xs = T.map(([, c]) => c).map((c) => c.slice(1).map((x) => SCORE[x]).filter((v): v is number => v != null)); return xs.map((x) => (x.length ? x.reduce((a, b) => a + b, 0) / x.length : null))[i]; };
+  const out: Built = {
+    note: 'Topics compared 15 Dec 2026',
+    kpis: {
+      changes: { value: 6, previous: 3 }, important: { value: 2, previous: 1 }, new_pages: { value: 5, previous: 2 },
+      covered: { value: 4 / 7, previous: 3 / 7 }, gaps: { value: 3, previous: 4 },
+    },
+    charts: {},
+  };
+  if (charts.includes('spider')) {
+    out.charts.spider = {
+      id: 'spider', title: 'Topic by topic, at a glance', kind: 'radar', axes: T.map(([t]) => t),
+      series: [
+        { label: 'You', role: 'you', values: T.map(([, c]) => SCORE[c[0]]) },
+        { label: 'Competitors’ average', role: 'average', values: T.map((_, i) => avg(i)) },
+        { label: names[0], role: 'competitor', values: T.map(([, c]) => SCORE[c[1]]) },
+        { label: names[2], role: 'competitor', values: T.map(([, c]) => SCORE[c[3]]) },
+      ],
+    };
+  }
+  if (charts.includes('matrix')) {
+    const covered = (c: TopicCoverage) => c === 'yes' || c === 'partly';
+    out.charts.matrix = {
+      id: 'matrix', title: 'Who covers what', kind: 'matrix', columns: ['You', ...names],
+      rows: T.map(([label, c]) => ({ label, cells: c, mark: !covered(c[0]) && c.slice(1).includes('yes') ? 'gap' : covered(c[0]) && !c.slice(1).some(covered) ? 'lead' : null })),
+    };
+  }
+  if (charts.includes('report')) {
+    const at = new Date(Math.min(ctx.now, ctx.W.to.getTime()) - 20 * 3600_000);
+    const shot = (checkId: string, competitorId: string, competitor: string, path: string, caption: string, after: number) =>
+      ({ after, checkId, competitorId, competitor, path, caption, url: `https://${competitor === 'Kiln & Co' ? 'kilnandco' : competitor === 'Glaze House' ? 'glazehouse' : 'clayworks'}.example${path}` });
+    out.brief = {
+      reportId: 'rep_3', at: at.toISOString(), current: at >= ctx.W.from,
+      headline: 'Clayworks started a seconds sale, Kiln & Co claims lead-free glazes and Glaze House sells corporate gifts.',
+      summary: '**Kiln & Co** now says its glazes are “lead-free, lab tested”, on a new page about its materials. It is the most important change this week: it is a trust claim, and Acme makes no equivalent.\n\n**Clayworks Studio** is running a weekend seconds sale with discounts up to 40%, and **Glaze House** has opened a corporate gifting page for orders from 20 pieces, just as companies start buying holiday gifts.',
+      moves: [
+        { title: 'Find out what your glazes are tested for and say so', why: 'If Acme’s glazes are lead-free, a line on the product pages answers Kiln & Co’s claim.', competitors: ['Kiln & Co'] },
+        { title: 'Add a corporate gifting option with a small minimum order', why: 'Glaze House targets companies from 20 pieces; Acme could win the smaller orders.', competitors: ['Glaze House'] },
+      ],
+      shots: [
+        shot('chk_rep_3_2', 'kiln', 'Kiln & Co', '/about/materials', 'Our materials | Kiln & Co', 0),
+        shot('chk_rep_3_1', 'clay', 'Clayworks Studio', '/blog/seconds-sale', 'The seconds sale | Clayworks Studio', 1),
+        shot('chk_rep_3_3', 'glaze', 'Glaze House', '/corporate-gifting', 'Corporate gifting | Glaze House', 1),
+      ],
+    };
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------- report
 
 function section(ctx: Ctx, cfg: SummarySectionConfig): SummarySection {
@@ -281,13 +343,14 @@ function section(ctx: Ctx, cfg: SummarySectionConfig): SummarySection {
     traffic: () => traffic(ctx, cfg.charts), conversions: () => conversions(ctx, cfg.charts, cfg.goalId), seo: () => seo(ctx, cfg.charts),
     ai_visibility: () => aiVisibility(ctx, cfg.charts), ai_traffic: () => aiTraffic(ctx, cfg.charts), paid: () => paid(ctx, cfg.charts),
     performance: () => performance(ctx, cfg.charts), reliability: () => reliability(ctx, cfg.charts), site_health: () => siteHealth(ctx, cfg.charts),
+    competitors: () => competitorsMock(ctx, cfg.charts),
   }[cfg.id]();
   const kpis: SummaryKpi[] = cfg.metrics.flatMap((id) => {
     const m = def.metrics.find((x) => x.id === id), input = built.kpis[id];
     return m && input ? [kpi(m, input)] : [];
   });
   const charts = cfg.charts.flatMap((id) => (built.charts[id] ? [built.charts[id]!] : []));
-  const s: SummarySection = { id: def.id, title: def.title, page: def.page, status: built.status ?? 'ok', note: built.note ?? null, kpis, charts, bullets: [] };
+  const s: SummarySection = { id: def.id, title: def.title, page: def.page, status: built.status ?? 'ok', note: built.note ?? null, kpis, charts, bullets: [], ...(built.brief ? { brief: built.brief } : {}) };
   s.bullets = sectionBullets(s, ctx.W.to.getTime() - ctx.W.from.getTime());
   return s;
 }
@@ -436,7 +499,16 @@ export async function mockDeck(store: MockSummaryStore, pid: string, projectName
   if (run.status !== 'done' || !run.report) throw new SummaryMockError(409, 'The run hasn’t finished');
   const origin = mockSite(pid).origin;
   const [desktop, mobile] = origin ? await Promise.all([jpeg(mockSiteImage().image, 800, 500), jpeg(mockMobileSiteSvg(), 585, 1266)]) : [null, null];
-  const d: DeckInput = { projectName, summaryName: s.name, report: run.report, site: { origin, desktop, mobile } };
+  // the competitor reports' screenshots, as the server loads them (lib/summaries/deck.ts): the first two of each brief
+  const shots: Record<string, SlideImage> = {};
+  for (const shot of run.report.sections.flatMap((x) => x.brief?.shots.slice(0, 2) ?? [])) {
+    try {
+      const { image } = competitorsApi('GET', pid, ['checks', shot.checkId, 'shot'], new URL(`http://mock/?path=${encodeURIComponent(shot.path)}`), null, 'mock@example.com', false) as { image: string };
+      const j = await jpeg(image, 1280, 800);
+      if (j) shots[`${shot.checkId}:${shot.path}`] = j;
+    } catch { /* no screenshot: the slide goes without */ }
+  }
+  const d: DeckInput = { projectName, summaryName: s.name, report: run.report, site: { origin, desktop, mobile }, shots };
   const slug = (x: string) => x.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
   const name = `${slug(projectName)}-${slug(s.name)}-${run.period.from.slice(0, 10)}`;
   if (format === 'pdf') {

@@ -6,6 +6,7 @@ import { execute, query } from './db';
 import { HttpError } from './http';
 import { getSettings as outreachSettings } from './outreach';
 import { isUuid } from './projects';
+import { acceptCookies } from './consent';
 import { guardPage, launchBrowser, publicAddress, type Browser, type Page } from './screenshot';
 import { isWgoRequest, sameSite } from './siteReview/browser';
 import { siteOrigin } from './siteReviews';
@@ -328,6 +329,8 @@ async function renderOne(browser: Browser, ua: string, dns: Map<string, Promise<
     if (res.status() >= 400) throw new Error(`the page answered ${res.status()}`);
     if (!/text\/html|xhtml/i.test(res.headers()['content-type'] ?? '')) throw new Error('it isn’t an HTML page');
     await new Promise((r) => setTimeout(r, SETTLE_MS));
+    // accept the cookie banner first (the site then shows what visitors see), and hide whatever overlay is left
+    await acceptCookies(page);
     await page.evaluate(HIDE_OVERLAYS).catch(() => 0);
     if (spec.kind === 'screenshot' && spec.focus) await page.evaluate(focusScript(spec.focus)).catch(() => false);
     await new Promise((r) => setTimeout(r, 400));

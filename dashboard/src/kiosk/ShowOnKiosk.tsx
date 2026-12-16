@@ -79,7 +79,7 @@ function ShowOnKioskDialog({ onClose }: { onClose: () => void }) {
       <div className="mt-4 space-y-2">
         {kiosks.isPending ? <Skeleton className="h-12" /> : kiosks.data?.map((k) => (
           <div key={k.id} className="flex flex-wrap items-center gap-2 rounded-xl border border-line px-3 py-2">
-            <div className="min-w-0 flex-1">
+            <div className="flex-fill">
               <div className="truncate text-[13px] font-medium">{k.name}</div>
               <div className="mt-0.5 flex items-center gap-2 text-[11.5px] text-faint"><KioskStatus k={k} />{k.config.screens.length} screen{k.config.screens.length === 1 ? '' : 's'}</div>
             </div>

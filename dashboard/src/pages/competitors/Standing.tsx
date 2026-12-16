@@ -121,7 +121,7 @@ function Status({ state, running, editing, onEdit }: { state: CompetitorWatchSta
   });
   return (
     <Card className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3">
-      <div className="min-w-0 flex-1 text-[12.5px] text-muted">
+      <div className="flex-fill text-[12.5px] text-muted">
         <span className="text-fg">Compared on {state.topics.length} topic{state.topics.length === 1 ? '' : 's'}</span>, {relTime(cmp.finishedAt ?? cmp.createdAt)}.
         {running && <span> Comparing again…</span>}
         {!running && cmp.stale && <span className="text-warn"> The topics or what competitors say changed since.</span>}

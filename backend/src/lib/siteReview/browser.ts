@@ -1,3 +1,4 @@
+import { acceptCookies } from '../consent';
 import { guardPage, launchBrowser, publicAddress, type Browser, type Page, type Viewport } from '../screenshot';
 
 /**
@@ -139,14 +140,15 @@ export async function openSiteBrowser(origin: string): Promise<SiteBrowser> {
   const siteHost = new URL(origin).hostname;
   const { browser, ua } = await launchBrowser(DESKTOP);
   const dns = new Map<string, Promise<boolean>>();
+  const consent = { accepted: false }; // the browser accepted the site's cookie banner (its pages share the cookie)
   return {
-    render: (url, opts = {}) => renderPage(browser, ua, dns, siteHost, url, opts),
+    render: (url, opts = {}) => renderPage(browser, ua, dns, siteHost, url, opts, consent),
     close: () => browser.close(),
   };
 }
 
 async function renderPage(browser: Browser, ua: string, dns: Map<string, Promise<boolean>>, siteHost: string, url: string,
-  opts: RenderOpts): Promise<RenderedPage> {
+  opts: RenderOpts, consent: { accepted: boolean } = { accepted: false }): Promise<RenderedPage> {
   const started = Date.now();
   const out: RenderedPage = { status: 0, finalUrl: url, contentType: null, data: null, consoleErrors: [], failed: [], loadMs: 0, screenshot: null, error: null };
   let page: Page | null = null;
@@ -176,6 +178,8 @@ async function renderPage(browser: Browser, ua: string, dns: Map<string, Promise
       // a single-page app that sends signed-out visitors to /login does it in the page, not with an HTTP redirect
       if (out.data.href) out.finalUrl = out.data.href;
     }
+    // a screenshot shows the page, not its cookie banner
+    if (opts.screenshot && await acceptCookies(page, { tries: consent.accepted ? 1 : 2 })) consent.accepted = true;
     if (opts.screenshot && opts.focus) await page.evaluate<boolean>(focusScript(opts.focus)).catch(() => false);
     if (opts.screenshot) out.screenshot = await page.screenshot({ type: 'jpeg', quality: 55 });
   } catch (err) {
