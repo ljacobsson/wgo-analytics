@@ -8,6 +8,27 @@ export function mockSite(pid: string): ProjectSite {
   return { origin: 'https://shop.acme.example', icon, image: { day: now.toISOString().slice(0, 10), takenAt: now.toISOString() } };
 }
 
+/** The same storefront on a phone (390×844), a stand-in for the mobile screenshot on the summary deck's cover. */
+export function mockMobileSiteSvg(): string {
+  const tiles = [0, 1, 2, 3].map((i) => {
+    const x = 20 + (i % 2) * 180, y = 590 + Math.floor(i / 2) * 150;
+    return `<rect x="${x}" y="${y}" width="170" height="100" rx="10" fill="hsl(${[18, 200, 140, 280][i]} 70% 85%)"/>
+      <rect x="${x}" y="${y + 110}" width="110" height="10" rx="5" fill="#2b2b33"/><rect x="${x}" y="${y + 126}" width="60" height="9" rx="4" fill="#8a8a96"/>`;
+  }).join('');
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="390" height="844" viewBox="0 0 390 844">
+    <rect width="390" height="844" fill="#fbf8f3"/>
+    <rect width="390" height="104" fill="#ffffff"/><rect y="103" width="390" height="1" fill="#e7e2da"/>
+    <rect x="150" y="16" width="90" height="10" rx="5" fill="#1d1d24"/>
+    <circle cx="34" cy="74" r="11" fill="#e4572e"/><rect x="52" y="68" width="82" height="13" rx="4" fill="#1d1d24"/>
+    <rect x="336" y="66" width="24" height="3" rx="1.5" fill="#1d1d24"/><rect x="336" y="74" width="24" height="3" rx="1.5" fill="#1d1d24"/><rect x="336" y="82" width="24" height="3" rx="1.5" fill="#1d1d24"/>
+    <rect x="20" y="124" width="350" height="190" rx="16" fill="#f3d9c9"/><circle cx="195" cy="219" r="58" fill="#e4572e" opacity=".75"/>
+    <rect x="20" y="338" width="320" height="28" rx="6" fill="#1d1d24"/><rect x="20" y="374" width="240" height="28" rx="6" fill="#1d1d24"/>
+    <rect x="20" y="420" width="330" height="11" rx="5.5" fill="#8a8a96"/><rect x="20" y="440" width="270" height="11" rx="5.5" fill="#8a8a96"/>
+    <rect x="20" y="476" width="350" height="46" rx="23" fill="#e4572e"/>
+    ${tiles}
+  </svg>`;
+}
+
 /** A drawn stand-in for the screenshot (the real one is a JPEG taken by ScreenshotFunction). */
 export function mockSiteImage(): { image: string } {
   const tiles = [0, 1, 2, 3].map((i) => {

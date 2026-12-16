@@ -1899,7 +1899,9 @@ Resources:
       MemorySize: 2048
       Timeout: 300
       ReservedConcurrentExecutions: 5
-      Layers: [!Ref DuckDbLayer]
+      # Chromium prints the PDF download of a run (lib/summaries/pdf.ts) and unpacks into /tmp
+      EphemeralStorage: { Size: 1024 }
+      Layers: [!Ref DuckDbLayer, !Ref ChromiumLayer]
       EventInvokeConfig:
         MaximumRetryAttempts: 0
         MaximumEventAgeInSeconds: 3600
@@ -1919,13 +1921,17 @@ Resources:
             - Effect: Allow
               Action: ses:SendEmail
               Resource: !Sub 'arn:${AWS::Partition}:ses:${AWS::Region}:${AWS::AccountId}:identity/*'
+            # a run's PDF, handed out with a presigned link (lib/summaries/deck.ts); exports/ expires after a day
+            - Effect: Allow
+              Action: s3:PutObject
+              Resource: !Sub '${DataBucket.Arn}/exports/*'
     Metadata:
       BuildMethod: esbuild
       BuildProperties:
         Minify: true
         Target: es2022
         Sourcemap: true
-        External: [pg-native, '@duckdb/node-api']
+        External: [pg-native, '@duckdb/node-api', '@sparticuz/chromium', puppeteer-core]
         EntryPoints: [src/handlers/summary.ts]
 
   # ---------------------------------------------------------------- schema migration

@@ -129,7 +129,7 @@ const TRIGGER: Record<string, string> = { manual: 'started by hand', scheduled: 
 
 // ---------------------------------------------------------------- the page
 
-/** A saved summary: its latest run (or ?run=), the run history, Run now and the PowerPoint. */
+/** A saved summary: its latest run (or ?run=), the run history, Run now and the slides (PowerPoint or PDF). */
 export function SummaryReportPage({ id }: { id: string }) {
   const { project } = useProject();
   const route = useRoute();
@@ -140,23 +140,24 @@ export function SummaryReportPage({ id }: { id: string }) {
   const start = useStartSummaryRun(project.id);
   const del = useDeleteSummary(project.id);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [downloading, setDownloading] = useState(false);
+  const [downloading, setDownloading] = useState<'pptx' | 'pdf' | null>(null);
   const wanted = route.params.get('run');
   const runId = wanted ?? runs.data?.find((r) => r.status === 'done')?.id ?? runs.data?.[0]?.id ?? null;
   const run = useSummaryRun(project.id, id, runId);
   // a new run finished: show it in the history
   useEffect(() => { if (run.data?.status !== 'running') void runs.refetch(); }, [run.data?.status]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const download = async () => {
+  const download = async (format: 'pptx' | 'pdf') => {
     if (!runId) return;
-    setDownloading(true);
-    try { await downloadSummaryDeck(project.id, id, runId); } catch (e) { toast({ title: 'Could not make the PowerPoint', body: (e as Error).message, tone: 'bad' }); } finally { setDownloading(false); }
+    setDownloading(format);
+    try { await downloadSummaryDeck(project.id, id, runId, format); } catch (e) { toast({ title: format === 'pdf' ? 'Could not make the PDF' : 'Could not make the PowerPoint', body: (e as Error).message, tone: 'bad' }); } finally { setDownloading(null); }
   };
-  // the email's "Download the PowerPoint" link: ?run=…&download=pptx, once the run is there
+  // the email's download links: ?run=…&download=pptx (or pdf), once the run is there
   useEffect(() => {
-    if (route.params.get('download') !== 'pptx' || run.data?.status !== 'done') return;
+    const format = route.params.get('download');
+    if ((format !== 'pptx' && format !== 'pdf') || run.data?.status !== 'done') return;
     set({ download: null });
-    void download();
+    void download(format);
   }, [run.data?.status]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const runNow = () => start.mutate(id, {
@@ -187,8 +188,9 @@ export function SummaryReportPage({ id }: { id: string }) {
             </select>
           )}
           <Button onClick={runNow} disabled={start.isPending || r?.status === 'running'}><Play size={13} />Run now</Button>
-          <Button variant="primary" onClick={download} disabled={downloading || r?.status !== 'done'}><Download size={13} />{downloading ? 'Making the PowerPoint…' : 'Download PowerPoint'}</Button>
-          <Button variant="ghost" onClick={() => window.print()} disabled={r?.status !== 'done'} title="Print or save as PDF"><Printer size={13} /></Button>
+          <Button variant="primary" onClick={() => download('pptx')} disabled={!!downloading || r?.status !== 'done'}><Download size={13} />{downloading === 'pptx' ? 'Making the PowerPoint…' : 'Download PowerPoint'}</Button>
+          <Button onClick={() => download('pdf')} disabled={!!downloading || r?.status !== 'done'}><Download size={13} />{downloading === 'pdf' ? 'Making the PDF…' : 'Download PDF'}</Button>
+          <Button variant="ghost" onClick={() => window.print()} disabled={r?.status !== 'done'} title="Print this page"><Printer size={13} /></Button>
           <Button variant="ghost" onClick={() => navigate(pageHref(project.id, `summaries/${id}/edit`, route.params))} title="Edit"><Pencil size={13} /></Button>
           <Button variant="ghost" onClick={() => setConfirmDelete(true)} title="Delete"><Trash2 size={13} /></Button>
         </div>

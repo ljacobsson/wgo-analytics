@@ -343,8 +343,8 @@ export function noticeOf(s: Pick<Row, 'id' | 'name'>, run: SummaryRun, config: S
   };
 }
 
-export const runLink = (dashboard: string | null, pid: string, summaryId: string, runId: string, download = false) =>
-  (dashboard ? `${dashboard}/#/p/${pid}/summaries/${summaryId}?run=${runId}${download ? '&download=pptx' : ''}` : '');
+export const runLink = (dashboard: string | null, pid: string, summaryId: string, runId: string, download?: 'pptx' | 'pdf') =>
+  (dashboard ? `${dashboard}/#/p/${pid}/summaries/${summaryId}?run=${runId}${download ? `&download=${download}` : ''}` : '');
 
 const SCHEDULE_WORD: Record<SummarySchedule, string> = { off: '', daily: 'Daily', weekly: 'Weekly', monthly: 'Monthly' };
 
@@ -367,7 +367,7 @@ export function summaryEmail(s: Pick<Row, 'project_id' | 'id' | 'name' | 'schedu
     }
   }
   const link = runLink(s.dashboard_url, s.project_id, s.id, run.id);
-  if (link) lines.push(`Open the report: ${link}`, `Download the PowerPoint: ${runLink(s.dashboard_url, s.project_id, s.id, run.id, true)}`, '');
+  if (link) lines.push(`Open the report: ${link}`, `Download the PowerPoint: ${runLink(s.dashboard_url, s.project_id, s.id, run.id, 'pptx')}`, `Download the PDF: ${runLink(s.dashboard_url, s.project_id, s.id, run.id, 'pdf')}`, '');
   lines.push('You get this because you are on the summary’s list of recipients. Anyone in the project can change it.');
   return { subject, text: lines.join('\n') };
 }

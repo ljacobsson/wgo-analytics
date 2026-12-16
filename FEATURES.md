@@ -68,7 +68,7 @@ from your real users, without any extra code. Events show up within seconds.
   400 days back.
 - 📊 Executive summaries for people who don't open WGO every day: pick the sections (only SEO and AI visibility, or
   everything), the numbers and the period, and get KPI tiles with trends, charts and short bullets of what changed.
-  Run one on a schedule, email it to your team or post it to Slack, and download it as a PowerPoint with editable charts.
+  Run one on a schedule, email it to your team or post it to Slack, and download it as a PowerPoint with editable charts or as a PDF, with your homepage on the cover.
 - 🧩 Readable stack traces from minified code: upload your source maps from CI with one command. Suppress noise,
   like a browser extension's errors, with wildcard rules.
 - 🧪 Your own testing stays out of the numbers: traffic from localhost, private addresses and hosts you add (like

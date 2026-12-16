@@ -925,17 +925,28 @@ export function useStartSummaryRun(pid: string) {
   });
 }
 /** Downloads a run's PowerPoint: a short-lived link, or (local development) the file itself. */
-export async function downloadSummaryDeck(pid: string, id: string, runId: string): Promise<void> {
-  const d = await api<SummaryDeck>(`${base(pid)}/summaries/${id}/runs/${runId}/pptx`, { method: 'POST' });
+const DECK_TYPES: Record<string, string> = {
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  pdf: 'application/pdf',
+  html: 'text/html', // mock mode: the slides as a page that opens the print dialog (no Chromium in the browser)
+};
+
+/** Downloads a run's slides, as a PowerPoint or a PDF. */
+export async function downloadSummaryDeck(pid: string, id: string, runId: string, format: 'pptx' | 'pdf' = 'pptx'): Promise<void> {
+  const d = await api<SummaryDeck>(`${base(pid)}/summaries/${id}/runs/${runId}/${format}`, { method: 'POST' });
   const a = document.createElement('a');
   a.download = d.filename;
   let objectUrl: string | null = null;
   if (d.content) {
     const bin = atob(d.content), bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    a.href = objectUrl = URL.createObjectURL(new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' }));
+    a.href = objectUrl = URL.createObjectURL(new Blob([bytes], { type: DECK_TYPES[d.filename.split('.').pop() ?? ''] ?? 'application/octet-stream' }));
+    if (d.filename.endsWith('.html') && window.open(objectUrl, '_blank')) {
+      setTimeout(() => URL.revokeObjectURL(objectUrl!), 60_000);
+      return;
+    }
   } else if (d.url) a.href = d.url;
-  else throw new Error('The PowerPoint couldn’t be made');
+  else throw new Error(format === 'pdf' ? 'The PDF couldn’t be made' : 'The PowerPoint couldn’t be made');
   document.body.appendChild(a);
   a.click();
   a.remove();

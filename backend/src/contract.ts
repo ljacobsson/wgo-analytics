@@ -4371,6 +4371,7 @@ export interface NavBadges {
 // POST   /api/projects/{pid}/summaries/{id}/runs -> SummaryRun (status running; poll GET …/runs/{runId})
 // GET    /api/projects/{pid}/summaries/{id}/runs/{runId} -> SummaryRun
 // POST   /api/projects/{pid}/summaries/{id}/runs/{runId}/pptx -> SummaryDeck (a PowerPoint of the run, native charts)
+// POST   /api/projects/{pid}/summaries/{id}/runs/{runId}/pdf  -> SummaryDeck (the same slides as a PDF)
 
 export type SummarySectionId = 'traffic' | 'conversions' | 'seo' | 'ai_visibility' | 'ai_traffic' | 'paid' | 'performance' | 'reliability' | 'site_health';
 /**
@@ -4611,7 +4612,7 @@ export interface SummarySources {
   goals: Array<{ id: string; name: string }>;
   rawDays: number; // how many days raw events are kept: longer periods can't compare raw-only metrics
 }
-/** A PowerPoint of a run: a short-lived link, or (local development, no S3) the file itself in base64. */
+/** A PowerPoint or PDF of a run: a short-lived link, or (local development, no S3) the file itself in base64. */
 export interface SummaryDeck { url: string | null; content?: string; filename: string }
 
 /** A finished summary run, as an executive_summary trigger reports it. */

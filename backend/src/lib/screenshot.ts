@@ -48,6 +48,8 @@ interface Puppeteer {
 const WIDTH = 1280, HEIGHT = 800;
 /** 1280×800 CSS pixels saved as 800×500: sharp enough for a card background, about 40 KB as JPEG. */
 const SCALE = 0.625;
+/** The homepage on a phone too, for the executive summary's cover: 390×844 CSS pixels saved as 585×1266. */
+const MOBILE: Viewport = { width: 390, height: 844, deviceScaleFactor: 1.5, isMobile: true, hasTouch: true, isLandscape: false };
 const NAV_TIMEOUT_MS = 20_000;
 const SETTLE_MS = 2_000;
 const ICON_TIMEOUT_MS = 8_000;
@@ -201,6 +203,16 @@ export async function openBrowser(): Promise<{ shoot: Shooter; close: () => Prom
       // late fonts, images and entrance animations
       await new Promise((r) => setTimeout(r, SETTLE_MS));
       const image = await page.screenshot({ type: 'jpeg', quality: 60 });
+      // the same page on a phone; a site that fails there still gets its desktop image
+      let mobile: Uint8Array | null = null;
+      try {
+        await page.setViewport(MOBILE);
+        const again = await page.goto(origin + '/', { waitUntil: 'load', timeout: NAV_TIMEOUT_MS });
+        if (again && again.status() >= 200 && again.status() < 300) {
+          await new Promise((r) => setTimeout(r, SETTLE_MS));
+          mobile = await page.screenshot({ type: 'jpeg', quality: 65 });
+        }
+      } catch { /* desktop only */ }
       // the icon: opened in the same page, so it passes the same address checks; the first usable one wins
       let icon: string | null = null;
       for (const href of await page.evaluate<string[]>(ICON_CANDIDATES).catch(() => [] as string[])) {
@@ -218,7 +230,7 @@ export async function openBrowser(): Promise<{ shoot: Shooter; close: () => Prom
         } catch { /* try the next one */ }
         if (icon) break;
       }
-      return { image, icon };
+      return { image, mobile, icon };
     } finally {
       await page.close().catch(() => undefined);
     }

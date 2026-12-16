@@ -6,9 +6,11 @@ import {
 import { highlights, sectionBullets } from '../lib/summaries/bullets';
 import { changeOf, kpi, vitalRating, type KpiInput } from '../lib/summaries/trend';
 import { localDays, summaryWindows, toPeriod, SUMMARY_RANGE_IDS } from '../lib/summaries/window';
+import type { DeckInput, SlideImage } from '../lib/summaries/slides';
 import { nextRunAt } from './competitors';
 import * as D from './data';
 import { rnd } from './rng';
+import { mockMobileSiteSvg, mockSite, mockSiteImage } from './site';
 
 /**
  * Executive summaries in mock mode: the same report shapes the backend builds (lib/summaries/build.ts), computed from
@@ -409,14 +411,45 @@ export function summariesApi(store: MockSummaryStore, method: string, rest: stri
 }
 
 /** The PowerPoint of a run, built in the browser with the backend's deck code (only loaded when asked for). */
-export async function mockDeck(store: MockSummaryStore, projectName: string, id: string, runId: string): Promise<SummaryDeck> {
+/** An SVG drawn into a JPEG of w×h pixels (the deck's cover takes the site's JPEG screenshots). */
+async function jpeg(svg: string, w: number, h: number): Promise<SlideImage | null> {
+  try {
+    const img = new Image();
+    img.src = svg.startsWith('data:') ? svg : `data:image/svg+xml;base64,${btoa(svg)}`;
+    await img.decode();
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    c.getContext('2d')!.drawImage(img, 0, 0, w, h);
+    return { data: c.toDataURL('image/jpeg', 0.85), width: w, height: h };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * POST …/runs/{runId}/pptx and …/pdf in mock mode. The PowerPoint is built in the browser with pptxgenjs; the PDF needs
+ * Chromium (SummaryFunction), so here it's the same slides as a page that opens the print dialog.
+ */
+export async function mockDeck(store: MockSummaryStore, pid: string, projectName: string, id: string, runId: string, format: 'pptx' | 'pdf'): Promise<SummaryDeck> {
   const s = store.summaries.find((x) => x.id === id), run = store.runs.find((r) => r.summaryId === id && r.id === runId);
   if (!s || !run) throw new SummaryMockError(404, 'Run not found');
   if (run.status !== 'done' || !run.report) throw new SummaryMockError(409, 'The run hasn’t finished');
+  const origin = mockSite(pid).origin;
+  const [desktop, mobile] = origin ? await Promise.all([jpeg(mockSiteImage().image, 800, 500), jpeg(mockMobileSiteSvg(), 585, 1266)]) : [null, null];
+  const d: DeckInput = { projectName, summaryName: s.name, report: run.report, site: { origin, desktop, mobile } };
+  const slug = (x: string) => x.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
+  const name = `${slug(projectName)}-${slug(s.name)}-${run.period.from.slice(0, 10)}`;
+  if (format === 'pdf') {
+    const { deckHtml } = await import('../lib/summaries/html');
+    const html = deckHtml(d, null).replace('</body>', '<script>addEventListener("load", () => setTimeout(print, 300))</script></body>');
+    return { url: null, content: base64(new TextEncoder().encode(html)), filename: `${name}.html` };
+  }
   const { buildDeck } = await import('../lib/summaries/pptx');
-  const bytes = await buildDeck({ projectName, summaryName: s.name, report: run.report });
+  return { url: null, content: base64(await buildDeck(d)), filename: `${name}.pptx` };
+}
+
+function base64(bytes: Uint8Array): string {
   let bin = '';
   for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  const slug = (x: string) => x.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
-  return { url: null, content: btoa(bin), filename: `${slug(projectName)}-${slug(s.name)}-${run.period.from.slice(0, 10)}.pptx` };
+  return btoa(bin);
 }

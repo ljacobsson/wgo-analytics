@@ -680,7 +680,7 @@ export function handleApi(method: string, url: URL, body: unknown, email: string
       const store = ((db.summaries ??= {})[pid] ??= SUMM.seedSummaries(email, goals));
       if (seeded) save(db);
       try {
-        if (parts[4] === 'runs' && parts[5] && parts[6] === 'pptx' && method === 'POST') return SUMM.mockDeck(store, project.name, parts[3], parts[5]).catch((e) => { throw e instanceof SUMM.SummaryMockError ? new MockHttpError(e.status, e.message) : e; });
+        if (parts[4] === 'runs' && parts[5] && (parts[6] === 'pptx' || parts[6] === 'pdf') && method === 'POST') return SUMM.mockDeck(store, pid, project.name, parts[3], parts[5], parts[6]).catch((e) => { throw e instanceof SUMM.SummaryMockError ? new MockHttpError(e.status, e.message) : e; });
         const members = (db.members[pid] ?? []).map((m) => m.email.toLowerCase());
         const r = SUMM.summariesApi(store, method, parts.slice(3), body, email, members.length ? members : [email.toLowerCase()], goals);
         if (r.changed) save(db);

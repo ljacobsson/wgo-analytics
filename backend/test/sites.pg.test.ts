@@ -33,7 +33,7 @@ d('project sites and screenshots (PostgreSQL)', async () => {
   const browser = (shoot: (origin: string) => Promise<Uint8Array>) => {
     const calls: string[] = [];
     let opened = 0;
-    return { calls, opened: () => opened, open: async () => { opened++; return { shoot: async (o: string) => { calls.push(o); return { image: await shoot(o), icon: ICON }; }, close: async () => undefined }; } };
+    return { calls, opened: () => opened, open: async () => { opened++; return { shoot: async (o: string) => { calls.push(o); const image = await shoot(o); return { image, mobile: jpeg(`${Buffer.from(image).toString()}-mobile`), icon: ICON }; }, close: async () => undefined }; } };
   };
 
   beforeAll(async () => {
@@ -90,6 +90,11 @@ d('project sites and screenshots (PostgreSQL)', async () => {
     expect((await S.getSite(pid)).image?.day).toBe(day(now + DAY));
     expect(await location().get(S.siteImageKey(pid, day(now)))).toBeNull();
     expect(Buffer.from((await location().get(S.siteImageKey(pid, day(now + DAY))))!).toString()).toBe('day2');
+    // the phone screenshot goes with it
+    expect(await location().get(S.mobileKeyOf(S.siteImageKey(pid, day(now))))).toBeNull();
+    const shots = await S.siteShots(pid);
+    expect(shots.origin).toBe('https://shop.example.com');
+    expect([Buffer.from(shots.desktop!).toString(), Buffer.from(shots.mobile!).toString()]).toEqual(['day2', 'day2-mobile']);
   });
 
   it('keeps the last image when a day fails, and drops it when the site changes', async () => {
@@ -107,6 +112,8 @@ d('project sites and screenshots (PostgreSQL)', async () => {
     expect((await S.getSite(pid)).image).toBeNull();
     expect((await S.getSite(pid)).icon).toBeNull();
     expect(await location().get(S.siteImageKey(pid, day(now + DAY)))).toBeNull();
+    expect(await location().get(S.mobileKeyOf(S.siteImageKey(pid, day(now + DAY))))).toBeNull();
+    expect(await S.siteShots(pid)).toEqual({ origin: 'https://new.example.com', desktop: null, mobile: null });
   });
 
   it('is removed with a deleted project', async () => {
@@ -118,6 +125,7 @@ d('project sites and screenshots (PostgreSQL)', async () => {
     await query('INSERT INTO deleted_projects (id, deleted_at) VALUES ($1, $2)', [pid, new Date(now - 2 * 3600e3)]);
     await purgeDeletedProjects(Date.now() + 60_000);
     expect(await location().get(key)).toBeNull();
+    expect(await location().get(S.mobileKeyOf(key))).toBeNull();
     expect(await query('SELECT 1 FROM project_sites WHERE project_id = $1', [pid])).toHaveLength(0);
   });
 });

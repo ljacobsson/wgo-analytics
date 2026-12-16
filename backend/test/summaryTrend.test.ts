@@ -115,7 +115,7 @@ describe('format positions', () => {
 
 describe('dashboard copies', () => {
   it('are the same code as the backend’s (the wizard, the report and mock mode use them)', () => {
-    for (const f of ['window', 'format', 'trend', 'bullets', 'pptx']) {
+    for (const f of ['window', 'format', 'trend', 'bullets', 'slides', 'pptx', 'html']) {
       const read = (p: string) => readFileSync(new URL(p, import.meta.url), 'utf8');
       expect(read(`../../dashboard/src/lib/summaries/${f}.ts`).replace("'../../api/contract'", "'../../contract'"), f).toBe(read(`../src/lib/summaries/${f}.ts`));
     }

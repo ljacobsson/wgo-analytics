@@ -1,80 +1,31 @@
 // Pure code, copied verbatim to dashboard/src/lib/summaries/pptx.ts (only the contract import differs): keep them the same.
+import JSZip from 'jszip';
 import PptxGenJS from 'pptxgenjs';
-import type { SummaryBarChart, SummaryChart, SummaryKpi, SummaryLineChart, SummaryReport, SummarySection, SummaryUnit } from '../../contract';
-import { arrow, formatChange, formatValue } from './format';
-import { periodLabel } from './window';
+import type { SummaryBarChart, SummaryChart, SummaryLineChart, SummaryUnit } from '../../contract';
+import { ACCENT, clip, coverCrop, drawDeck, INK, MUTED, PREVIOUS, RULE, type Box, type DeckInput, type Gradient, type Run, type ShapeOpts, type SlideImage, type Surface, type TextOpts } from './slides';
 
 /**
- * A run as a PowerPoint deck with native charts (editable in PowerPoint, Keynote and Google Slides): a title slide,
- * the highlights with the headline KPIs, then one slide per section (its KPI tiles, up to two charts and its bullets;
- * further charts continue on another slide). 16:9, light, the dashboard's accent for this period and grey (dashed in
- * line charts) for the previous one; ▲/▼ always come with the signed change, so the colour is never the only cue.
+ * The deck as a PowerPoint with native charts (editable in PowerPoint, Keynote and Google Slides), drawn from the
+ * layout in slides.ts. Two things pptxgenjs can't write are patched into the file afterwards: the cover's gradient
+ * background and rounded image corners (the phone's screen), both as plain DrawingML, so they stay editable too.
  */
 
-const W = 13.333, H = 7.5, M = 0.55; // slide size and margin (inches)
-const INK = '1A1A1A', MUTED = '5F6368', FAINT = '8C8C8C', RULE = 'E3E3E8', TILE = 'F5F5F8';
-const ACCENT = '6250D6', PREVIOUS = '8C8C8C';
-const GOOD = '047857', BAD = 'C62828';
+export type { DeckInput } from './slides';
+
 const FONT = 'Calibri';
-const MAX_TILES_PER_ROW = 5;
-const CHARTS_PER_SLIDE = 2;
-
-export interface DeckInput { projectName: string; summaryName: string; report: SummaryReport }
-
 const FORMAT: Record<SummaryUnit, string> = { count: '#,##0', percent: '0%', ms: '#,##0', score: '0', money: '#,##0', position: '0.0', number: '0.00' };
-const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
-
-function footer(slide: PptxGenJS.Slide, d: DeckInput): void {
-  slide.addText(`${d.projectName} · ${d.summaryName} · ${periodLabel(d.report.period, d.report.tz)}`, {
-    x: M, y: H - 0.45, w: W - 2 * M - 1, h: 0.3, fontFace: FONT, fontSize: 9, color: FAINT,
-  });
-}
-
-function heading(slide: PptxGenJS.Slide, title: string, note: string | null): void {
-  slide.addText(title, { x: M, y: 0.35, w: W - 2 * M, h: 0.6, fontFace: FONT, fontSize: 26, bold: true, color: INK });
-  if (note) slide.addText(note, { x: M, y: 0.92, w: W - 2 * M, h: 0.35, fontFace: FONT, fontSize: 11, color: MUTED });
-}
-
-function verdictColor(k: SummaryKpi): string {
-  return k.verdict === 'good' ? GOOD : k.verdict === 'bad' ? BAD : MUTED;
-}
-
-function kpiTile(pptx: PptxGenJS, slide: PptxGenJS.Slide, k: SummaryKpi, x: number, y: number, w: number, h: number): void {
-  slide.addShape(pptx.ShapeType.roundRect, { x, y, w, h, fill: { color: TILE }, line: { color: RULE, width: 0.75 }, rectRadius: 0.08 });
-  const pad = 0.18;
-  slide.addText(clip(k.label, 40), { x: x + pad, y: y + 0.12, w: w - 2 * pad, h: 0.3, fontFace: FONT, fontSize: 11, color: MUTED });
-  slide.addText(formatValue(k.value, k.unit, k.currency), { x: x + pad, y: y + 0.42, w: w - 2 * pad, h: 0.55, fontFace: FONT, fontSize: w < 2.2 ? 20 : 24, bold: true, color: INK });
-  const change = formatChange(k);
-  const line: PptxGenJS.TextProps[] = change
-    ? [
-      { text: `${arrow(k.trend)} ${change}`, options: { color: verdictColor(k), bold: true } },
-      { text: `  vs ${formatValue(k.previous, k.unit, k.currency)}`, options: { color: FAINT } },
-    ]
-    : [{ text: k.value == null ? 'No data' : 'No comparison', options: { color: FAINT } }];
-  slide.addText(line, { x: x + pad, y: y + h - 0.45, w: w - 2 * pad, h: 0.3, fontFace: FONT, fontSize: 10.5 });
-}
-
-function kpiRows(pptx: PptxGenJS, slide: PptxGenJS.Slide, kpis: SummaryKpi[], x: number, y: number, w: number): number {
-  if (!kpis.length) return y;
-  const perRow = Math.min(MAX_TILES_PER_ROW, kpis.length);
-  const gap = 0.2, h = 1.35;
-  const tw = (w - gap * (perRow - 1)) / perRow;
-  kpis.forEach((k, i) => {
-    const row = Math.floor(i / perRow), col = i % perRow;
-    kpiTile(pptx, slide, k, x + col * (tw + gap), y + row * (h + gap), tw, h);
-  });
-  return y + Math.ceil(kpis.length / perRow) * (h + gap);
-}
+/** Marks an image whose corners are rounded after writing: its name carries the radius as a roundRect adjustment. */
+const ROUND = 'wgo-round-';
 
 function dayLabel(iso: string, tz: string): string {
   return new Intl.DateTimeFormat('en-GB', { timeZone: tz, day: 'numeric', month: 'short' }).format(new Date(iso));
 }
 
-function lineChart(pptx: PptxGenJS, slide: PptxGenJS.Slide, c: SummaryLineChart, tz: string, x: number, y: number, w: number, h: number): void {
+function lineChart(pptx: PptxGenJS, slide: PptxGenJS.Slide, c: SummaryLineChart, tz: string, b: Box): void {
   const labels = c.t.map((t) => dayLabel(t, tz));
   const values = (s: SummaryLineChart['series'][number]) => s.values.map((v) => (v == null ? (null as unknown as number) : v)); // null: a gap
   const common = {
-    x, y, w, h, fontFace: FONT,
+    ...b, fontFace: FONT,
     catAxisLabelFontSize: 9, valAxisLabelFontSize: 9, catAxisLabelColor: MUTED, valAxisLabelColor: MUTED,
     valAxisLabelFormatCode: FORMAT[c.unit], valGridLine: { color: RULE, size: 0.5 }, catGridLine: { style: 'none' as const },
     catAxisLineColor: RULE, valAxisLineShow: false, displayBlanksAs: 'gap',
@@ -93,14 +44,14 @@ function lineChart(pptx: PptxGenJS, slide: PptxGenJS.Slide, c: SummaryLineChart,
   slide.addChart(types, common as unknown as unknown[]);
 }
 
-function barChart(pptx: PptxGenJS, slide: PptxGenJS.Slide, c: SummaryBarChart, x: number, y: number, w: number, h: number): void {
+function barChart(pptx: PptxGenJS, slide: PptxGenJS.Slide, c: SummaryBarChart, b: Box): void {
   const rows = c.rows.slice(0, 8);
   const labels = rows.map((r) => clip(r.label, 42));
   const hasPrev = rows.some((r) => r.previous != null);
   const data = [{ name: 'This period', labels, values: rows.map((r) => r.value) }];
   if (hasPrev) data.push({ name: 'Previous period', labels, values: rows.map((r) => r.previous ?? 0) });
   slide.addChart(pptx.ChartType.bar, data, {
-    x, y, w, h, fontFace: FONT, barDir: 'bar', barGrouping: 'clustered', barGapWidthPct: 60,
+    ...b, fontFace: FONT, barDir: 'bar', barGrouping: 'clustered', barGapWidthPct: 60,
     catAxisOrientation: 'maxMin' as 'minMax', // biggest on top: written as given, though the types only list minMax
     chartColors: hasPrev ? [ACCENT, PREVIOUS] : [ACCENT],
     catAxisLabelFontSize: 9, valAxisLabelFontSize: 9, catAxisLabelColor: INK, valAxisLabelColor: MUTED,
@@ -110,85 +61,85 @@ function barChart(pptx: PptxGenJS, slide: PptxGenJS.Slide, c: SummaryBarChart, x
   });
 }
 
-function chart(pptx: PptxGenJS, slide: PptxGenJS.Slide, c: SummaryChart, tz: string, x: number, y: number, w: number, h: number): void {
-  slide.addText(c.title, { x, y, w, h: 0.32, fontFace: FONT, fontSize: 12, bold: true, color: INK });
-  if (c.kind === 'line') lineChart(pptx, slide, c, tz, x, y + 0.34, w, h - 0.34);
-  else barChart(pptx, slide, c, x, y + 0.34, w, h - 0.34);
-}
+const gradFill = (g: Gradient) =>
+  `<a:gradFill rotWithShape="1"><a:gsLst>${g.stops.map((s) => `<a:gs pos="${Math.round(s.pos * 100000)}"><a:srgbClr val="${s.color}"/></a:gs>`).join('')}</a:gsLst><a:lin ang="${Math.round(g.angle * 60000)}" scaled="0"/></a:gradFill>`;
 
-function bullets(slide: PptxGenJS.Slide, items: string[], x: number, y: number, w: number, h: number, size = 13): void {
-  if (!items.length) return;
-  slide.addText(items.map((t, i) => ({ text: t, options: { bullet: { indent: 14 }, breakLine: i < items.length - 1, paraSpaceAfter: 8 } })), {
-    x, y, w, h, fontFace: FONT, fontSize: size, color: INK, valign: 'top',
-  });
-}
+class PptxSurface implements Surface {
+  private current: PptxGenJS.Slide | null = null;
+  /** slide number (1-based) → its gradient background */
+  readonly gradients = new Map<number, Gradient>();
+  private count = 0;
+  constructor(private readonly pptx: PptxGenJS) {}
 
-function sectionSlides(pptx: PptxGenJS, d: DeckInput, s: SummarySection): void {
-  const tz = d.report.tz;
-  if (s.status !== 'ok') {
-    const slide = pptx.addSlide();
-    heading(slide, s.title, null);
-    slide.addText(s.note ?? 'No data for this period.', { x: M, y: 1.4, w: W - 2 * M, h: 0.6, fontFace: FONT, fontSize: 14, color: MUTED });
-    footer(slide, d);
-    return;
+  private get s(): PptxGenJS.Slide { return this.current!; }
+
+  slide(background?: { color: string; gradient?: Gradient }): void {
+    this.current = this.pptx.addSlide();
+    this.count++;
+    if (background) this.current.background = { color: background.color };
+    if (background?.gradient) this.gradients.set(this.count, background.gradient);
   }
-  const groups: SummaryChart[][] = [];
-  for (let i = 0; i < s.charts.length; i += CHARTS_PER_SLIDE) groups.push(s.charts.slice(i, i + CHARTS_PER_SLIDE));
-  if (!groups.length) groups.push([]);
-  groups.forEach((charts, gi) => {
-    const slide = pptx.addSlide();
-    heading(slide, gi ? `${s.title} (continued)` : s.title, gi ? null : s.note);
-    let top = 1.4;
-    if (!gi) top = kpiRows(pptx, slide, s.kpis, M, top, W - 2 * M) + 0.05;
-    const bottom = H - 0.6;
-    const side = !gi && s.bullets.length ? 3.9 : 0;
-    const area = W - 2 * M - (side ? side + 0.35 : 0);
-    if (side) {
-      slide.addText('What changed', { x: W - M - side, y: top, w: side, h: 0.32, fontFace: FONT, fontSize: 12, bold: true, color: INK });
-      bullets(slide, s.bullets.map((b) => b.text), W - M - side, top + 0.38, side, bottom - top - 0.38, 12);
-    }
-    if (charts.length && bottom - top > 1.4) {
-      const gap = 0.35, cw = (area - gap * (charts.length - 1)) / charts.length;
-      charts.forEach((c, i) => chart(pptx, slide, c, tz, M + i * (cw + gap), top, cw, bottom - top));
-    }
-    footer(slide, d);
-  });
+
+  text(b: Box, content: string | Run[], o: TextOpts): void {
+    const body = typeof content === 'string' ? content : content.map((r) => ({ text: r.text, options: { ...(r.color ? { color: r.color } : {}), ...(r.bold != null ? { bold: r.bold } : {}) } }));
+    this.s.addText(body, { ...b, fontFace: FONT, fontSize: o.size, color: o.color, bold: o.bold, align: o.align, valign: o.valign ?? 'middle' });
+  }
+
+  bullets(b: Box, items: string[], o: TextOpts & { indent: number; space: number }): void {
+    if (!items.length) return;
+    this.s.addText(items.map((t, i) => ({ text: t, options: { bullet: { indent: o.indent }, breakLine: i < items.length - 1, paraSpaceAfter: o.space } })), {
+      ...b, fontFace: FONT, fontSize: o.size, color: o.color, valign: o.valign ?? 'top',
+    });
+  }
+
+  shape(b: Box, o: ShapeOpts): void {
+    const type = o.ellipse ? this.pptx.ShapeType.ellipse : o.radius ? this.pptx.ShapeType.roundRect : this.pptx.ShapeType.rect;
+    this.s.addShape(type, {
+      ...b, fill: { color: o.fill },
+      line: o.line ? { color: o.line, width: o.lineWidth ?? 0.75 } : { type: 'none' },
+      ...(o.radius && !o.ellipse ? { rectRadius: o.radius } : {}),
+      ...(o.shadow ? { shadow: { type: 'outer', blur: o.shadow.blur, offset: o.shadow.offset, angle: o.shadow.angle, color: o.shadow.color, opacity: o.shadow.opacity } } : {}),
+    });
+  }
+
+  image(b: Box, img: SlideImage, o: { radius?: number; alt: string }): void {
+    const c = coverCrop(img, b);
+    const adj = o.radius ? Math.round((o.radius / Math.min(b.w, b.h)) * 100000) : 0;
+    this.s.addImage({
+      data: img.data, x: b.x, y: b.y, w: c.w, h: c.h, altText: o.alt,
+      sizing: { type: 'crop', x: c.x, y: 0, w: b.w, h: b.h },
+      ...(adj ? { objectName: `${ROUND}${adj}` } : {}),
+    });
+  }
+
+  chart(b: Box, c: SummaryChart, tz: string): void {
+    if (c.kind === 'line') lineChart(this.pptx, this.s, c, tz, b);
+    else barChart(this.pptx, this.s, c, b);
+  }
 }
 
-/** The .pptx file. Pure code (pptxgenjs in Node or a browser): copied verbatim to the dashboard for mock mode. */
+/** The .pptx file. Pure code (pptxgenjs and JSZip, in Node or a browser): copied verbatim to the dashboard for mock mode. */
 export async function buildDeck(d: DeckInput): Promise<Uint8Array> {
   const pptx = new PptxGenJS();
   pptx.layout = 'LAYOUT_WIDE';
   pptx.title = `${d.summaryName}: ${d.projectName}`;
   pptx.company = d.projectName;
   pptx.author = 'WGO';
-  const r = d.report;
+  const surface = new PptxSurface(pptx);
+  drawDeck(surface, d);
+  const written = (await pptx.write({ outputType: 'arraybuffer' })) as ArrayBuffer;
 
-  // title
-  const title = pptx.addSlide();
-  title.addText(d.projectName, { x: M, y: 2.2, w: W - 2 * M, h: 0.45, fontFace: FONT, fontSize: 16, color: MUTED });
-  title.addText(d.summaryName, { x: M, y: 2.65, w: W - 2 * M, h: 1, fontFace: FONT, fontSize: 40, bold: true, color: INK });
-  title.addShape(pptx.ShapeType.rect, { x: M, y: 3.75, w: 0.9, h: 0.06, fill: { color: ACCENT }, line: { color: ACCENT, width: 0 } });
-  title.addText(`${periodLabel(r.period, r.tz)}, compared with ${periodLabel(r.previous, r.tz)}`, { x: M, y: 3.95, w: W - 2 * M, h: 0.45, fontFace: FONT, fontSize: 16, color: INK });
-  title.addText(`Generated ${new Intl.DateTimeFormat('en-GB', { timeZone: r.tz, dateStyle: 'long' }).format(new Date(r.generatedAt))} by WGO`, {
-    x: M, y: H - 0.9, w: W - 2 * M, h: 0.35, fontFace: FONT, fontSize: 11, color: FAINT,
-  });
-
-  // highlights and headline KPIs
-  const ok = r.sections.filter((s) => s.status === 'ok');
-  const headline = ok.flatMap((s) => s.kpis.filter((k) => k.value != null).slice(0, 2)).slice(0, 6);
-  if (r.highlights.length || headline.length) {
-    const slide = pptx.addSlide();
-    heading(slide, 'Highlights', null);
-    const side = r.highlights.length ? 5.2 : 0;
-    if (side) bullets(slide, r.highlights.map((h) => h.text), M, 1.35, side, H - 2.1, 15);
-    const gx = side ? M + side + 0.4 : M, gw = W - M - gx;
-    const cols = headline.length > 4 || !side ? 3 : 2, gap = 0.2, th = 1.45;
-    const tw = (gw - gap * (cols - 1)) / cols;
-    headline.forEach((k, i) => kpiTile(pptx, slide, k, gx + (i % cols) * (tw + gap), 1.4 + Math.floor(i / cols) * (th + gap), tw, th));
-    footer(slide, d);
+  const zip = await JSZip.loadAsync(written);
+  let patched = false;
+  for (const f of Object.keys(zip.files).filter((x) => /^ppt\/slides\/slide\d+\.xml$/.test(x))) {
+    const n = Number(/slide(\d+)\.xml$/.exec(f)![1]);
+    const xml = await zip.file(f)!.async('string');
+    const g = surface.gradients.get(n);
+    let out = g ? xml.replace(/<p:bg>[\s\S]*?<\/p:bg>/, `<p:bg><p:bgPr>${gradFill(g)}<a:effectLst/></p:bgPr></p:bg>`) : xml;
+    out = out.replace(new RegExp(`name="${ROUND}(\\d+)"([\\s\\S]*?)<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>`, 'g'),
+      (_m, adj: string, between: string) => `name="Screen"${between}<a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val ${adj}"/></a:avLst></a:prstGeom>`);
+    if (out !== xml) { zip.file(f, out); patched = true; }
   }
-
-  for (const s of r.sections) sectionSlides(pptx, d, s);
-  return new Uint8Array((await pptx.write({ outputType: 'arraybuffer' })) as ArrayBuffer);
+  if (!patched) return new Uint8Array(written);
+  return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE', mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' });
 }

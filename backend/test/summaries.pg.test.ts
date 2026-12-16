@@ -206,6 +206,11 @@ d('executive summaries (PostgreSQL)', async () => {
     expect(deck.body.filename).toMatch(/^acme-weekly-\d{4}-\d{2}-\d{2}\.pptx$/);
     const zip = await JSZip.loadAsync(Buffer.from(deck.body.content!, 'base64'));
     expect(Object.keys(zip.files).some((f) => f.startsWith('ppt/charts/'))).toBe(true);
+
+    // the PDF needs Chromium: SummaryFunction, or locally CHROME_PATH (neither here)
+    const pdf = await call<{ error: string }>('POST', `/api/projects/${pid}/summaries/${summary.id}/runs/${run.id}/pdf`, undefined, MEMBER);
+    expect(pdf.status).toBe(501);
+    expect((await call('POST', `/api/projects/${pid}/summaries/${summary.id}/runs/nope/pdf`, undefined, MEMBER)).status).toBe(404);
   });
 
   it('runs on its schedule once per slot, and emails the recipients who are still members', async () => {
@@ -234,6 +239,7 @@ d('executive summaries (PostgreSQL)', async () => {
     expect(mail[0].text).toContain('Daily executive summary for Acme');
     expect(mail[0].text).toContain('Pageviews: 7 ▲ +250%');
     expect(mail[0].text).toContain(`https://wgo.example.com/#/p/${pid}/summaries/${summary.id}?run=${scheduled.id}&download=pptx`);
+    expect(mail[0].text).toContain(`Download the PDF: https://wgo.example.com/#/p/${pid}/summaries/${summary.id}?run=${scheduled.id}&download=pdf`);
     delete process.env.EMAIL_FROM;
   });
 

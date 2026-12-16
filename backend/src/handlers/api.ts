@@ -30,7 +30,7 @@ import * as GH from '../lib/github';
 import * as CTX from '../lib/companyContext';
 import * as DB from '../lib/dashboards';
 import * as SUM from '../lib/summaries';
-import { summaryDeck } from '../lib/summaries/deck';
+import { summaryDeck, summaryPdf } from '../lib/summaries/deck';
 import * as G from '../lib/goals';
 import * as GF from '../lib/funnel';
 import * as K from '../lib/kiosks';
@@ -339,6 +339,7 @@ async function route(method: string, parts: string[], q: Q, email: string, event
     if (id && action === 'runs' && !runId && method === 'POST') return SUM.startRun(pid, id, email, 'manual');
     if (id && action === 'runs' && runId && !what && method === 'GET') return SUM.getRun(pid, id, runId);
     if (id && action === 'runs' && runId && what === 'pptx' && method === 'POST') return summaryDeck(project, id, runId);
+    if (id && action === 'runs' && runId && what === 'pdf' && method === 'POST') return summaryPdf(project, id, runId);
     throw new HttpError(405, 'Method not allowed');
   }
 
