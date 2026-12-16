@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { FLOW_OTHER, type FlowLink, type FlowNode, type FlowsResponse } from '../api/contract';
 import { clickLabel } from '../lib/events';
 import { cn, fmtNum } from '../lib/format';
@@ -12,6 +12,7 @@ const PAD_T = 28; // step headings
 const MIN_H = 2;
 const COL_MIN = 210; // narrower than this per step, the chart scrolls sideways
 const LINE = 14;
+const TWEEN_MS = 450;
 
 export interface LaidNode extends FlowNode { id: string; x: number; y: number; h: number; exitH: number; room: number }
 export interface LaidLink extends FlowLink { id: string; src: string; dst: string; x0: number; x1: number; sy: number; ty: number; h: number }
@@ -64,6 +65,45 @@ function band(l: LaidLink): string {
   return `M${l.x0},${l.sy} C${m},${l.sy} ${m},${l.ty} ${l.x1},${l.ty} L${l.x1},${l.ty + l.h} C${m},${l.ty + l.h} ${m},${l.sy + l.h} ${l.x0},${l.sy + l.h} Z`;
 }
 
+type Laid = { nodes: LaidNode[]; links: LaidLink[] };
+const mix = (a: number, b: number, e: number) => a + (b - a) * e;
+
+/**
+ * The layout as drawn: when the data changes (a refresh, or a demo replay's window moving every few seconds) the nodes
+ * and bands move from where they were to where they go instead of jumping there, new ones grow from nothing, and one
+ * that's interrupted carries on from where it is. Without motion (prefers-reduced-motion) it's the new layout at once.
+ */
+function useTweened(target: Laid): Laid {
+  const [, redraw] = useState(0);
+  const shown = useRef(target);
+  useEffect(() => {
+    const from = shown.current;
+    if (from === target) return;
+    if (!from.nodes.length || matchMedia('(prefers-reduced-motion: reduce)').matches) { shown.current = target; redraw((x) => x + 1); return; }
+    const fn = new Map(from.nodes.map((n) => [n.id, n])), fl = new Map(from.links.map((l) => [l.id, l]));
+    const t0 = performance.now();
+    let raf = 0;
+    const tick = () => {
+      const p = Math.min(1, (performance.now() - t0) / TWEEN_MS), e = 1 - (1 - p) ** 3;
+      shown.current = p >= 1 ? target : {
+        nodes: target.nodes.map((n) => {
+          const a = fn.get(n.id);
+          return { ...n, x: mix(a?.x ?? n.x, n.x, e), y: mix(a?.y ?? n.y, n.y, e), h: mix(a?.h ?? 0, n.h, e), exitH: mix(a?.exitH ?? 0, n.exitH, e) };
+        }),
+        links: target.links.map((l) => {
+          const a = fl.get(l.id);
+          return { ...l, x0: mix(a?.x0 ?? l.x0, l.x0, e), x1: mix(a?.x1 ?? l.x1, l.x1, e), sy: mix(a?.sy ?? l.sy, l.sy, e), ty: mix(a?.ty ?? l.ty, l.ty, e), h: mix(a?.h ?? 0, l.h, e) };
+        }),
+      };
+      redraw((x) => x + 1);
+      if (p < 1) raf = requestAnimationFrame(tick);
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [target]);
+  return shown.current;
+}
+
 /** What to call a node: the page path, or a click target's alias / text / short selector. */
 export function flowNodeName(n: Pick<FlowNode, 'key' | 'kind' | 'label'>): string {
   return n.kind === 'click' ? clickLabel({ alias: n.label ?? null, trackName: null, elementText: null, selector: n.key }) : n.key;
@@ -91,7 +131,9 @@ export function FlowChart({ data, highlightErrors, panel }: {
   const maxNodes = Math.max(1, ...Array.from({ length: data.steps }, (_, i) => data.nodes.filter((n) => n.step === i).length));
   const height = PAD_T + Math.max(300, maxNodes * 62);
   const width = Math.max(w, data.steps * COL_MIN);
-  const { nodes, links, span } = useMemo(() => layoutFlows(data, width, height), [data, width, height]);
+  const laid = useMemo(() => layoutFlows(data, width, height), [data, width, height]);
+  const { span } = laid;
+  const { nodes, links } = useTweened(laid);
   const [hover, setHover] = useState<Hover | null>(null);
   const [selected, setSelected] = useState<LaidNode | null>(null);
   const anchor = useRef<HTMLDivElement>(null);

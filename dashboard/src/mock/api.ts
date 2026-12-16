@@ -808,7 +808,8 @@ const newKioskToken = () => 'ks_' + Array.from(crypto.getRandomValues(new Uint8A
 
 /**
  * Instant Demo in mock mode: open #/demo/ks_dddd…dddd. The run advances with the time since the first request:
- * queued for 4 seconds, browsing for 36, then done. A token of e's is an expired demo (401).
+ * queued for 4 seconds, browsing for 36, then done. A token of e's is an expired demo (401). With ?mock_demo_replay, the
+ * done run is a shared replay.
  */
 export const MOCK_DEMO_TOKEN = 'ks_' + 'd'.repeat(40);
 export const MOCK_DEMO_EXPIRED_TOKEN = 'ks_' + 'e'.repeat(40);
@@ -846,7 +847,8 @@ function mockDemoState(pid: string, name: string): DemoState {
     visitors, feed: feed.slice(-40), pages, interactions: pages * 2,
     links: { realTracking: 'https://wgo-analytics.com/', selfHost: 'https://github.com/ljacobsson/wgo', getStarted: 'https://wgo-analytics.com/#install' },
     published: null,
-    replay: false,
+    // ?mock_demo_replay: a shared replay of the finished run (its stage, ReplayStage)
+    replay: status === 'done' && new URLSearchParams(location.search).has('mock_demo_replay'),
     shared: null,
   };
 }
