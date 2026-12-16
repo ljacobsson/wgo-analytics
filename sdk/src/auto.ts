@@ -42,6 +42,7 @@ function fromScript(s: HTMLScriptElement | null): Config | null {
     autoIdentify: flag(d.autoIdentify),
     record: bool(d.record),
     surveys: bool(d.surveys),
+    flags: bool(d.flags),
     autocapture: autocapture(d.autocapture),
     sampleRate: num(d.sampleRate),
     sessionTimeout: num(d.sessionTimeout),

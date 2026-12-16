@@ -51,7 +51,7 @@ export function TimeChart({ times, series, mode, height = 260, format = compact,
   const yTicks: number[] = []; for (let v = 0; v <= yMax + 1e-9; v += step) yTicks.push(v);
   const xTickIdx = useMemo(() => {
     const c = Math.max(2, Math.min(7, Math.floor(pw / 110)));
-    return Array.from({ length: c }, (_, k) => Math.round((k / (c - 1)) * (n - 1)));
+    return [...new Set(Array.from({ length: c }, (_, k) => Math.round((k / (c - 1)) * (n - 1))))]; // fewer points than ticks: each once
   }, [pw, n]);
 
   const onMove = (e: React.MouseEvent<SVGSVGElement>) => {

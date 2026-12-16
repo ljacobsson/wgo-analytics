@@ -26,6 +26,8 @@ export const PAGES: PageDef[] = [
   { id: 'company-context', label: 'Company context', group: 'Conversion', key: '', icon: 'company-context' },
   { id: 'retention', label: 'Retention', group: 'Conversion', key: 'b', icon: 'retention' },
   { id: 'surveys', label: 'Surveys', group: 'Conversion', key: 'y', icon: 'surveys' },
+  { id: 'experiments', label: 'Experiments', group: 'Conversion', key: '', icon: 'experiments' },
+  { id: 'flags', label: 'Feature flags', group: 'Conversion', key: '', icon: 'flags' },
   { id: 'site-review', label: 'Site review', group: 'Conversion', key: 'w', icon: 'site-review' },
   { id: 'errors', label: 'Errors', group: 'Reliability', key: 'e', icon: 'errors' },
   { id: 'network', label: 'Network', group: 'Reliability', key: 'n', icon: 'network' },

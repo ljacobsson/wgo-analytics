@@ -243,6 +243,15 @@ Resources:
       Description: WGO key for hashing the subjects of GDPR requests
       GenerateSecretString: { PasswordLength: 64, ExcludePunctuation: true }
 
+  # key that signs the visual editor links of feature flags and experiments (lib/flags.ts), read as
+  # <stack>/flag-editor-key (SECRET_PREFIX): the API mints them, FlagsFunction checks them
+  FlagEditorKeySecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub '${AWS::StackName}/flag-editor-key'
+      Description: WGO key for signing the visual editor links of feature flags
+      GenerateSecretString: { PasswordLength: 64, ExcludePunctuation: true }
+
   # DuckDB (bindings + httpfs) for the functions that query raw data; built by layers/duckdb/Makefile
   DuckDbLayer:
     Type: AWS::Serverless::LayerVersion
@@ -998,6 +1007,45 @@ Resources:
         Sourcemap: true
         External: [pg-native, '@duckdb/node-api']
         EntryPoints: [src/handlers/surveys.ts]
+
+  # Feature flags and experiments, for the browser SDK: GET /flags/config lists the active ones (write-key auth, like
+  # /ingest); the visual editor on the site reads and saves one flag with a signed token (/editor/*). src/lib/flags.ts.
+  FlagsFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ./
+      Handler: flags.handler
+      MemorySize: 512
+      Timeout: 10
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: dsql:DbConnectAdmin
+              Resource: !GetAtt DsqlCluster.ResourceArn
+            - Effect: Allow
+              Action: secretsmanager:GetSecretValue
+              Resource: !Ref FlagEditorKeySecret
+      Events:
+        FlagsConfig:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Path: /flags/config, Method: GET }
+        EditorFlagGet:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Path: /editor/flag, Method: GET }
+        EditorFlagSave:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Path: /editor/flag, Method: POST }
+        EditorAttributes:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Path: /editor/attributes, Method: POST }
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: es2022
+        Sourcemap: true
+        External: [pg-native, '@duckdb/node-api']
+        EntryPoints: [src/handlers/flags.ts]
 
   # Source map uploads from CI: POST /sourcemaps/upload-url answers with a presigned S3 PUT. Authenticated in the
   # function by the project's upload key (header x-wgo-upload-key), so no Cognito authorizer.
@@ -1966,7 +2014,7 @@ Resources:
       SchemaVersion: !Ref SchemaVersion
       # turning Workspaces on re-runs the migration, which moves existing projects into workspaces
       Workspaces: !Ref Workspaces
-      SchemaHash: '2026-12-16-3' # bump when src/lib/schema.ts changes
+      SchemaHash: '2026-12-16-4' # bump when src/lib/schema.ts changes
 
   # ---------------------------------------------------------------- dashboard + SDK hosting
   WebBucket:
@@ -2030,6 +2078,23 @@ Resources:
           CookiesConfig: { CookieBehavior: none }
           QueryStringsConfig: { QueryStringBehavior: whitelist, QueryStrings: [k] }
           HeadersConfig: { HeaderBehavior: whitelist, Headers: [Origin] }
+
+  # GET /flags/config (feature flags, wgo-flags.js) like the replay config, plus the visitor's country: the response
+  # carries it for country rules, so each country gets its own cached copy
+  FlagsConfigCachePolicy:
+    Type: AWS::CloudFront::CachePolicy
+    Properties:
+      CachePolicyConfig:
+        Name: !Sub '${AWS::StackName}-flags-config'
+        DefaultTTL: 60
+        MinTTL: 0
+        MaxTTL: 300
+        ParametersInCacheKeyAndForwardedToOrigin:
+          EnableAcceptEncodingGzip: true
+          EnableAcceptEncodingBrotli: true
+          CookiesConfig: { CookieBehavior: none }
+          QueryStringsConfig: { QueryStringBehavior: whitelist, QueryStrings: [k] }
+          HeadersConfig: { HeaderBehavior: whitelist, Headers: [Origin, CloudFront-Viewer-Country] }
 
   # Recorded sites' fonts for the recording player (GET /replay/font?u=…): a font at a URL doesn't change, so the edge
   # keeps each for a day (failures for 5 minutes, as the function says). Origin is in the key so API Gateway sees it
@@ -2221,6 +2286,23 @@ Resources:
             CachePolicyId: !FindInMap [CloudFront, Managed, CachingDisabled]
             OriginRequestPolicyId: !Ref IngestOriginRequestPolicy
             Compress: false
+          # feature flags (wgo-flags.js): cached per write key, Origin and country; the visual editor (wgo-editor.js): never
+          - PathPattern: /flags/config
+            TargetOriginId: api
+            ViewerProtocolPolicy: https-only
+            AllowedMethods: [GET, HEAD, OPTIONS]
+            CachedMethods: [GET, HEAD]
+            CachePolicyId: !Ref FlagsConfigCachePolicy
+            OriginRequestPolicyId: !Ref IngestOriginRequestPolicy
+            Compress: true
+          - PathPattern: /editor/*
+            TargetOriginId: api
+            ViewerProtocolPolicy: https-only
+            AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
+            CachedMethods: [GET, HEAD]
+            CachePolicyId: !FindInMap [CloudFront, Managed, CachingDisabled]
+            OriginRequestPolicyId: !Ref IngestOriginRequestPolicy
+            Compress: true
           # source map uploads (CI): the upload key header must reach the function
           - PathPattern: /sourcemaps/*
             TargetOriginId: api

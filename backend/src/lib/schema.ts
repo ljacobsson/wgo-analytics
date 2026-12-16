@@ -1536,4 +1536,40 @@ export const SCHEMA_STATEMENTS: string[] = [
      PRIMARY KEY (project_id, id)
    )`,
   `CREATE INDEX ASYNC IF NOT EXISTS summary_runs_summary_idx ON summary_runs (project_id, summary_id, created_at)`,
+  // feature flags and experiments the browser SDK applies to the project's site (lib/flags.ts): kind 'flag' |
+  // 'experiment'; variants, rules, audience, pages and goals are the FlagInput JSON; `salt` hashes private rule values
+  // in the public config
+  `CREATE TABLE IF NOT EXISTS flags (
+     project_id uuid NOT NULL,
+     id uuid NOT NULL,
+     key text NOT NULL,
+     kind text NOT NULL,
+     name text NOT NULL,
+     description text,
+     status text NOT NULL,
+     pages jsonb NOT NULL,
+     variants jsonb NOT NULL,
+     rules jsonb NOT NULL,
+     audience jsonb NOT NULL,
+     unit text NOT NULL,
+     goals jsonb NOT NULL,
+     winner text,
+     salt text NOT NULL,
+     started_at timestamptz,
+     ended_at timestamptz,
+     created_by text NOT NULL,
+     updated_by text NOT NULL,
+     created_at timestamptz NOT NULL DEFAULT now(),
+     updated_at timestamptz NOT NULL DEFAULT now(),
+     PRIMARY KEY (project_id, id)
+   )`,
+  `CREATE UNIQUE INDEX ASYNC IF NOT EXISTS flags_key_idx ON flags (project_id, key)`,
+  // attribute names (jwt.email, header.x-tenant) the visual editor saw on the site, for the rule builder's autocomplete;
+  // never their values
+  `CREATE TABLE IF NOT EXISTS flag_attributes (
+     project_id uuid NOT NULL,
+     name text NOT NULL,
+     last_seen timestamptz NOT NULL,
+     PRIMARY KEY (project_id, name)
+   )`,
 ];

@@ -30,6 +30,15 @@ export const MCP_TOOLS: Array<{ group: string; tools: Array<[string, string]> }>
     ],
   },
   {
+    group: 'Feature flags and experiments',
+    tools: [
+      ['list_flags', 'Feature flags on the site'], ['create_flag', 'Show or hide parts of the site'], ['update_flag', 'Change or turn on a flag'],
+      ['delete_flag', 'Remove a flag'], ['flag_usage', 'Who got it, and errors on vs off'], ['flag_editor_link', 'Open the visual editor'],
+      ['list_experiments', 'A/B tests'], ['create_experiment', 'Define an A/B test'], ['update_experiment', 'Change or start a test'],
+      ['delete_experiment', 'Remove a test'], ['experiment_results', 'Uplift, significance and guardrails'], ['ship_experiment', 'End a test and keep a variant'],
+    ],
+  },
+  {
     group: 'Triggers',
     tools: [
       ['list_triggers', 'Alerts and where they go'], ['preview_trigger', 'Check a threshold before saving'], ['create_trigger', 'Alert to a webhook or Slack'],

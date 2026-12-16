@@ -15,6 +15,11 @@ import { campaignOf } from './campaign'
 
 /** A request this soon after a click counts as caused by it (see traceparent). */
 const CAUSE_MS = 1500
+/** localStorage: the project had feature flags on the last page (wgo-flags.js then loads before the config is back) */
+const FF = 'wgo:ff'
+/** The opt-in anti-flicker snippet hides the page with this class until the flags are applied (sdk/src/flags). */
+// only when it's there: a needless class mutation would look like the page reacting to a click (dead clicks)
+const unhide = () => { try { const c = document.documentElement.classList; if (c.contains('wgo-af')) c.remove('wgo-af') } catch { /* no DOM */ } }
 
 function resolve(c: Config): ResolvedConfig {
   const a = c.autocapture || {}
@@ -46,6 +51,7 @@ function resolve(c: Config): ResolvedConfig {
     autoIdentify: c.autoIdentify ?? false,
     record: c.record ?? true,
     surveys: c.surveys ?? true,
+    flags: c.flags ?? true,
   }
 }
 
@@ -72,6 +78,13 @@ export class Client {
   /** @internal the survey WGO.showSurvey() asked for while wgo-surveys.js was loading */
   want?: string
   private svLoading = false
+  /** @internal request headers the page set on its own requests (lower-cased names), for flag targeting (sdk/src/flags) */
+  hd: Record<string, string> = {}
+  /** @internal the last bearer token the page sent */
+  tok?: string
+  /** @internal set by wgo-flags.js: re-evaluate when a header or token shows up */
+  onHd?: () => void
+  private loaded: Record<string, 1> = {}
   /** what the page's requests are attributed to (see traceparent): this page's pageview id, and the last click's id and time */
   private pv?: string
   private ck?: [string, number]
@@ -109,6 +122,7 @@ export class Client {
       log,
     }
     if (cfg.autoIdentify) hooks.onAuth = (v) => this.fromHeader(v)
+    if (cfg.flags) hooks.onHeader = (n, v) => this.header(n, v)
     this.errors = new ErrorReporter(hooks)
 
     this.transport.restore()
@@ -119,7 +133,7 @@ export class Client {
     }
     start(ac.clicks, () => startClicks(hooks))
     start(ac.errors, () => this.errors.listen())
-    start(ac.http || cfg.autoIdentify || cfg.tracePropagation, () => startHttp(hooks, ac.http))
+    start(ac.http || cfg.autoIdentify || cfg.tracePropagation || cfg.flags, () => startHttp(hooks, ac.http))
     if (cfg.autoIdentify) {
       this.scan()
       // another tab logged in or out
@@ -129,7 +143,8 @@ export class Client {
     start(ac.pageviews, () => startPageviews(hooks))
 
     if (cfg.surveys) this.ev = []
-    if (cfg.record || cfg.surveys) this.config()
+    if (cfg.flags) this.flagsEarly()
+    if (cfg.record || cfg.surveys || cfg.flags) this.config()
 
     const hide = () => this.transport.flushBeacon()
     this.stops.push(
@@ -150,18 +165,56 @@ export class Client {
     fetch(`${ep}/replay/config?k=${encodeURIComponent(k)}`)
       .then((r) => (r.ok ? r.json() : null))
       .then((c: ReplayConfig | null) => {
-        if (!c || this.stopped) return
+        if (!c || this.stopped) return unhide()
         if (c.sv && this.cfg.surveys) this.surveys()
         else this.ev = undefined
+        if (this.cfg.flags) {
+          if (!this.cfg.cookieless) c.ff ? ls.set(FF, '1') : ls.del(FF)
+          if (c.ff) this.load('wgo-flags.js')
+          else if (!this.loaded['wgo-flags.js']) unhide()
+        }
         const s = this.session.touch()
         if (!this.cfg.record || !c.on || !s.sampled || !(c.trg?.length || unit(s.id) < (c.rate ?? 0))) return
         this.rc = c // the recorder picks up the rest from this client (`__wgo.client`, see replay/index.ts)
         this.load('wgo-replay.js')
       })
-      .catch(() => { /* no recording, no surveys */ })
+      .catch(unhide) // no recording, surveys or flags
   }
 
-  private load(file: string): void {
+  /**
+   * Feature flags before the config is back: a page that had flags last time loads wgo-flags.js at once (it applies
+   * its cached rules before the page paints, see sdk/src/flags). A link from the dashboard carries a visual editor
+   * token (#wgo-editor=…) or a variant to preview (#wgo-preview=key:variant): kept for the tab, removed from the URL.
+   */
+  private flagsEarly(): void {
+    const m = /[#?&]wgo-(editor|preview)=([^&]*)/.exec(location.hash)
+    const ss = (k: string, v?: string) => { try { return v === undefined ? sessionStorage.getItem(k) : (sessionStorage.setItem(k, v), v) } catch { return null } }
+    if (m) {
+      ss('wgo:' + m[1], decodeURIComponent(m[2]))
+      try { history.replaceState(history.state, '', location.href.replace(/[?&]?wgo-(editor|preview)=[^&]*/, '').replace(/#$/, '')) } catch { /* sandboxed */ }
+    }
+    const ed = ss('wgo:editor')
+    if (ed) this.load('wgo-editor.js')
+    if (ed || ss('wgo:preview') || (!this.cfg.cookieless && ls.get(FF))) this.load('wgo-flags.js')
+  }
+
+  /** A header the page sent: kept for flag targeting (Authorization as the bearer token). */
+  private header(n: string, v: string): void {
+    if (n === 'authorization') {
+      const t = bearer(v)
+      if (!t || t === this.tok) return
+      this.tok = t
+    } else {
+      if (n === 'traceparent' || this.hd[n] === v || (!(n in this.hd) && Object.keys(this.hd).length >= 40)) return
+      this.hd[n] = v.slice(0, 500)
+    }
+    this.onHd?.()
+  }
+
+  /** @internal loads one of the SDK's scripts from next to wgo.js, once */
+  load(file: string): void {
+    if (this.loaded[file]) return
+    this.loaded[file] = 1
     const el = document.createElement('script')
     el.src = `${this.cfg.endpoint}/sdk/v1/${file}`
     el.async = true
@@ -287,9 +340,10 @@ export class Client {
   stop(): void {
     this.stopped = true
     this.subs = []
-    const g = (globalThis as { __wgo?: { rs?: () => void; ss?: () => void } }).__wgo
+    const g = (globalThis as { __wgo?: { rs?: () => void; ss?: () => void; fs?: () => void } }).__wgo
     try { g?.rs?.() } catch { /* ignore */ }
     try { g?.ss?.() } catch { /* ignore */ }
+    try { g?.fs?.() } catch { /* ignore */ }
     this.stops.forEach((s) => { try { s() } catch { /* ignore */ } })
     this.stops = []
     this.transport.destroy()

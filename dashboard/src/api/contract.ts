@@ -4677,3 +4677,173 @@ export interface ExecutiveSummaryNotice {
   highlights: string[]; // up to 5
   error: string | null;
 }
+
+// ---------- feature flags and experiments (A/B tests) ----------
+// Both change the project's site with no code: the browser SDK (wgo-flags.js) fetches the active ones from
+// GET /flags/config?k=<write key>, decides per visitor which variant applies (rules on the request: URL, device,
+// country, JWT claims, request headers, cookies, storage) and applies that variant's changes to the page (hide an
+// element, change its text, ...). Changes are picked on the live site with the visual editor (wgo-editor.js), opened
+// from the dashboard with a short-lived token. See backend/src/lib/flags.ts and flagStats.ts.
+//
+// A flag has the variants `off` and `on`: its rules are tried in order, the first whose conditions match serves `on`
+// to `rollout` % of those visitors (the others get `off`); no matching rule: `off`. An experiment has 2-5 variants
+// (the first is the control) with weights summing to 100: visitors matching its audience (and within its traffic %)
+// get a variant by weight, or the one a matching rule pins. Assignments are sticky per browser.
+//
+// The SDK sends a custom event once per session when a visitor was exposed (the page matched and an element the
+// changes target was on it): `feature_flag` {flag_id, flag_key, value, rule} and `experiment_exposure`
+// {experiment_id, experiment_key, variant}. Usage and results are computed from them (raw events: ranges older than the
+// project's retention come out short).
+//
+// GET    /api/projects/{pid}/flags[?kind=flag|experiment]   -> Flag[]   (newest first)
+// POST   /api/projects/{pid}/flags   FlagInput              -> Flag
+// GET    /api/projects/{pid}/flags/{id}                     -> Flag
+// PATCH  /api/projects/{pid}/flags/{id}  Partial<FlagInput> -> Flag
+// DELETE /api/projects/{pid}/flags/{id}                     -> { ok: true }
+// GET    /api/projects/{pid}/flags/{id}/usage?from&to       -> FlagUsage          (flags)
+// GET    /api/projects/{pid}/flags/{id}/results?from&to[&mde] -> ExperimentResults (experiments)
+// POST   /api/projects/{pid}/flags/{id}/editor  { url? }    -> FlagEditorLink     (a link that opens the visual editor)
+// POST   /api/projects/{pid}/flags/{id}/ship  { variant }   -> Flag  (experiments: serve that variant to everyone, completed)
+// GET    /api/projects/{pid}/flag-attributes                -> FlagAttribute[]  (names the visual editor saw, for autocomplete)
+export type FlagKind = 'flag' | 'experiment';
+// draft: not on the site (the visual editor previews it); active: on the site; paused: off for everyone;
+// completed (experiments): ended; with a `winner` that variant is served to the whole audience, else nothing
+export type FlagStatus = 'draft' | 'active' | 'paused' | 'completed';
+export type FlagOp = FilterOp
+  | 'in' | 'not_in' // one of `values` (exact)
+  | 'regex' // JavaScript regular expression, case-insensitive
+  | 'semver_gt' | 'semver_gte' | 'semver_lt' | 'semver_lte'; // 1.2.10 > 1.2.9
+// Fields the SDK knows about the visitor. Besides these: jwt.<claim path> (e.g. jwt.email, jwt.cognito:groups,
+// jwt.org.id: claims of the JWT the app keeps in storage, a readable cookie or sends as Authorization), header.<name>
+// (request headers the page sends to its APIs), cookie.<name>, storage.<key> (localStorage / sessionStorage),
+// query.<name> (the page URL's query parameter). eq / neq / in / not_in on jwt., header., cookie. and storage. compare
+// trimmed, lower-cased values, and the site gets them hashed: the values aren't readable in the public config.
+export const FLAG_FIELDS = [
+  'url', 'path', 'referrer', 'utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content',
+  'device', 'browser', 'os', 'language', 'timezone', 'screenWidth', 'country',
+  'userId', 'newVisitor', 'release', 'environment',
+] as const;
+export const FLAG_FIELD_PREFIXES = ['jwt.', 'header.', 'cookie.', 'storage.', 'query.'] as const;
+export interface FlagCondition {
+  field: string;
+  op: FlagOp;
+  value?: string; // most ops
+  values?: string[]; // in / not_in: up to 1,000
+}
+export type FlagChangeType = 'hide' | 'show' | 'text' | 'html' | 'attr' | 'style' | 'class' | 'css' | 'redirect';
+export interface FlagChange {
+  id: string; // stable within the flag
+  type: FlagChangeType;
+  selector?: string; // CSS selector of the elements changed; every type but css and redirect
+  // text: the new text; html: the markup (scripts and event handlers are removed); attr: the attribute's value;
+  // style: CSS declarations ("color: red; font-weight: 600"); class: class names; css: a style sheet;
+  // redirect: the URL to go to instead (same site; the page's query string is kept)
+  value?: string;
+  name?: string; // attr: the attribute (href, src, alt, ...; not on* handlers)
+  position?: 'replace' | 'before' | 'after' | 'prepend' | 'append'; // html: where the markup goes (default replace)
+  remove?: boolean; // class: remove the classes instead of adding them
+  pages?: string[]; // path globs this change is limited to; [] = every page of the flag
+}
+export interface FlagVariant {
+  key: string; // flags: 'off' | 'on'; experiments: 1-40 of [a-z0-9_-], the first is the control
+  name?: string;
+  weight: number; // experiments: % of the audience (all weights sum to 100); flags: 0
+  changes: FlagChange[]; // up to 50
+}
+export interface FlagRule {
+  conditions: FlagCondition[]; // all must match; [] = everyone
+  rollout: number; // 0-100: share of the matching visitors it applies to
+  variant?: string; // experiments: the variant this rule pins (the rest still get one by weight)
+}
+export interface FlagGoals {
+  primary: string | null; // goal id: the conversion the experiment is decided on
+  secondary: string[]; // goal ids, up to 5
+  value?: { goal: string; field: string } | null; // a numeric props.<path> of the goal's events, e.g. the order total
+}
+export interface FlagInput {
+  kind: FlagKind;
+  key: string; // 1-60 of [a-z0-9_-], unique in the project
+  name: string; // 1-120 characters
+  description?: string;
+  status: FlagStatus;
+  pages: string[]; // path globs where it applies; [] = every page
+  variants: FlagVariant[];
+  rules: FlagRule[]; // up to 20
+  audience: { conditions: FlagCondition[]; traffic: number }; // experiments: who takes part (traffic: 0-100 %)
+  unit: 'visitor' | 'user'; // bucket by browser, or by the user id (from the JWT or identify; others don't take part)
+  goals: FlagGoals; // experiments
+  winner?: string | null; // completed experiments
+}
+export interface Flag extends FlagInput {
+  id: string;
+  createdBy: string;
+  updatedBy: string;
+  createdAt: string;
+  updatedAt: string;
+  startedAt: string | null; // first made active
+  endedAt: string | null; // completed
+}
+export interface FlagAttribute { name: string; lastSeen: string }
+export interface FlagEditorLink { url: string; token: string; expiresAt: string }
+
+export interface FlagUsage {
+  from: string;
+  to: string;
+  sessions: number; // exposed sessions in the range
+  users: number;
+  lastExposureAt: string | null;
+  values: Array<{ value: string; sessions: number; users: number }>; // 'on' / 'off'
+  series: Array<{ t: string; values: Record<string, number> }>; // exposed sessions per value, per bucket (`bucket` s)
+  bucket: number;
+  rules: Array<{ rule: number; sessions: number }>; // which rule decided (-1: none matched)
+  pages: Array<{ path: string; sessions: number }>; // where visitors were exposed, top 10
+  breakdown: Array<{ dimension: 'device' | 'browser' | 'country'; rows: Array<{ key: string; values: Record<string, number> }> }>;
+  // sessions per value with a JavaScript error or a failed request after exposure: did turning it on break something?
+  health: Array<{ value: string; sessions: number; errorSessions: number; failedSessions: number }>;
+}
+
+export interface ExperimentVariantStat {
+  key: string;
+  n: number; // users (or sessions for session metrics) in the variant
+  value: number | null; // the rate (0..1) or the mean / p75
+  low: number | null; // 95% interval of `value`
+  high: number | null;
+  uplift: number | null; // relative to the control: 0.12 = +12% (control: null)
+  upliftLow: number | null;
+  upliftHigh: number | null;
+  pValue: number | null; // vs the control (two-proportion z-test, or Welch's t-test for means)
+  chanceToBeat: number | null; // Bayesian probability of being better than the control (rates)
+  chanceBest: number | null; // ...of being the best of all variants (rates)
+}
+export interface ExperimentMetric {
+  id: string; // goal id, 'value' or a guardrail: errors, failed_requests, rage_clicks, bounce, pages, duration, lcp, inp, cls
+  name: string;
+  kind: 'goal' | 'value' | 'guardrail';
+  format: 'rate' | 'number' | 'ms' | 'seconds' | 'score';
+  higherIsBetter: boolean;
+  tested: boolean; // false for p75s: shown, not tested
+  variants: ExperimentVariantStat[];
+}
+export interface ExperimentResults {
+  from: string;
+  to: string;
+  clamped: boolean; // the experiment started before the project's raw retention: the start is cut off
+  // no_data: nobody exposed; too_early: fewer than 100 users per variant or under 7 days; running: no decision yet;
+  // winner / loser: the primary goal's best variant beats the control with p < 0.05 (loser: the control wins)
+  status: 'no_data' | 'too_early' | 'running' | 'winner' | 'loser';
+  leader: string | null; // the variant ahead on the primary goal
+  variants: Array<{ key: string; name: string; weight: number; users: number; sessions: number }>;
+  excludedUsers: number; // seen in more than one variant (e.g. weights changed, cleared storage): left out
+  srm: { pValue: number; mismatch: boolean }; // sample ratio mismatch: users per variant don't fit the weights (p < 0.001)
+  primary: ExperimentMetric | null;
+  secondary: ExperimentMetric[];
+  value: ExperimentMetric | null;
+  guardrails: ExperimentMetric[];
+  // per day: newly exposed users per variant and those of them who converted on the primary goal
+  series: Array<{ day: string; variants: Record<string, { users: number; converted: number }> }>;
+  breakdown: Array<{ dimension: 'device' | 'browser' | 'country'; rows: Array<{ key: string; variants: Record<string, { users: number; converted: number }> }> }>;
+  // users per variant to detect a relative change of `mde` on the primary goal (two-sided 5%, 80% power), and the
+  // days that takes at the current rate of new users
+  sampleSize: { mde: number; baseline: number | null; perVariant: number | null; daysLeft: number | null };
+  recordings: Record<string, string[]>; // up to 10 session ids per variant
+}

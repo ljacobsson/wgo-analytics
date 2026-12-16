@@ -46,6 +46,8 @@ import * as M from '../lib/monitor';
 import * as V from '../lib/views';
 import * as SQL from '../lib/sql';
 import * as SV from '../lib/surveys';
+import * as FF from '../lib/flags';
+import * as FS from '../lib/flagStats';
 import * as GG from '../lib/google';
 import * as GSC from '../lib/searchConsole';
 import * as ADS from '../lib/googleAds/connection';
@@ -419,6 +421,26 @@ async function route(method: string, parts: string[], q: Q, email: string, event
     if (id && !action && method === 'PATCH') return G.updateGoal(pid, id, jsonBody(event));
     if (id && !action && method === 'DELETE') { await G.deleteGoal(pid, id); return { ok: true }; }
     throw new HttpError(405, 'Method not allowed');
+  }
+
+  // feature flags and experiments the SDK applies to the project's site (lib/flags.ts, lib/flagStats.ts): any member, like surveys
+  if (sub === 'flags') {
+    await P.getProject(email, pid); // authorization: caller must be a member
+    const [id, action] = rest;
+    if (!id && method === 'GET') return FF.listFlags(pid, q.kind);
+    if (!id && method === 'POST') return FF.createFlag(pid, email, jsonBody(event));
+    if (id && !action && method === 'GET') return FF.getFlag(pid, id);
+    if (id && !action && method === 'PATCH') return FF.updateFlag(pid, id, email, jsonBody(event));
+    if (id && !action && method === 'DELETE') { await FF.deleteFlag(pid, id); return { ok: true }; }
+    if (id && action === 'usage' && method === 'GET') return FS.flagUsage(pid, id, q);
+    if (id && action === 'results' && method === 'GET') return FS.experimentResults(pid, id, q);
+    if (id && action === 'editor' && method === 'POST') return FF.editorLink(pid, id, email, jsonBody(event));
+    if (id && action === 'ship' && method === 'POST') return FF.shipExperiment(pid, id, email, jsonBody(event));
+    throw new HttpError(405, 'Method not allowed');
+  }
+  if (sub === 'flag-attributes' && method === 'GET') {
+    await P.getProject(email, pid);
+    return FF.listAttributes(pid);
   }
 
   // surveys the SDK shows on the project's site (lib/surveys.ts): any member, like goals

@@ -43,6 +43,8 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
       f('company-context', 'Company context', 'What WGO’s writing knows about your business, kept as Markdown in a GitHub repository you own.'),
       f('retention', 'Retention', 'Cohorts of visitors by their first visit or first conversion, and the share that came back, per day, week or month.'),
       f('surveys', 'Surveys', 'Ratings, NPS and questions, shown on the right page at the right moment.'),
+      f('experiments', 'Experiments', 'A/B tests with no code: change the page in a visual editor, split visitors 50/50 or by JWT claims and headers, and see which variant converts better, with significance and guardrails.', false),
+      f('flags', 'Feature flags', 'Show or hide parts of your site for the visitors you pick, by URL, country, JWT claims such as the email, or request headers. Picked in a visual editor, no code.', false),
       f('site-review', 'Site review', 'An agent reads your most visited pages, weighs them against what visitors do, and reports findings you can act on.'),
     ],
   },

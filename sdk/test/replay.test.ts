@@ -206,10 +206,10 @@ describe('loading the recorder', () => {
     expect(scripts()).toEqual([])
   })
 
-  it('record: false with surveys: false never asks', async () => {
+  it('record, surveys and flags all off never asks', async () => {
     const replay = vi.fn(() => ({ ok: true, status: 200, json: async () => ({ on: true, rate: 1 }) }))
     mockFetch(undefined, replay)
-    A.init(cfg({ record: false, surveys: false }))
+    A.init(cfg({ record: false, surveys: false, flags: false }))
     await settle()
     expect(replay).not.toHaveBeenCalled()
     expect(scripts()).toEqual([])

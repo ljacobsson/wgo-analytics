@@ -63,9 +63,9 @@ function icon(name, x, y, size, t) {
 
 // ------------------------------------------------------------------ layout grid
 const X = [96, 256, 396, 526, 656, 786, 916, 1070, 1250, 1410, 1600];
-const Y = { top: 76, live: 160, web: 290, mid: 370, otlp: 450, maint: 548, low: 680, band: 880, bottom: 1024, ai: 1084 };
+const Y = { top: 76, live: 160, web: 290, mid: 370, otlp: 450, maint: 548, low: 680, band: 880, bottom: 1041, ai: 1101 };
 const S = 52; // icon size
-const W = 1710, H = 1222;
+const W = 1710, H = 1239;
 const LINE = 17; // label line height
 // vertical edge lanes between columns
 const LANE = { toApi: 326, toQueues: 465, toData: 988, toDsql: 1150, toAgents: 1164 };
@@ -76,7 +76,7 @@ const OUT_LANE = 1530; // vertical lane from the agents to GitHub and Buffer
 const nodes = [
   { id: 'sdk', icon: 'client', x: X[0], y: Y.web, label: ['Your web app', 'WGO SDK, ~9 KB'] },
   { id: 'otel', icon: 'servers', x: X[0], y: Y.otlp, label: ['Your services', 'any OpenTelemetry SDK'] },
-  { id: 'notify', icon: 'chat', x: X[0], y: Y.band, label: ['Slack · webhooks', 'alerts'] },
+  { id: 'notify', icon: 'chat', x: X[0], y: Y.band, label: ['Slack · webhooks', 'email · alerts'] },
   { id: 'readers', icon: 'users', x: X[10], y: Y.mid, label: ['You and your team', 'dashboard · widget', 'kiosks · AI via MCP'] },
   { id: 'github', icon: 'git', x: X[10], y: 820, label: ['GitHub', 'draft pull requests'] },
   { id: 'buffer', icon: 'phone', x: X[10], y: 950, label: ['Buffer', 'social posts'] },
@@ -110,7 +110,7 @@ const nodes = [
   { id: 'monitor', icon: 'lambda', x: X[3], y: Y.band, label: ['Monitor', 'every minute'], badge: 'eventbridge' },
   { id: 'uptime', icon: 'lambda', x: X[4], y: Y.band, label: ['Uptime checks', 'every minute'], badge: 'eventbridge' },
   { id: 'bedrock', icon: 'bedrock', x: X[5], y: Y.band, label: ['Bedrock', 'Claude'] },
-  { id: 'agents', icon: 'lambda', x: X[6], y: Y.band, label: ['AI agents', 'GitHub Agent', 'site reviews', 'Google Ads plans', 'outreach posts'] },
+  { id: 'agents', icon: 'lambda', x: X[6], y: Y.band, label: ['AI agents', 'GitHub Agent', 'site reviews', 'Google Ads plans', 'outreach posts', 'executive summaries'] },
   // headless Chromium: Lighthouse audits and homepage screenshots (two functions on the same schedule)
   { id: 'lighthouse', icon: 'lambda', x: X[3], y: Y.ai, label: ['Lighthouse', 'screenshots', 'every 15 min'], badge: 'eventbridge' },
   // AI search: one queued message per question, asked of one provider model
@@ -133,9 +133,10 @@ const edges = [
   { pts: [R(N.otel), [178, Y.otlp], [178, Y.mid + 10], L(N.cf, 10)] },
   { pts: [T(N.cf), B(N.static)] },
   { pts: [R(N.cf, 8), L(N.intake, 8)] },
-  // session replay and survey config, source map uploads, the privacy API and MCP go to the HTTP API
+  // session replay, survey and feature flag config, the flag editor, source map uploads, the privacy API and MCP go
+  // to the HTTP API
   { pts: [R(N.cf, -12), [LANE.toApi, Y.mid - 12], [LANE.toApi, Y.top], [N.httpapi.x, Y.top], T(N.httpapi)],
-    label: ['replay · surveys · source maps · MCP', 820, Y.top] },
+    label: ['replay · surveys · flags · source maps · MCP', 820, Y.top] },
 
   { pts: [R(N.intake, -10), [LANE.toQueues, Y.mid - 10], [LANE.toQueues, Y.web], L(N.ingestq)] },
   { pts: [R(N.intake, 10), [LANE.toQueues, Y.mid + 10], [LANE.toQueues, Y.otlp], L(N.otlpq)] },

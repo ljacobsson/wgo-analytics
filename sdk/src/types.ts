@@ -102,12 +102,18 @@ export interface Config {
    * `WGO.showSurvey(id)` opens an active survey from code.
    */
   surveys?: boolean
+  /**
+   * Apply the project's feature flags and experiments (built in the dashboard) to this site. Default true; `false`
+   * never changes the page. Visitors are matched on the URL, device, country, JWT claims, request headers the page
+   * sends, cookies and storage, in the browser.
+   */
+  flags?: boolean
 }
 
 /** What to record, from GET /replay/config (the project's recording settings). */
 export interface ReplayTrigger { type: 'page' | 'click' | 'event' | 'error'; value?: string }
-/** `sv`: the project has active surveys (the SDK then loads wgo-surveys.js) */
-export interface ReplayConfig { on: boolean; rate?: number; trg?: ReplayTrigger[]; mask?: boolean; sv?: boolean }
+/** `sv`: the project has active surveys (the SDK then loads wgo-surveys.js); `ff`: feature flags or experiments (wgo-flags.js) */
+export interface ReplayConfig { on: boolean; rate?: number; trg?: ReplayTrigger[]; mask?: boolean; sv?: boolean; ff?: boolean }
 
 /** A survey from GET /surveys/config (same shapes as the dashboard's contract, see backend/src/contract.ts). */
 export interface SurveyQuestion {
@@ -146,6 +152,42 @@ export interface SurveyFilter { field: string; op: 'eq' | 'neq' | 'contains' | '
 export interface PublicSurvey { id: string; name: string; questions: SurveyQuestion[]; display: SurveyDisplay; targeting: SurveyTargeting }
 export type SurveyAnswer = string | string[] | number | boolean
 
+/** Feature flags and experiments from GET /flags/config (backend/src/lib/flags.ts PublicFlag; short keys). */
+export type FlagOp = SurveyFilter['op'] | 'in' | 'not_in' | 'regex' | 'semver_gt' | 'semver_gte' | 'semver_lt' | 'semver_lte'
+/** `h`: the values are sha256(salt \n lower(trim(value))), hex */
+export interface FlagCond { f: string; o: FlagOp; v?: string; vs?: string[]; h?: 1 }
+export interface FlagChange {
+  id: string
+  type: 'hide' | 'show' | 'text' | 'html' | 'attr' | 'style' | 'class' | 'css' | 'redirect'
+  selector?: string
+  value?: string
+  name?: string
+  position?: 'replace' | 'before' | 'after' | 'prepend' | 'append'
+  remove?: boolean
+  pages?: string[]
+}
+export interface PublicFlag {
+  id: string
+  key: string
+  /** an experiment */
+  x?: 1
+  /** salt of hashed values */
+  s: string
+  /** path globs where it applies */
+  pg: string[]
+  /** bucketed by user id */
+  u?: 'u'
+  /** variants: key, weight, changes */
+  v: { k: string; w: number; c: FlagChange[] }[]
+  /** rules: conditions, rollout %, pinned variant (experiments) */
+  r: { c: FlagCond[]; p: number; v?: string }[]
+  /** experiments: audience conditions and traffic % */
+  a?: { c: FlagCond[]; p: number }
+  /** a completed experiment's winner: served to the audience, no exposures */
+  win?: string
+}
+export interface FlagsConfig { f: PublicFlag[]; c?: string }
+
 /** @internal what the recorder (sdk/src/replay, its own script) needs from the main SDK */
 export interface ReplayHost {
   c: ReplayConfig
@@ -181,4 +223,6 @@ export interface Hooks {
   traceparent(absUrl: string): [string, string] | null
   /** an outgoing request's Authorization header (only set with autoIdentify) */
   onAuth?(value: string): void
+  /** every request header the page sets on its own fetch / XHR calls (lower-cased name): feature flag targeting */
+  onHeader?(name: string, value: string): void
 }

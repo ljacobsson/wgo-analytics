@@ -58,6 +58,16 @@ from your real users, without any extra code. Events show up within seconds.
   with a live preview. Show a survey as a floating card or inside your own page, on the pages, after the delay, scroll
   depth or event you choose. The script you already installed shows it, so there's nothing to deploy. See the answers
   per question, the response rate and every response with its visitor and session, and export them as CSV.
+- 🚦 Feature flags with no code: click elements on your live site in a visual editor to hide them, change their text
+  or HTML, or restyle them, for the visitors you pick: by page, country or device, by what's in the JWT your app keeps
+  in the browser (the email, groups, plan) or by the headers it sends to its API. Roll out to 10%, then everyone. See
+  who got each flag, which rule decided, and whether errors or failed requests went up with it on.
+- 🧪 A/B tests, also with no code: make each variant in the same editor, split visitors 50/50, 30/70 or between up to
+  five variants, or by JWT claims and headers, and compare them on your goals. You get the uplift with its confidence
+  interval, p-values, the chance each variant beats the control, a check that the split is what you set, guardrails
+  (errors, rage clicks, Web Vitals, bounce, time on site), results by device and country, recordings per variant, and
+  how many more days it needs. Ship the winner with one click. An optional setting hides the page for up to 400 ms
+  until the variant is applied, so visitors never see the original flash first.
 - 😤 See where visitors get stuck: rage clicks, dead clicks (the page did nothing) and clicks followed by an error,
   per element, each with the recordings behind it.
 - 🔥 Click and scroll-depth heatmaps for any page, on desktop or mobile, drawn over a snapshot of the page when
@@ -73,7 +83,7 @@ from your real users, without any extra code. Events show up within seconds.
   like a browser extension's errors, with wildcard rules.
 - 🧪 Your own testing stays out of the numbers: traffic from localhost, private addresses and hosts you add (like
   `*.vercel.app` previews) is kept apart like bot traffic, and one click in the filter bar brings it back.
-- 🪶 The browser SDK is about 11 KB gzipped. It batches and compresses events, and holds on to them while the
+- 🪶 The browser SDK is about 12 KB gzipped. It batches and compresses events, and holds on to them while the
   visitor is offline.
 
 ```html
@@ -335,13 +345,13 @@ chat.
 
 - 🔑 You sign in with your WGO account in the browser. There is no API key to copy.
 - 🔒 Access is limited to the projects you are a member of. The assistant can do what you could do in the
-  dashboard and nothing more: create projects, name click targets, define goals, surveys, alerts and dashboards,
+  dashboard and nothing more: create projects, name click targets, define goals, surveys, flags, A/B tests, alerts and dashboards,
   and start the agents and audits. Owner-only actions, like erasing a person's data, stay owner-only. Anything that
   costs model tokens or API credits only starts when you ask for it.
 - 🚀 Ask it to "add WGO to this site": it creates the project and pastes the script tag, with the new write key
   filled in, into your code.
-- 🧰 Eighty tools cover project setup, the overview, top pages and clicks, click names, frustration, conversion
-  goals and funnels, surveys, user flows, retention, custom dashboards, errors, failed requests, releases,
+- 🧰 Over a hundred tools cover project setup, the overview, top pages and clicks, click names, frustration, conversion
+  goals and funnels, surveys, feature flags and A/B tests, user flows, retention, custom dashboards, errors, failed requests, releases,
   explanations of a change, Web Vitals, visitor locations, recordings, uptime, Lighthouse scores and their history,
   traces, logs, metrics and the architecture map, site reviews, the GitHub Agent, Search Console, Google Ads, AI
   search answers, citations and competitors, and GDPR requests. Ask for "sessions that hovered the buy button but

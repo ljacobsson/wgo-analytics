@@ -30,6 +30,8 @@ const PAGE_ROLES: Record<string, Filtered[]> = {
   competitors: ['marketing'],
   retention: ['analyst'],
   surveys: ['analyst', 'marketing', 'designer'],
+  experiments: ['analyst', 'marketing', 'designer'],
+  flags: ['developer', 'analyst'],
   'site-review': ['marketing', 'designer'],
   errors: ['developer'],
   network: ['developer'],

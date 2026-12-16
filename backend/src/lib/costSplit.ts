@@ -25,7 +25,7 @@ import { BYTES_METRICS, BYTES_NAMESPACE } from './storedBytes';
  * The browser SDK sends events and recording chunks in the same batches, through the same queues and functions, so
  * the browser part is divided once more by the bytes the events writer stored of each (its EventBytes and
  * RecordingBytes metrics, lib/storedBytes.ts). Recording chunks are far bigger than events, so most of it is theirs.
- * Surveys and source maps (SurveyFunction, SourcemapFunction) are in none of them.
+ * Surveys, feature flags and source maps (SurveyFunction, FlagsFunction, SourcemapFunction) are in none of them.
  */
 
 export const CATEGORIES: CostCategory[] = ['storage', 'ingestion', 'querying', 'other'];
@@ -56,6 +56,7 @@ export const FUNCTIONS: Record<string, { category: CostCategory; memoryMb: numbe
   EventsWriterFunction: { category: 'ingestion', memoryMb: 1024, feeds: 'events' },
   ReplayFunction: { category: 'ingestion', memoryMb: 512, feeds: 'recordings' },
   SurveyFunction: { category: 'ingestion', memoryMb: 512, feeds: 'other' },
+  FlagsFunction: { category: 'ingestion', memoryMb: 512, feeds: 'other' },
   SourcemapFunction: { category: 'ingestion', memoryMb: 512, feeds: 'other' },
   ApiFunction: { category: 'querying', memoryMb: 2048 },
   McpFunction: { category: 'querying', memoryMb: 2048 },

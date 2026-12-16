@@ -1,6 +1,7 @@
 import type { Client } from '../client'
 import type { PublicSurvey, SurveyAnswer, WireEvent } from '../types'
 import { ls, memoryStore, on, pagePath, uuid } from '../util'
+import { glob, pathMatches } from '../glob'
 import { matches } from './match'
 import { render } from './render'
 
@@ -17,8 +18,7 @@ import { render } from './render'
 type G = { __wgo?: { client: Client | null; sv?: (id: string) => void; ss?: () => void } }
 type Seen = Record<string, { d?: 1; x?: string }> // per survey: d = answered, x = closed in that session
 
-export const glob = (p: string) => new RegExp('^' + p.trim().replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') + '$')
-export const pathMatches = (paths: string[], path: string) => !paths.length || paths.some((p) => glob(p).test(path))
+export { glob, pathMatches }
 
 /** Whether this browser may see the survey again (frequency). */
 export function allowed(s: PublicSurvey, seen: Seen, sid: string): boolean {

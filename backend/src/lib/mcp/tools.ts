@@ -17,8 +17,10 @@ import * as AIP from '../aiSearch/prompts';
 import * as AIR from '../aiSearch/runs';
 import * as AISS from '../aiSearch/settings';
 import * as SV from '../surveys';
+import * as FF from '../flags';
+import * as FS from '../flagStats';
 import * as FL from '../flows';
-import { AI_PROVIDERS, AI_SOURCES, LLM_GROUP_BY, MAX_COMPETITOR_TOPICS, SITE_FINDING_CATEGORIES, SLACK_TEMPLATE_VARIABLES, SURVEY_TRIGGER_FIELDS, TRIGGER_WINDOWS, type Dashboard, type Project, type Trigger } from '../../contract';
+import { AI_PROVIDERS, AI_SOURCES, LLM_GROUP_BY, MAX_COMPETITOR_TOPICS, SITE_FINDING_CATEGORIES, SLACK_TEMPLATE_VARIABLES, SURVEY_TRIGGER_FIELDS, TRIGGER_WINDOWS, FLAG_FIELDS, type Dashboard, type Flag, type Project, type Trigger } from '../../contract';
 import { OPS } from '../filters';
 import { BREAKDOWN_DIMS } from '../rollups';
 import * as M from '../monitor';
@@ -104,6 +106,13 @@ feedback, ratings or NPS. list_surveys shows them, create_survey defines one (it
 changes it, delete_survey removes it. Status 'active' shows a survey on the site through the already-installed WGO
 script, with no code change; 'paused' and 'draft' hide it. survey_results has the answers per question, the response
 rate and the latest responses. Answers are kept until the survey is deleted.
+Feature flags and experiments change the site with no code: the WGO script it already has applies them. A flag
+(list_flags, create_flag, update_flag, delete_flag) gives the "on" changes (hide or show elements, change text, HTML,
+attributes, styles, CSS, redirect) to visitors its rules pick: by URL, device, country, JWT claims such as jwt.email,
+request headers, cookies or storage, and a rollout %. flag_usage says who got it and whether errors went up. An
+experiment (list_experiments, create_experiment, update_experiment, ship_experiment) splits its audience between
+variants by weight or by request, and experiment_results compares them on goals (list_goals) with uplift, p-values,
+chances to beat the control and guardrails. flag_editor_link gives the user a link to make the changes visually.
 Triggers (alerts) notify a webhook or a connected Slack channel: on every new matching event, log or span
 (kind "match"), when a number over a window crosses a value ("threshold"), or when it's unusual for the time of
 day ("anomaly"), or when a site review finishes ("site_review"). list_triggers shows them and the Slack channels you can send to; preview_trigger shows what a
@@ -343,6 +352,97 @@ const surveyShape = {
   }).optional().describe('Where and when it shows (default: every page, once)'),
   status: z.enum(['draft', 'active', 'paused']).optional().describe('Default draft; only active surveys are shown'),
 };
+const flagCondition = z.object({
+  field: z.string().min(1).max(200).describe(`${FLAG_FIELDS.join(', ')}, or jwt.<claim path> (e.g. jwt.email, jwt.cognito:groups, jwt.org.id: claims of the JWT the site keeps in storage, a readable cookie or sends as Authorization), header.<name> (a request header the page sends to its APIs, e.g. header.x-tenant), cookie.<name>, storage.<key> (localStorage / sessionStorage) or query.<name> (a query parameter of the page URL)`),
+  op: z.enum(FF.FLAG_OPS as [string, ...string[]]).describe('eq, neq, contains, not_contains, starts_with, ends_with, gt, gte, lt, lte, set, not_set, in / not_in (one of `values`), regex (case-insensitive), semver_gt/gte/lt/lte. eq/neq/in/not_in on jwt., header., cookie. and storage. compare trimmed, lower-cased values'),
+  value: z.string().max(2000).optional().describe('Most ops'),
+  values: z.array(z.string().max(500)).max(1000).optional().describe('in / not_in'),
+});
+const flagChange = z.object({
+  id: z.string().max(40).optional().describe('Stable id; default a new one'),
+  type: z.enum(FF.CHANGE_TYPES as [string, ...string[]]).describe('hide, show (undo a hide), text, html, attr, style, class, css (a style sheet), redirect (same site, query string kept)'),
+  selector: z.string().max(1000).optional().describe('CSS selector of the elements it changes; every type but css and redirect. Check it against the page (top_clicks shows real selectors)'),
+  value: z.string().max(20000).optional().describe('text: the new text; html: markup (scripts and event handlers removed); attr: the value; style: CSS declarations; class: class names; css: a style sheet; redirect: the URL'),
+  name: z.string().max(100).optional().describe('attr: the attribute (not on* handlers)'),
+  position: z.enum(['replace', 'before', 'after', 'prepend', 'append']).optional().describe('html: where the markup goes (default replace)'),
+  remove: z.boolean().optional().describe('class: remove the classes instead of adding them'),
+  pages: z.array(z.string().max(200)).max(20).optional().describe('Path globs this change is limited to'),
+});
+const flagCommon = {
+  name: z.string().min(1).max(120).describe('Name, internal (visitors do not see it)'),
+  key: z.string().regex(/^[a-z0-9_-]{1,60}$/).describe('1-60 of a-z, 0-9, _ and -, unique in the project: its name in events and preview links (#wgo-preview=<key>:<variant>)'),
+  description: z.string().max(1000).optional(),
+  pages: z.array(z.string().max(200)).max(20).optional().describe('Page path globs where it applies, e.g. "/pricing", "/checkout/*"; none = every page'),
+  unit: z.enum(['visitor', 'user']).optional().describe('visitor (default): by browser; user: by the user id (from the JWT or identify), others don\'t take part. Projects with data-cookieless need user'),
+};
+const flagShape = {
+  ...flagCommon,
+  status: z.enum(['draft', 'active', 'paused']).optional().describe('Default draft; only active flags change the site'),
+  on: z.array(flagChange).max(FF.MAX_CHANGES).optional().describe('Changes visitors with the flag on get'),
+  off: z.array(flagChange).max(FF.MAX_CHANGES).optional().describe('Changes everyone else gets, e.g. hide the new element ("show only when on")'),
+  rules: z.array(z.object({
+    conditions: z.array(flagCondition).max(FF.MAX_CONDITIONS).describe('All must match; [] = everyone'),
+    rollout: z.number().min(0).max(100).describe('% of the matching visitors who get it on'),
+  })).max(FF.MAX_RULES).optional().describe('Tried in order: the first one a visitor matches decides; no match = off. Default none (off for everyone)'),
+};
+const experimentShape = {
+  ...flagCommon,
+  status: z.enum(['draft', 'active', 'paused']).optional().describe('Default draft; active splits visitors. To end it, use ship_experiment'),
+  variants: z.array(z.object({
+    key: z.string().regex(/^[a-z0-9_-]{1,40}$/).describe('e.g. control, b'),
+    name: z.string().max(80).optional(),
+    weight: z.number().min(0).max(100).describe('% of the audience; all weights add up to 100'),
+    changes: z.array(flagChange).max(FF.MAX_CHANGES).optional().describe('The control usually has none'),
+  })).min(2).max(FF.MAX_VARIANTS).optional().describe('2-5 variants, the first is the control. Default control/b 50/50 without changes'),
+  assignments: z.array(z.object({
+    conditions: z.array(flagCondition).min(1).max(FF.MAX_CONDITIONS),
+    variant: z.string().describe('The variant key visitors matching all conditions always get'),
+  })).max(FF.MAX_RULES).optional().describe('Pin a variant by request, e.g. header.x-tenant eq beta → b. They still count in the results'),
+  audience: z.object({
+    conditions: z.array(flagCondition).max(FF.MAX_CONDITIONS).describe('Who takes part; [] = everyone on its pages'),
+    traffic: z.number().min(0).max(100).describe('% of them in the test'),
+  }).optional(),
+  goals: z.object({
+    primary: z.string().nullable().describe('Goal id (list_goals) the experiment is decided on'),
+    secondary: z.array(z.string()).max(5).optional().describe('More goal ids to compare'),
+    value: z.object({ goal: z.string(), field: z.string().describe('A numeric props.<path> of the goal\'s events, e.g. props.props.total') }).nullable().optional().describe('Compare a value per user, e.g. order total'),
+  }).optional(),
+};
+type FlagArgs = Partial<z.infer<z.ZodObject<typeof flagShape>>>;
+type ExperimentArgs = Partial<z.infer<z.ZodObject<typeof experimentShape>>>;
+/** The tools' flag shape (on / off changes) as a FlagInput body; only what was given. */
+function flagBody(a: FlagArgs, cur?: Flag): Record<string, unknown> {
+  const { on, off, rules, ...rest } = a;
+  const b: Record<string, unknown> = { ...rest };
+  if (on !== undefined || off !== undefined) {
+    const was = (k: string) => cur?.variants.find((v) => v.key === k)?.changes ?? [];
+    b.variants = [{ key: 'off', weight: 0, changes: off ?? was('off') }, { key: 'on', weight: 0, changes: on ?? was('on') }];
+  }
+  if (rules !== undefined) b.rules = rules;
+  return b;
+}
+function experimentBody(a: ExperimentArgs): Record<string, unknown> {
+  const { assignments, goals, ...rest } = a;
+  const b: Record<string, unknown> = { ...rest };
+  if (assignments !== undefined) b.rules = assignments.map((r) => ({ conditions: r.conditions, rollout: 100, variant: r.variant }));
+  if (goals !== undefined) b.goals = { primary: goals.primary, secondary: goals.secondary ?? [], value: goals.value ?? null };
+  return b;
+}
+const publicFlag = (f: Flag) => ({
+  id: f.id, key: f.key, name: f.name, description: f.description, status: f.status, pages: f.pages, unit: f.unit,
+  on: f.variants.find((v) => v.key === 'on')?.changes ?? [], off: f.variants.find((v) => v.key === 'off')?.changes ?? [],
+  rules: f.rules.map(({ conditions, rollout }) => ({ conditions, rollout })), updatedAt: f.updatedAt, startedAt: f.startedAt,
+});
+const publicExperiment = (f: Flag) => ({
+  id: f.id, key: f.key, name: f.name, description: f.description, status: f.status, winner: f.winner ?? null, pages: f.pages, unit: f.unit,
+  variants: f.variants, assignments: f.rules.map(({ conditions, variant }) => ({ conditions, variant })), audience: f.audience, goals: f.goals,
+  startedAt: f.startedAt, endedAt: f.endedAt,
+});
+async function flagOfKind(pid: string, id: string, kind: Flag['kind']): Promise<Flag> {
+  const f = await FF.getFlag(pid, id);
+  if (f.kind !== kind) throw new HttpError(404, kind === 'flag' ? 'Not a feature flag (it is an experiment)' : 'Not an experiment (it is a feature flag)');
+  return f;
+}
 const goalFilters = z.array(eventFilter).min(1).max(20);
 const goalSteps = z.array(z.object({ name: z.string().min(1).max(80), filters: goalFilters })).max(G.MAX_STEPS);
 
@@ -881,6 +981,134 @@ export function buildMcpServer(email: string, origin?: string, ingestOrigin?: st
         })),
       };
     },
+  );
+
+  projectTool(
+    'list_flags',
+    'Feature flags',
+    'The project\'s feature flags, newest first: id, key, name, status (draft, active, paused), pages, the changes visitors with it on and off get (hide, text, html, ... on CSS selectors), and the rules deciding who gets it on (conditions on URL, device, country, JWT claims, request headers, cookies or storage, and a rollout %). flag_usage has who got it.',
+    {},
+    async (pid) => (await FF.listFlags(pid, 'flag')).map(publicFlag),
+  );
+
+  projectTool(
+    'create_flag',
+    'Create a feature flag',
+    'Creates a feature flag: changes to the site (hide or show elements, change text, HTML, attributes, styles, classes, CSS, or redirect) for the visitors its rules pick, applied by the WGO script the site already has, with no code change. Typical: on = [] and off = [{type:"hide", selector:"#new-checkout"}] shows #new-checkout only to visitors with it on; rules [{conditions:[{field:"jwt.email", op:"ends_with", value:"@acme.com"}], rollout:100}, {conditions:[], rollout:10}] gives it to staff and 10% of everyone else. It starts as a draft: status "active" turns it on (within about a minute). Check list_flags first. flag_editor_link gives the user a link to pick elements on their site visually. Returns the flag.',
+    flagShape,
+    async (pid, a) => publicFlag(await FF.createFlag(pid, email, { kind: 'flag', ...flagBody(a) })),
+    CREATE,
+  );
+
+  projectTool(
+    'update_flag',
+    'Change a feature flag',
+    'Changes a feature flag (id from list_flags); what you leave out stays. status "active" applies it on the site, "paused" turns it off for everyone. `on`, `off` and `rules` each replace the whole list. Changes reach visitors within about a minute.',
+    { flagId: z.string().describe('Flag id from list_flags'), ...Object.fromEntries(Object.entries(flagShape).map(([k, v]) => [k, v.optional()])) as { [K in keyof typeof flagShape]: z.ZodOptional<(typeof flagShape)[K]> } },
+    async (pid, { flagId, ...a }) => {
+      const cur = await flagOfKind(pid, flagId, 'flag');
+      return publicFlag(await FF.updateFlag(pid, flagId, email, flagBody(a as FlagArgs, cur)));
+    },
+    LABEL_WRITE,
+  );
+
+  projectTool(
+    'delete_flag',
+    'Delete a feature flag',
+    'Deletes a feature flag (id from list_flags) for all project members; the site goes back to how it is without it. To only turn it off, use update_flag with status "paused".',
+    { flagId: z.string().describe('Flag id from list_flags') },
+    async (pid, a) => {
+      await flagOfKind(pid, a.flagId, 'flag');
+      await FF.deleteFlag(pid, a.flagId);
+      return { deleted: a.flagId };
+    },
+    DELETE,
+  );
+
+  projectTool(
+    'flag_usage',
+    'Feature flag usage',
+    'Who got a feature flag (id from list_flags) in a window (default the last 7 days, max 92d): exposed sessions and visitors (a session counts once a page it changes was open with one of its elements on it), per value (on / off) and over time, which rule decided, the pages, device / browser / country, the last exposure (stale flags: none for weeks), and per value the sessions with a JavaScript error or failed request after the flag applied (did turning it on break something?). From raw events, so windows older than the project\'s retention show too few.',
+    { ...windowShape, flagId: z.string().describe('Flag id from list_flags') },
+    async (pid, a) => {
+      await flagOfKind(pid, a.flagId, 'flag');
+      return FS.flagUsage(pid, a.flagId, windowParams(a));
+    },
+  );
+
+  projectTool(
+    'flag_editor_link',
+    'Visual editor link',
+    'A link that opens a page of the project\'s site with WGO\'s visual editor on it, for a feature flag or experiment (id from list_flags or list_experiments): the user clicks elements to hide or change them, previews each variant and saves into it. Give the link to the user; it works for an hour, only for them. `url`: the page to open (default the project\'s site).',
+    { flagId: z.string().describe('Flag or experiment id'), url: z.string().max(2000).optional().describe('Page of the site to open, e.g. https://www.example.com/pricing') },
+    async (pid, a) => FF.editorLink(pid, a.flagId, email, { url: a.url }),
+    CREATE,
+  );
+
+  projectTool(
+    'list_experiments',
+    'Experiments (A/B tests)',
+    'The project\'s experiments, newest first: id, key, name, status (draft, active = running, paused, completed), winner (the variant shipped), pages, variants (key, name, weight %, their changes to the site), assignments (conditions pinning a variant), audience (conditions and traffic %), the unit (visitor or user) and goals (primary, secondary goal ids from list_goals, an optional value). experiment_results has the numbers.',
+    {},
+    async (pid) => (await FF.listFlags(pid, 'experiment')).map(publicExperiment),
+  );
+
+  projectTool(
+    'create_experiment',
+    'Create an experiment',
+    'Creates an A/B test on the site, run by the WGO script it already has, with no code change. Variants change the page (same change types as create_flag); the first is the control, usually without changes. Weights split the audience, e.g. 50/50 or 30/70, or up to 5 variants; `assignments` pin a variant by JWT claim or request header. Pick a goal (list_goals, or create_goal first) as goals.primary: the experiment is decided on it. Assignments are sticky per browser (or per user with unit "user"). It starts as a draft; status "active" starts it. Check list_experiments first. flag_editor_link lets the user make the variants visually. Returns the experiment.',
+    experimentShape,
+    async (pid, a) => publicExperiment(await FF.createFlag(pid, email, { kind: 'experiment', ...experimentBody(a) })),
+    CREATE,
+  );
+
+  projectTool(
+    'update_experiment',
+    'Change an experiment',
+    'Changes an experiment (id from list_experiments); what you leave out stays. status "active" starts or resumes it, "paused" stops the split (everyone sees the site as it is). `variants`, `assignments`, `audience` and `goals` each replace the whole value. Changing weights mid-test keeps visitors already in it on their variant. To end it, use ship_experiment.',
+    { experimentId: z.string().describe('Experiment id from list_experiments'), ...Object.fromEntries(Object.entries(experimentShape).map(([k, v]) => [k, v.optional()])) as { [K in keyof typeof experimentShape]: z.ZodOptional<(typeof experimentShape)[K]> } },
+    async (pid, { experimentId, ...a }) => {
+      await flagOfKind(pid, experimentId, 'experiment');
+      return publicExperiment(await FF.updateFlag(pid, experimentId, email, experimentBody(a as ExperimentArgs)));
+    },
+    LABEL_WRITE,
+  );
+
+  projectTool(
+    'delete_experiment',
+    'Delete an experiment',
+    'Deletes an experiment (id from list_experiments) for all project members; the site goes back to how it is without it. Its exposure events stay, but the results page goes. To end it and keep a variant, use ship_experiment.',
+    { experimentId: z.string().describe('Experiment id from list_experiments') },
+    async (pid, a) => {
+      await flagOfKind(pid, a.experimentId, 'experiment');
+      await FF.deleteFlag(pid, a.experimentId);
+      return { deleted: a.experimentId };
+    },
+    DELETE,
+  );
+
+  projectTool(
+    'experiment_results',
+    'Experiment results',
+    'The results of an experiment (id from list_experiments) since it started: status (no_data, too_early: under 100 users per variant or 7 days, running: no decision yet, winner / loser: the primary goal decided at p < 0.05), the leader, users per variant (and those left out for seeing several), a sample ratio mismatch check, and per metric and variant the value with a 95% interval, uplift on the control with its interval, p-value and (rates) the Bayesian chance to beat the control and to be best: the primary goal, secondary goals, an optional value per user, and guardrails (users with errors, failed requests, rage clicks, bounce rate, pages and duration per session, LCP / INP / CLS p75). Also conversion per day, device / browser / country, the users needed per variant for a change of `mde` and the days left, and recorded session ids per variant. Don\'t call a winner while status is too_early.',
+    { experimentId: z.string().describe('Experiment id from list_experiments'), mde: z.number().min(0.01).max(1).optional().describe('Smallest relative change to detect for the sample size, default 0.1 (10%)') },
+    async (pid, a) => {
+      await flagOfKind(pid, a.experimentId, 'experiment');
+      const { recordings, ...r } = await FS.experimentResults(pid, a.experimentId, { mde: a.mde !== undefined ? String(a.mde) : undefined });
+      return { ...r, recordingSessionIds: recordings };
+    },
+  );
+
+  projectTool(
+    'ship_experiment',
+    'End an experiment and ship a variant',
+    'Ends an experiment (id from list_experiments): it\'s completed, and the given variant is shown to its whole audience from then on (the control: the site as it is). Results stay. Suggest putting the change in the site\'s code afterwards and deleting the experiment. Confirm with the user first.',
+    { experimentId: z.string().describe('Experiment id from list_experiments'), variant: z.string().describe('Variant key to ship, e.g. b') },
+    async (pid, a) => {
+      await flagOfKind(pid, a.experimentId, 'experiment');
+      return publicExperiment(await FF.shipExperiment(pid, a.experimentId, email, { variant: a.variant }));
+    },
+    LABEL_WRITE,
   );
 
   projectTool(

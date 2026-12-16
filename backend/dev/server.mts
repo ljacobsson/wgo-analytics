@@ -42,6 +42,7 @@ process.env.WRITE_BUFFER_SECONDS ??= '5';
 const demo = (await import('../src/handlers/demo')).handler;
 const replay = (await import('../src/handlers/replay')).handler;
 const surveys = (await import('../src/handlers/surveys')).handler;
+const flags = (await import('../src/handlers/flags')).handler;
 const sourcemaps = (await import('../src/handlers/sourcemaps')).handler;
 const privacy = (await import('../src/handlers/privacy')).handler;
 const google = (await import('../src/handlers/google')).handler;
@@ -107,6 +108,8 @@ createServer(async (req, res) => {
     if (url.pathname.startsWith('/replay/')) return send(res, (await replay(toEvent(req, url, raw))) as APIGatewayProxyStructuredResultV2);
     // surveys: the SDK's config and response requests (write-key auth, as deployed)
     if (url.pathname.startsWith('/surveys/')) return send(res, (await surveys(toEvent(req, url, raw))) as APIGatewayProxyStructuredResultV2);
+    // feature flags: the SDK's config and the visual editor (write-key / editor-token auth, as deployed)
+    if (url.pathname.startsWith('/flags/') || url.pathname.startsWith('/editor/')) return send(res, (await flags(toEvent(req, url, raw))) as APIGatewayProxyStructuredResultV2);
     // source maps: presigned-URL request (upload-key auth, as deployed) and, in place of S3, the PUT it points at
     // privacy API (server-key auth, as deployed)
     if (url.pathname.startsWith('/privacy/')) return send(res, (await privacy(toEvent(req, url, raw))) as APIGatewayProxyStructuredResultV2);

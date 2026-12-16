@@ -15,15 +15,29 @@ function headerOf(hd: unknown, name: string): unknown {
   return undefined
 }
 
+/** Calls `fn` for every header of fetch headers: a Headers object, [name, value] pairs or a plain record. */
+function eachHeader(hd: unknown, fn: (name: string, value: unknown) => void): void {
+  if (!hd) return
+  if (typeof (hd as Headers).forEach === 'function' && !Array.isArray(hd)) (hd as Headers).forEach((v, k) => fn(k, v))
+  else if (Array.isArray(hd)) hd.forEach((p) => fn(String(p[0]), p[1]))
+  else for (const k in hd as Record<string, unknown>) fn(k, (hd as Record<string, unknown>)[k])
+}
+
 /**
  * Wraps fetch and XHR. `errors` reports failed requests (autocapture.http); `h.onAuth` sees the Authorization
- * header of outgoing requests (autoIdentify); `h.traceparent` adds W3C trace context to the page's own requests
+ * header of outgoing requests (autoIdentify), `h.onHeader` all the headers the page sets (feature flag targeting); `h.traceparent` adds W3C trace context to the page's own requests
  * (tracePropagation), and a failed request reports the trace it started. Each can run without the others.
  */
 export function startHttp(h: Hooks, errors = true): () => void {
   let active = true
   const restores: (() => void)[] = []
   const auth = (v: unknown) => { try { if (active && v) h.onAuth?.(String(v)) } catch { /* ignore */ } }
+  // a header the page set on one of its requests: Authorization for autoIdentify, all of them for flag targeting
+  const seen = (n: string, v: unknown) => {
+    n = n.toLowerCase()
+    if (n === 'authorization') auth(v)
+    try { if (active && v != null) h.onHeader?.(n, String(v)) } catch { /* ignore */ }
+  }
 
   const report = (i: Info, status: number, statusText: string | undefined, kind: 'fetch' | 'xhr') => {
     if (!errors) return
@@ -43,7 +57,8 @@ export function startHttp(h: Hooks, errors = true): () => void {
         try {
           const [input, init] = args
           const r = input as Partial<Request> & Partial<URL>
-          if (h.onAuth) auth(headerOf(init?.headers, 'authorization') ?? headerOf(r.headers, 'authorization'))
+          // init.headers replaces a Request's own headers
+          if (h.onAuth || h.onHeader) eachHeader(init?.headers !== undefined ? init.headers : r.headers, seen)
           const url = absUrl(typeof input === 'string' ? input : r.url ?? r.href ?? String(input))
           if (!h.skipUrl(url)) {
             info = { url, start: Date.now(), method: String(init?.method || r.method || 'GET').toUpperCase() }
@@ -110,7 +125,7 @@ export function startHttp(h: Hooks, errors = true): () => void {
     }
     const setHeader = function (this: XMLHttpRequest, name: string, value: string) {
       const n = String(name).toLowerCase()
-      if (h.onAuth && n === 'authorization') auth(value)
+      seen(n, value)
       if (n === TP) ownTrace.add(this)
       return origSet.call(this, name, value)
     }

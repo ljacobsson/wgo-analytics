@@ -8,17 +8,24 @@ const CLAIMS = ['email', 'preferred_username', 'upn', 'unique_name', 'username',
 const JWT = /eyJ[\w-]+\.eyJ[\w-]+\.[\w-]*/g
 const MAX_VALUE = 65536
 
-/** [rank in CLAIMS, user id] of an unexpired token, or undefined. */
-export function jwtIdentity(token: string): [number, string] | undefined {
+/** The claims of an unexpired token, or undefined (expired, not a JWT). */
+export function jwtClaims(token: string): Record<string, unknown> | undefined {
   try {
     const b = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')
     const p = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(b + '==='.slice((b.length + 3) % 4)), (c) => c.charCodeAt(0))))
-    if (typeof p.exp === 'number' && p.exp * 1000 < Date.now()) return undefined
-    for (let i = 0; i < CLAIMS.length; i++) {
-      const v = p[CLAIMS[i]]
-      if (typeof v === 'string' && v.trim()) return [i, v.trim().slice(0, 256)]
-    }
+    if (!p || typeof p !== 'object' || (typeof p.exp === 'number' && p.exp * 1000 < Date.now())) return undefined
+    return p
   } catch { /* not a JWT after all */ }
+  return undefined
+}
+
+/** [rank in CLAIMS, user id] of an unexpired token, or undefined. */
+export function jwtIdentity(token: string): [number, string] | undefined {
+  const p = jwtClaims(token)
+  if (p) for (let i = 0; i < CLAIMS.length; i++) {
+    const v = p[CLAIMS[i]]
+    if (typeof v === 'string' && v.trim()) return [i, v.trim().slice(0, 256)]
+  }
   return undefined
 }
 

@@ -31,6 +31,8 @@ import { CompanyContextPage } from './pages/CompanyContext';
 import { RetentionPage } from './pages/Retention';
 import { FlowsPage } from './pages/Flows';
 import { SurveysPage } from './pages/Surveys';
+import { FlagsPage } from './pages/Flags';
+import { ExperimentsPage } from './pages/Experiments';
 import { SiteReviewPage } from './pages/SiteReview';
 import { GoalFunnelPage } from './pages/GoalFunnel';
 import { TracesPage } from './pages/Traces';
@@ -114,6 +116,8 @@ function Authed({ email }: { email: string }) {
       case 'company-context': return <CompanyContextPage />;
       case 'retention': return <RetentionPage />;
       case 'surveys': return <SurveysPage sub={sub} />;
+      case 'flags': return <FlagsPage sub={sub} />;
+      case 'experiments': return <ExperimentsPage sub={sub} />;
       case 'triggers': return <TriggersPage />;
       case 'architecture': return <ArchitecturePage />;
       case 'traces': return <TracesPage traceId={sub ?? null} />;

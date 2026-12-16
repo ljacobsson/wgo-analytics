@@ -12,6 +12,7 @@ import { projectIdForWriteKey } from './projects';
 import { activeSurveys } from './surveys';
 import { projectRetention, RECORDING_RETENTION_DAYS } from './retention';
 import { inList, rawQuery } from './store/duck';
+import { activeFlags } from './flags';
 import { featureAllowed } from './limits';
 
 /**
@@ -136,9 +137,10 @@ export async function saveSettings(pid: string, email: string, body: Partial<Rec
 
 /**
  * Wire shape of GET /replay/config (sdk/src/types.ts ReplayConfig). It's the SDK's one config request per page view,
- * so it also says whether the project has active surveys (`sv`): the SDK then loads wgo-surveys.js (lib/surveys.ts).
+ * so it also says whether the project has active surveys (`sv`): the SDK then loads wgo-surveys.js (lib/surveys.ts), and
+ * active feature flags or experiments (`ff`): wgo-flags.js (lib/flags.ts).
  */
-export interface PublicConfig { on: boolean; rate?: number; trg?: RecordingTrigger[]; mask?: boolean; sv?: boolean }
+export interface PublicConfig { on: boolean; rate?: number; trg?: RecordingTrigger[]; mask?: boolean; sv?: boolean; ff?: boolean }
 
 export async function publicConfig(writeKey: string | undefined): Promise<PublicConfig> {
   const pid = await projectIdForWriteKey(writeKey);
@@ -146,8 +148,8 @@ export async function publicConfig(writeKey: string | undefined): Promise<Public
   // a cost budget stopped collection: don't start recorders that would only send chunks to be dropped
   const { collectionPaused } = await import('./budgets');
   if (await collectionPaused(pid)) return { on: false };
-  const [s, surveys, allowed] = await Promise.all([settingsOf(pid), activeSurveys(pid), featureAllowed(pid, 'recordings')]);
-  const sv = surveys.length ? { sv: true } : {};
+  const [s, surveys, flags, allowed] = await Promise.all([settingsOf(pid), activeSurveys(pid), activeFlags(pid), featureAllowed(pid, 'recordings')]);
+  const sv = { ...(surveys.length ? { sv: true } : {}), ...(flags.length ? { ff: true } : {}) };
   if (!allowed) return { on: false, ...sv }; // Workspaces mode: not in the workspace's plan
   if (!s.enabled || (s.samplePercent <= 0 && !s.triggers.length)) return { on: false, ...sv };
   return { on: true, rate: s.samplePercent / 100, trg: s.triggers, mask: s.maskAllText, ...sv };

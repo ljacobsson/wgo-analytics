@@ -19,6 +19,10 @@ export interface SdkOptions {
   httpIgnore: string;
   /** one CSS selector list */
   priorityClicks: string;
+  /** feature flags and experiments (on by default) */
+  flags: boolean;
+  /** hide the page until flags and experiments are applied (at most 400 ms) */
+  antiFlicker: boolean;
 }
 
 export type CaptureKind = 'pageviews' | 'clicks' | 'errors' | 'http' | 'vitals';
@@ -45,6 +49,8 @@ export const DEFAULT_OPTIONS: SdkOptions = {
   environment: '',
   httpIgnore: '',
   priorityClicks: '',
+  flags: true,
+  antiFlicker: false,
 };
 
 const list = (s: string) => s.split(',').map((x) => x.trim()).filter(Boolean);
@@ -69,6 +75,8 @@ function changes(o: SdkOptions) {
     environment: o.environment.trim(),
     httpIgnore: list(o.httpIgnore),
     priorityClicks: o.priorityClicks.trim(),
+    flags: o.flags ? null : false,
+    antiFlicker: o.flags && o.antiFlicker,
   };
 }
 
@@ -92,10 +100,18 @@ export function scriptSnippet(o: SdkOptions, sdkUrl: string, writeKey: string, e
   if (c.persist === false) extra.push('data-persist="false"');
   if (c.compress === false) extra.push('data-compress="false"');
   if (c.debug) extra.push('data-debug');
+  if (c.flags === false) extra.push('data-flags="false"');
   const base = [`src="${sdkUrl}"`, `data-write-key="${writeKey}"`, `data-endpoint="${endpoint}"`];
-  if (!extra.length) return `<script ${base.join(' ')} async></script>`;
-  return `<script ${[...base, ...extra, 'async'].join('\n        ')}></script>`;
+  const tag = !extra.length ? `<script ${base.join(' ')} async></script>` : `<script ${[...base, ...extra, 'async'].join('\n        ')}></script>`;
+  return c.antiFlicker ? `${ANTI_FLICKER}\n${tag}` : tag;
 }
+
+/**
+ * Hides the page until wgo-flags.js has applied the flags and experiments (it removes the wgo-af class), for at most
+ * 400 ms, so visitors don't see the original page flash first. Goes before the script tag, as high in <head> as it can.
+ */
+export const ANTI_FLICKER = `<style>.wgo-af body{opacity:0!important}</style>
+<script>document.documentElement.classList.add('wgo-af');setTimeout(function(){document.documentElement.classList.remove('wgo-af')},400)</script>`;
 
 export function npmSnippet(o: SdkOptions, writeKey: string, endpoint: string): string {
   const c = changes(o);
@@ -114,6 +130,7 @@ export function npmSnippet(o: SdkOptions, writeKey: string, endpoint: string): s
   if (c.persist === false) lines.push('persist: false,');
   if (c.compress === false) lines.push('compress: false,');
   if (c.debug) lines.push('debug: true,');
+  if (c.flags === false) lines.push('flags: false,');
   return `import { init } from 'wgo-sdk';\n\ninit({\n${lines.map((l) => `  ${l}`).join('\n')}\n});`;
 }
 
@@ -167,6 +184,11 @@ export function SnippetOptionsPanel({ value: o, onChange }: { value: SdkOptions;
         <Check checked={o.persist && !o.cookieless} disabled={o.cookieless} onChange={(b) => set('persist', b)} hint={o.cookieless ? 'Not available in cookieless mode.' : 'Unsent events wait in localStorage, e.g. while offline.'}>Keep unsent events across page loads</Check>
         <Check checked={o.compress} onChange={(b) => set('compress', b)} hint="gzip for batches over 1 KB.">Compress large batches</Check>
         <Check checked={o.debug} onChange={(b) => set('debug', b)} hint="Logs every send to the browser console.">Debug logging</Check>
+      </Group>
+      <Group title="Feature flags and experiments">
+        <Check checked={o.flags} onChange={(b) => set('flags', b)} hint="Applies the flags and experiments you turn on in WGO. Off: the site never loads them.">Feature flags and experiments</Check>
+        <Check checked={o.flags && o.antiFlicker} disabled={!o.flags} onChange={(b) => set('antiFlicker', b)}
+          hint="Hides the page for up to 400 ms until they’re applied, so visitors never see the original version flash first. Adds two lines before the script tag; the script tag only.">Hide the page until they’re applied</Check>
       </Group>
       <Group title="Sessions and labels">
         <div className="grid grid-cols-2 gap-3">

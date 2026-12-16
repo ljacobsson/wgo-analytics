@@ -23,6 +23,7 @@ import * as SQLM from './sql';
 import type { Dashboard, DashboardInput, DashboardSummary, DashboardTile } from '../api/contract';
 import { mockSite, mockSiteImage } from './site';
 import * as SV from './surveys';
+import * as FLM from './flags';
 import * as GSC from './search';
 import * as ADS from './googleAds';
 import * as OUT from './outreach';
@@ -45,6 +46,7 @@ interface Db { slackWorkspaces?: MockWorkspace[] }
 interface Db { dashboards?: Record<string, Dashboard[]> }
 interface Db { summaries?: Record<string, SUMM.MockSummaryStore> }
 interface Db { surveys?: Record<string, SV.StoredSurvey[]> }
+interface Db { flags?: Record<string, import('../api/contract').Flag[]> }
 interface Db { lighthouse?: Record<string, LH.MockLighthouse> }
 const MOCK_CHANNELS = [
   { id: 'C01ALERTS', name: '#alerts', private: false }, { id: 'C02CHECK', name: '#checkout', private: false }, { id: 'C03GROW', name: '#growth', private: false },
@@ -251,7 +253,7 @@ export function handleApi(method: string, url: URL, body: unknown, email: string
     if (method === 'DELETE') {
       if (project.role !== 'owner') throw new MockHttpError(403, 'Only project owners can do that');
       db.projects = db.projects.filter((p) => p.id !== pid);
-      for (const m of [db.members, db.triggers, db.integrations, db.kiosks, db.views, db.goals, db.clickAliases, db.recordingSettings, db.surveys]) if (m) delete m[pid];
+      for (const m of [db.members, db.triggers, db.integrations, db.kiosks, db.views, db.goals, db.clickAliases, db.recordingSettings, db.surveys, db.flags]) if (m) delete m[pid];
       save(db);
       return { ok: true };
     }
@@ -327,6 +329,7 @@ export function handleApi(method: string, url: URL, body: unknown, email: string
       return list;
     }
     case 'goals': {
+      seedFlags(db, pid, now, email);
       const list = ((db.goals ??= {})[pid] ??= []);
       const [, , , id, action] = parts;
       const input = (body ?? {}) as Partial<GoalInput>;
@@ -355,6 +358,17 @@ export function handleApi(method: string, url: URL, body: unknown, email: string
       if (g && method === 'DELETE') { db.goals![pid] = list.filter((x) => x.id !== id); save(db); return { ok: true }; }
       return list;
     }
+    case 'flags': {
+      seedFlags(db, pid, now, email);
+      const goals = db.goals![pid], list = db.flags![pid];
+      try {
+        return FLM.flagsApi(list, goals, method, parts[3], parts[4], body, { from, to, kind: qp('kind'), mde: qp('mde') }, email, () => save(db));
+      } catch (e) {
+        if (e instanceof FLM.FlagError) throw new MockHttpError(e.status, e.message);
+        throw e;
+      }
+    }
+    case 'flag-attributes': return FLM.seedAttributes(now);
     case 'surveys': {
       const list = ((db.surveys ??= {})[pid] ??= SV.seedSurveys(now, email));
       try {
@@ -853,6 +867,14 @@ function mockDemoState(pid: string, name: string): DemoState {
   };
 }
 
+/** The demo flags and experiments, the first time either they or the goals are asked for: the experiments decide on goals. */
+function seedFlags(db: Db, pid: string, now: number, email: string) {
+  if (db.flags?.[pid]) return;
+  const goals = ((db.goals ??= {})[pid] ??= []);
+  if (!goals.length) goals.push(...FLM.MOCK_GOALS(now, email));
+  (db.flags ??= {})[pid] = FLM.seedFlags(now, email);
+}
+
 /** Kiosk screens: /kiosk/v1/state, or a read route of the kiosk's project (rewritten to /api/projects/{pid}/…). */
 export function handleKiosk(url: URL, token: string): unknown {
   const db = load('demo@wgo.dev');
@@ -860,7 +882,7 @@ export function handleKiosk(url: URL, token: string): unknown {
     const project = db.projects[0];
     const rest = url.pathname.replace(/^\/kiosk\/v1\//, '');
     if (rest === 'demo') return mockDemoState(project.id, project.name);
-    if (/^(kiosks|members|triggers|goals|integrations|slack|rotate-key|upload-key|rotate-upload-key|click-aliases|surveys|recording-settings)(\/|$)/.test(rest)) throw new MockHttpError(404, 'Not found');
+    if (/^(kiosks|members|triggers|goals|integrations|slack|rotate-key|upload-key|rotate-upload-key|click-aliases|surveys|flags|flag-attributes|recording-settings)(\/|$)/.test(rest)) throw new MockHttpError(404, 'Not found');
     return handleApi('GET', new URL(`/api/projects/${project.id}/${rest}${url.search}`, url.origin), undefined, 'demo@wgo.dev');
   }
   if (token === MOCK_DEMO_EXPIRED_TOKEN) throw new MockHttpError(401, 'This demo has expired.');
@@ -875,7 +897,7 @@ export function handleKiosk(url: URL, token: string): unknown {
       const project = db.projects.find((p) => p.id === pid)!;
       return { kiosk: { id: k.id, name: k.name }, project: { id: pid, name: project.name }, config: k.config, reloadAt: k.reloadAt, version: `${k.updatedAt}.${k.reloadAt}` } satisfies KioskState;
     }
-    if (/^(kiosks|members|triggers|goals|integrations|slack|rotate-key|upload-key|rotate-upload-key|click-aliases|surveys)(\/|$)/.test(rest)) throw new MockHttpError(404, 'Not found');
+    if (/^(kiosks|members|triggers|goals|integrations|slack|rotate-key|upload-key|rotate-upload-key|click-aliases|surveys|flags|flag-attributes)(\/|$)/.test(rest)) throw new MockHttpError(404, 'Not found');
     return handleApi('GET', new URL(`/api/projects/${pid}/${rest}${url.search}`, url.origin), undefined, 'demo@wgo.dev');
   }
   throw new MockHttpError(401, 'This kiosk link was removed or replaced. Get the current one from the dashboard.');

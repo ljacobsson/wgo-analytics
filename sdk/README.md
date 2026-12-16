@@ -33,6 +33,7 @@ The script auto-initialises from its own tag and exposes `window.WGO`. Supported
 | `data-persist="false"` / `data-compress="false"` | Turn off `persist` / `compress` |
 | `data-record="false"` | Never record sessions on this site, whatever the project's settings (see [Session recording](#session-recording)) |
 | `data-surveys="false"` | Never show the project's surveys on this site (see [Surveys](#surveys)) |
+| `data-flags="false"` | Never apply the project's feature flags and experiments on this site (see [Feature flags and experiments](#feature-flags-and-experiments)) |
 
 The dashboard's install page builds this tag for you: tick the options you want and copy it.
 
@@ -242,6 +243,51 @@ already makes on each page load (`GET <endpoint>/replay/config`) says so, and th
 * Surveys render in a shadow root: your page's CSS doesn't change them, and theirs doesn't leak into your page.
   Sessions left out by `sampleRate` get no surveys.
 * Opt out on a site with `data-surveys="false"` (`surveys: false`).
+
+## Feature flags and experiments
+
+Flags and experiments are set up in the dashboard (Feature flags, Experiments). Neither needs code in your app: the
+script you installed applies them.
+
+* When the project has any, the config the SDK already fetches (`GET <endpoint>/replay/config`) says so, and the SDK
+  loads `wgo-flags.js` (about 6 KB gzipped) from next to `wgo.js`. It remembers that in `localStorage` (`wgo:ff`), so on
+  later pages it loads the script right away, and applies the last config it kept (`wgo:fc`) before the page paints.
+  The fresh config comes from `GET <endpoint>/flags/config?k=<writeKey>`, cached for a minute at the edge.
+* Each flag or experiment decides in the browser what a visitor gets. Its conditions can use `url`, `path`,
+  `referrer`, `utm_*`, `query.<name>`, `device`, `browser`, `os`, `language`, `timezone`, `screenWidth`, `country`,
+  `userId`, `newVisitor`, `release`, `environment`, and:
+  * `jwt.<claim path>`: the claims of the best unexpired JWT the app keeps in `localStorage`, `sessionStorage` or a
+    readable cookie, or sends in an `Authorization: Bearer` header (`jwt.email`, `jwt.cognito:groups`, `jwt.org.id`).
+    HttpOnly cookies can't be read.
+  * `header.<name>`: request headers the page sets on its own `fetch` / XHR calls (`header.x-tenant`). They're kept in
+    `sessionStorage` (`wgo:hd`), so the next page knows them before its first API call.
+  * `cookie.<name>` and `storage.<key>` (`localStorage`, then `sessionStorage`).
+
+  Values for `eq`, `neq`, `in` and `not_in` on those four compare trimmed and lower-cased, and the config only has
+  their SHA-256 hashes (salted per flag), so a list of emails in a rule isn't readable in your page.
+* Rollouts and splits hash the flag id with the visitor's anonymous id, or the user id with "Signed-in users", so a
+  visitor gets the same value on every page. Experiment variants are also kept in `localStorage` (`wgo:xa`): someone
+  already in a test keeps their variant when you change the weights. In cookieless mode there's no anonymous id to
+  keep, so use "Signed-in users".
+* Changes: hide, show, text, HTML (scripts and event handlers are removed), attributes (not `on*`, no `javascript:`
+  URLs), styles, classes, CSS and same-site redirects. Hide, show, style and CSS go into one style sheet, so they apply
+  before an element even exists. The others are applied as matching elements appear, again when your framework
+  renders over them (up to 20 times), and undone when a single-page app moves to a page they don't apply to.
+* Exposure events: once per session and value, when a page with a target element of any variant was open, the SDK
+  sends the custom event `feature_flag` (props `flag_id`, `flag_key`, `value`, `rule`) or `experiment_exposure`
+  (`experiment_id`, `experiment_key`, `variant`). Usage and results are computed from them and your goals.
+* **Flicker:** the script tag is `async`, so on the first page a visitor may see the original version for a moment.
+  The install page's "Hide the page until they're applied" setting adds two lines before the script tag that hide the
+  page until the flags are applied, for at most 400 ms (the `wgo-af` class on `<html>`).
+* **Preview:** add `#wgo-preview=<key>:<variant>` to a page URL (several: `#wgo-preview=a:on,b:control`) to see that
+  value in this tab, for flags and experiments that are on (preview drafts with the visual editor's variant switcher).
+  Previews and the visual editor send no exposure events.
+* **Visual editor:** "Edit on site" in the dashboard opens your page with `#wgo-editor=<token>`. The SDK moves the
+  token to `sessionStorage`, removes it from the URL and loads `wgo-editor.js`, a toolbar in a shadow root where you
+  pick elements, change them, preview each variant and save. The token is valid for an hour and only for project members.
+  The editor shows the JWT claims, headers, cookies and storage keys this browser has, and saves their names (never
+  their values) so the dashboard can suggest them in rules.
+* Opt out on a site with `data-flags="false"` (`flags: false`).
 
 ## Source maps
 

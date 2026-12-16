@@ -29,7 +29,7 @@ real users (real user monitoring, RUM). Events show up within seconds.
   toast or browser notification.
 - **Visitor map:** a zoomable map shows where visitors are, to the nearest city. Locations come from CloudFront
   at the edge, and IP addresses are never stored.
-- **Small SDK:** about 11 KB gzipped. It batches and compresses events, and holds on to them while the visitor
+- **Small SDK:** about 12 KB gzipped. It batches and compresses events, and holds on to them while the visitor
   is offline.
 - **Session recordings:** watch what a visitor did, with their pointer, clicks, scrolling and page changes replayed
   over snapshots of the page. There is no video, so a session costs kilobytes. Record a share of sessions, or the ones that hit an error
@@ -41,6 +41,13 @@ real users (real user monitoring, RUM). Events show up within seconds.
   request, each with the recordings behind it.
 - **Heatmaps:** where visitors click on a page and how far down they scroll, for desktop or mobile, drawn over a
   snapshot of the page when recordings are on.
+- **Feature flags and A/B tests, with no code:** pick elements on your live site in a visual editor and hide them,
+  change their text, HTML, attributes or styles, or redirect, for the visitors a flag's rules choose: by URL, device,
+  country, the claims of the JWT your app keeps in the browser (such as the email or groups), or the request headers it
+  sends. Experiments split visitors 50/50, 30/70 or between up to five variants, or by those claims and headers, and
+  compare them on your goals: uplift with confidence intervals, p-values, the chance to beat the control, a sample
+  ratio check, guardrails (errors, failed requests, rage clicks, Web Vitals, bounce) and the sample size still needed.
+  Flags show who got them and whether errors went up with them on ([details](sdk/README.md#feature-flags-and-experiments)).
 - **Retention:** cohorts of visitors by their first visit or first conversion, per day, week or month, and the share
   that came back after. Kept for 400 days, longer than raw events.
 - **Readable errors:** upload source maps from CI with `npx wgo-sourcemaps`, or ask your AI assistant to do it over
@@ -792,6 +799,7 @@ It then sees exactly the projects you're a member of. The tools are:
 - **Goals:** `list_goals`, `create_goal`, `update_goal`, `delete_goal` define conversion goals (event filters, optional funnel steps). Goals count from raw events, so a new one has numbers right away.
 - **Triggers (alerts):** `list_triggers` (with the saved destinations a trigger can use: the project's and your own), `preview_trigger`, `create_trigger`, `update_trigger`, `delete_trigger`, and `test_trigger`, which sends a sample notification. `create_destination` and `delete_destination` save and remove webhooks for the project or for yourself. Connecting a Slack channel still happens in the dashboard.
 - **Surveys:** `list_surveys`, `create_survey`, `update_survey` (also starts and pauses one), `delete_survey`, and `survey_results`.
+- **Feature flags and experiments:** `list_flags`, `create_flag`, `update_flag`, `delete_flag` and `flag_usage`; `list_experiments`, `create_experiment`, `update_experiment`, `delete_experiment`, `experiment_results` and `ship_experiment` (ends a test and shows one variant to everyone). `flag_editor_link` gives you a link that opens your site in the visual editor.
 - **Dashboards and queries:** `query_measures` returns any number (events, Web Vitals, goals, spans, logs, metrics, uptime checks, Lighthouse scores) as a total, over time or split by a field; `list_measure_names` lists the names to use. `list_dashboards`, `get_dashboard`, `create_dashboard`, `update_dashboard`, `add_dashboard_tile` and `delete_dashboard` manage custom dashboards.
 - **OpenTelemetry:** `get_topology` (the architecture map: visitors → website → services → databases, queues and external APIs, each edge with the clicks and pages that caused its traffic), `list_services`, `list_traces`, `get_trace`, `search_logs`, `list_metrics`, `get_metric_series`
 - **LLM apps:** `get_llm_usage` (spend, calls, tokens, errors and latency, grouped by model, provider, function, user, the page or click that started the call, or service) and `list_llm_calls` (single calls with their cost, tokens, latency and origin in the browser; `get_trace` opens one call's conversation)
@@ -803,7 +811,7 @@ It then sees exactly the projects you're a member of. The tools are:
 - **Google** (when a project owner connected them in the dashboard): `search_console` puts Google's clicks, impressions and position next to what those visitors did; `google_ads_campaigns` gives each campaign's spend, conversions and verdict; `start_google_ads_plan` and `get_google_ads_plan` propose budget changes, which owners apply in the dashboard.
 - **Personal data** (owners only): `erase_user` deletes or de-identifies one person's data, and `list_erasure_requests` shows how those requests went.
 
-The tools that change anything only do what the caller could also do in the dashboard: any member creates projects, names click targets, defines goals, surveys, triggers, alert destinations and dashboards, uploads source maps, marks site findings, starts GitHub Agent runs, site reviews, Google Ads plans and Lighthouse runs. Only owners start AI search checks and competitor crawls, add suggested competitors, pin Lighthouse URLs and erase a person's data. `erase_user` is the only tool that changes recorded data. Tools that cost model tokens or API credits say so, and assistants are told to start them only when asked.
+The tools that change anything only do what the caller could also do in the dashboard: any member creates projects, names click targets, defines goals, surveys, feature flags, experiments, triggers, alert destinations and dashboards, uploads source maps, marks site findings, starts GitHub Agent runs, site reviews, Google Ads plans and Lighthouse runs. Only owners start AI search checks and competitor crawls, add suggested competitors, pin Lighthouse URLs and erase a person's data. `erase_user` is the only tool that changes recorded data. Tools that cost model tokens or API credits say so, and assistants are told to start them only when asked.
 
 Use the dashboard's host (the `McpUrl` stack output). The raw API Gateway URL has no OAuth resource of its own.
 
@@ -843,7 +851,7 @@ schema, ask for a command's options only when they use it, and can trim results 
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="dashboard/public/docs/architecture-dark.svg">
-  <img alt="WGO architecture: web apps and OpenTelemetry services send data through CloudFront to an intake Lambda, which queues it in SQS; Lambdas write Parquet to S3; a maintenance Lambda compacts it and rolls it up into Aurora DSQL; the dashboard, widget, kiosks and MCP clients query it through an HTTP API and Lambdas running DuckDB, and get live events over a WebSocket API; scheduled Lambdas send alerts and run uptime checks, Lighthouse audits and screenshots; a queue of AI search questions is asked of ChatGPT, Gemini and Claude; and AI agents on Bedrock fix errors with pull requests on GitHub, review the site, plan Google Ads campaigns and write social posts for Buffer" src="dashboard/public/docs/architecture-light.svg">
+  <img alt="WGO architecture: web apps and OpenTelemetry services send data through CloudFront to an intake Lambda, which queues it in SQS; Lambdas write Parquet to S3; a maintenance Lambda compacts it and rolls it up into Aurora DSQL; the dashboard, widget, kiosks and MCP clients query it through an HTTP API and Lambdas running DuckDB, and get live events over a WebSocket API; the SDK reads session replay, survey and feature flag config through the same HTTP API; scheduled Lambdas send alerts to Slack, webhooks and email and run uptime checks, Lighthouse audits and screenshots; a queue of AI search questions is asked of ChatGPT, Gemini and Claude; and AI agents on Bedrock fix errors with pull requests on GitHub, review the site, plan Google Ads campaigns, write social posts for Buffer and write executive summaries" src="dashboard/public/docs/architecture-light.svg">
 </picture>
 
 The SDK and OTLP intake answer as soon as the data is queued (a small Lambda behind CloudFront, on a function URL,

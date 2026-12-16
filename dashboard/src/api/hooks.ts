@@ -17,6 +17,7 @@ import type {
 } from './contract';
 import type { SqlExport, SqlExportRequest, SqlRequest, SqlResult, SqlSchema } from './contract';
 import type { Survey, SurveyInput, SurveyResponse, SurveyResponsesPage, SurveyResults } from './contract';
+import type { ExperimentResults, Flag, FlagAttribute, FlagEditorLink, FlagInput, FlagKind, FlagUsage } from './contract';
 import type { DevTrafficSettings } from './contract';
 import type { NavBadges } from './contract';
 import type { LighthouseFormFactor, LighthouseOverview, LighthousePage, LighthousePageDetail, LighthouseSettings, LighthouseSettingsInput } from './contract';
@@ -1436,6 +1437,62 @@ export function useDeleteSurvey(pid: string) {
       qc.setQueryData<Survey[]>(surveysKey(pid), (cur) => cur?.filter((s) => s.id !== id));
     },
     onSettled: () => invalidateSurveys(qc, pid),
+  });
+}
+
+// ---------- feature flags and experiments ----------
+const flagsKey = (pid: string) => ['flags', pid] as const;
+export const useFlags = (pid: string, kind: FlagKind) =>
+  useQuery({ queryKey: [...flagsKey(pid), 'list', kind] as const, queryFn: () => api<Flag[]>(`${base(pid)}/flags`, { params: { kind } }), staleTime: 30_000 });
+export const useFlag = (pid: string, id: string | null) =>
+  useQuery({ queryKey: [...flagsKey(pid), id] as const, queryFn: () => api<Flag>(`${base(pid)}/flags/${id}`), staleTime: 30_000, enabled: !!id,
+    // the visual editor saves in another tab (POST /editor/flag): coming back shows what it saved
+    refetchOnWindowFocus: 'always' });
+export const useFlagUsage = (pid: string, id: string, r: TimeRange) =>
+  useQuery({
+    queryKey: ['flag-usage', pid, id, r.from, r.to] as const,
+    queryFn: ({ signal }) => api<FlagUsage>(`${base(pid)}/flags/${id}/usage`, { params: rp(r), signal }),
+    staleTime: STALE, placeholderData: keepPreviousData,
+  });
+/** Results cover the whole experiment (from its start), not the page's time range. */
+export const useExperimentResults = (pid: string, id: string, mde: number, enabled = true) =>
+  useQuery({
+    queryKey: ['experiment-results', pid, id, mde] as const,
+    queryFn: ({ signal }) => api<ExperimentResults>(`${base(pid)}/flags/${id}/results`, { params: { mde }, signal }),
+    staleTime: 60_000, placeholderData: keepPreviousData, enabled,
+  });
+export const useFlagAttributes = (pid: string) =>
+  useQuery({ queryKey: ['flag-attributes', pid] as const, queryFn: () => api<FlagAttribute[]>(`${base(pid)}/flag-attributes`), staleTime: 60_000 });
+const invalidateFlags = (qc: QueryClient, pid: string) =>
+  Promise.all([qc.invalidateQueries({ queryKey: flagsKey(pid) }), qc.invalidateQueries({ queryKey: ['experiment-results', pid] })]);
+export function useSaveFlag(pid: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, input }: { id?: string; input: Partial<FlagInput> }) =>
+      id ? api<Flag>(`${base(pid)}/flags/${id}`, { method: 'PATCH', body: input }) : api<Flag>(`${base(pid)}/flags`, { method: 'POST', body: input }),
+    onSuccess: (f) => qc.setQueryData([...flagsKey(pid), f.id], f),
+    onSettled: () => invalidateFlags(qc, pid),
+  });
+}
+export function useDeleteFlag(pid: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api<{ ok: true }>(`${base(pid)}/flags/${id}`, { method: 'DELETE' }),
+    onMutate: async (id) => {
+      await qc.cancelQueries({ queryKey: flagsKey(pid) });
+      for (const kind of ['flag', 'experiment'] as const) qc.setQueryData<Flag[]>([...flagsKey(pid), 'list', kind], (cur) => cur?.filter((f) => f.id !== id));
+    },
+    onSettled: () => invalidateFlags(qc, pid),
+  });
+}
+export const useFlagEditorLink = (pid: string) =>
+  useMutation({ mutationFn: ({ id, url }: { id: string; url?: string }) => api<FlagEditorLink>(`${base(pid)}/flags/${id}/editor`, { method: 'POST', body: url ? { url } : {} }) });
+export function useShipExperiment(pid: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, variant }: { id: string; variant: string }) => api<Flag>(`${base(pid)}/flags/${id}/ship`, { method: 'POST', body: { variant } }),
+    onSuccess: (f) => qc.setQueryData([...flagsKey(pid), f.id], f),
+    onSettled: () => invalidateFlags(qc, pid),
   });
 }
 

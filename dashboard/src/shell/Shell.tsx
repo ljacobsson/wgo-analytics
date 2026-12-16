@@ -399,7 +399,7 @@ const NEW_LABELS: Record<NavBadgePage, [string, string]> = {
 };
 const plural = (n: number, noun: string, after: string) => `${n > 99 ? '99+' : n} ${noun}${n === 1 ? '' : 's'}${after ? ' ' + after : ''}`;
 
-const NO_HISTORY_PAGES = new Set(['settings', 'widget', 'live', 'mcp', 'retention', 'get-started', 'company-context']);
+const NO_HISTORY_PAGES = new Set(['settings', 'widget', 'live', 'mcp', 'retention', 'get-started', 'company-context', 'experiments']);
 
 /** Shown when the range reaches back past the project's raw data. */
 function RetentionNote({ page, range }: { page: string; range: TimeRange }) {
