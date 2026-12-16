@@ -119,7 +119,11 @@ function ConnectCard({ setup, again }: { setup: SearchSetup; again?: boolean }) 
 }
 
 /** Admins: the install's Google OAuth client, so every project can "Sign in with Google". */
-export function GoogleAppSetup() {
+/**
+ * Adding the install's Google app (OAuth client), for admins. The same app signs in to Search Console and Google Ads;
+ * `api` is the Google Cloud API the page needs turned on.
+ */
+export function GoogleAppSetup({ api = 'search' }: { api?: 'search' | 'ads' }) {
   const app = useGoogleApp(true);
   const save = useSaveGoogleApp();
   const [clientId, setClientId] = useState('');
@@ -134,7 +138,7 @@ export function GoogleAppSetup() {
     <div className="mt-1 space-y-3 text-[12.5px] text-muted">
       <p>This WGO has no Google app for signing in yet. As an admin you can add one; it then works in every project.</p>
       <ol className="list-decimal space-y-1 pl-5">
-        <li>In <a className="text-accent hover:underline" href="https://console.cloud.google.com/apis/library/searchconsole.googleapis.com" target="_blank" rel="noreferrer">Google Cloud</a>, turn on the <b className="text-fg">Google Search Console API</b>.</li>
+        <li>In <a className="text-accent hover:underline" href={`https://console.cloud.google.com/apis/library/${api === 'ads' ? 'googleads' : 'searchconsole'}.googleapis.com`} target="_blank" rel="noreferrer">Google Cloud</a>, turn on the <b className="text-fg">{api === 'ads' ? 'Google Ads API' : 'Google Search Console API'}</b>.</li>
         <li>Set up the OAuth consent screen and publish it (<i>In production</i>): sign-ins of an app left in testing expire after 7 days.</li>
         <li>Create an OAuth client ID of type <b className="text-fg">Web application</b> with this authorized redirect URI:
           <span className="mt-1 flex items-center gap-2"><code className="min-w-0 truncate rounded bg-[var(--hl)] px-1.5 py-0.5 text-fg">{redirect || '…'}</code>{redirect && <CopyButton text={redirect} />}</span>

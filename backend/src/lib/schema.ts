@@ -417,6 +417,9 @@ export const SCHEMA_STATEMENTS: string[] = [
    )`,
   // the site's icon (favicon) as a data URL, refreshed with the screenshot
   `ALTER TABLE project_sites ADD COLUMN IF NOT EXISTS icon text`,
+  // the day of the last phone screenshot attempt (the executive summary's cover); NULL: the image is from before phone
+  // screenshots, so the site is taken again without waiting for the next day
+  `ALTER TABLE project_sites ADD COLUMN IF NOT EXISTS mobile_shot_day text`,
 
   // saved trigger destinations (lib/destinations.ts): a project's (project_id set) or an account's (owner_email set),
   // reusable by triggers. Project Slack channels connected before this live in `integrations` and are merged in.

@@ -13,22 +13,26 @@ import { adsRange, fmtCustomerId } from './shared';
 
 // ---------------------------------------------------------------- prerequisites
 
-function DeveloperToken({ admin }: { admin: boolean }) {
+function DeveloperToken({ appSet }: { appSet: boolean }) {
   const save = useSaveAdsApp();
   const [token, setToken] = useState('');
   const [error, setError] = useState('');
-  if (!admin) return <p className="text-[12.5px] text-muted">This WGO has no Google Ads developer token yet. An admin has to add it first.</p>;
   const submit = async () => {
     setError('');
     try { await save.mutateAsync({ developerToken: token.trim() }); setToken(''); } catch (e) { setError((e as Error).message); }
   };
   return (
     <div className="space-y-3 text-[12.5px] text-muted">
-      <p>
-        Google Ads needs a developer token. It comes from the <b className="text-fg">API Center</b> of a Google Ads manager account
-        (<a className="text-accent hover:underline" href="https://ads.google.com/aw/apicenter" target="_blank" rel="noreferrer">ads.google.com/aw/apicenter</a>).
-        Until Google approves it for Basic access it only works with test accounts. It is stored once for the whole WGO and works in every project.
-      </p>
+      <ol className="list-decimal space-y-1 pl-5">
+        {appSet && (
+          <li>In the Google Cloud project of the Google app WGO signs in with (the one added for Google Search), turn on
+            the <a className="text-accent hover:underline" href="https://console.cloud.google.com/apis/library/googleads.googleapis.com" target="_blank" rel="noreferrer"><b className="text-fg">Google Ads API</b></a>.</li>
+        )}
+        <li>In a Google Ads <b className="text-fg">manager account</b>, open the API Center
+          (<a className="text-accent hover:underline" href="https://ads.google.com/aw/apicenter" target="_blank" rel="noreferrer">ads.google.com/aw/apicenter</a>)
+          and copy the developer token. Until Google approves it for Basic access it only works with test accounts.</li>
+        <li>Paste it here. It is stored once for the whole WGO and works in every project.</li>
+      </ol>
       <div className="flex flex-wrap items-end gap-2">
         <div className="w-80 max-w-full">
           <Field label="Developer token">
@@ -43,21 +47,45 @@ function DeveloperToken({ admin }: { admin: boolean }) {
   );
 }
 
+/** What a member who isn't an admin reads: what's missing, and what to ask an admin for. */
+function AskAnAdmin({ setup }: { setup: AdsSetup }) {
+  return (
+    <div className="space-y-3 text-[12.5px] text-muted">
+      <p>Google Ads isn’t set up for this WGO yet. Only an admin can do this. They do it once and then it works in every project. Ask an admin to open this page and:</p>
+      <ol className="list-decimal space-y-1 pl-5">
+        {!setup.googleApp && (
+          <li>Add a <b className="text-fg">Google app</b> (an OAuth client from Google Cloud, with the Google Ads API turned on) that
+            WGO signs in with. The same app is used for Google Search, so they can add it on either page.</li>
+        )}
+        {setup.googleApp && <li>Turn on the <b className="text-fg">Google Ads API</b> in the Google Cloud project of the Google app WGO already signs in with.</li>}
+        {!setup.developerToken && (
+          <li>Add a <b className="text-fg">Google Ads developer token</b>, from the API Center of a Google Ads manager account.</li>
+        )}
+      </ol>
+      <p>After that, a project owner can sign in with Google here and pick the Google Ads account.</p>
+    </div>
+  );
+}
+
 function Prerequisites({ setup }: { setup: AdsSetup }) {
   return (
     <Card className="space-y-5 p-5">
       <h3 className="text-[14px] font-semibold">Before a project can connect</h3>
-      {!setup.googleApp && (
-        <div>
-          <h4 className="text-[13px] font-medium">Google OAuth client</h4>
-          {setup.admin ? <GoogleAppSetup /> : <p className="mt-1 text-[12.5px] text-muted">An admin has to add a Google OAuth client first.</p>}
-        </div>
-      )}
-      {!setup.developerToken && (
-        <div>
-          <h4 className="mb-1 text-[13px] font-medium">Google Ads developer token</h4>
-          <DeveloperToken admin={setup.admin} />
-        </div>
+      {!setup.admin ? <AskAnAdmin setup={setup} /> : (
+        <>
+          {!setup.googleApp && (
+            <div>
+              <h4 className="text-[13px] font-medium">1. Google app for signing in</h4>
+              <GoogleAppSetup api="ads" />
+            </div>
+          )}
+          {!setup.developerToken && (
+            <div>
+              <h4 className="mb-1 text-[13px] font-medium">{setup.googleApp ? 'Google Ads developer token' : '2. Google Ads developer token'}</h4>
+              <DeveloperToken appSet={setup.googleApp} />
+            </div>
+          )}
+        </>
       )}
     </Card>
   );

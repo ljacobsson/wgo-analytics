@@ -91,7 +91,7 @@ export async function runScreenshots(deadline: number, open: () => Promise<{ sho
   const due = await query<SiteRow>(
     `SELECT s.project_id, s.origin, s.icon, s.shot_origin, s.image_key, s.image_day, s.image_at
        FROM project_sites s JOIN projects p ON p.id = s.project_id
-      WHERE s.origin IS NOT NULL AND (s.shot_day IS NULL OR s.shot_day < $1 OR s.shot_origin IS NULL OR s.shot_origin <> s.origin)
+      WHERE s.origin IS NOT NULL AND (s.shot_day IS NULL OR s.shot_day < $1 OR s.shot_origin IS NULL OR s.shot_origin <> s.origin OR s.mobile_shot_day IS NULL)
       ORDER BY s.shot_day NULLS FIRST LIMIT 100`,
     [today],
   );
@@ -109,7 +109,7 @@ export async function runScreenshots(deadline: number, open: () => Promise<{ sho
         if (mobile) await location().put(mobileKeyOf(key), mobile);
         else await location().remove([mobileKeyOf(key)]).catch(() => undefined);
         await execute(
-          `UPDATE project_sites SET shot_day = $2, shot_origin = $3, shot_error = NULL, image_key = $4, image_day = $2, image_at = $5, icon = $6
+          `UPDATE project_sites SET shot_day = $2, shot_origin = $3, shot_error = NULL, image_key = $4, image_day = $2, image_at = $5, icon = $6, mobile_shot_day = $2
             WHERE project_id = $1`,
           [row.project_id, today, origin, key, new Date(), icon],
         );
@@ -120,7 +120,7 @@ export async function runScreenshots(deadline: number, open: () => Promise<{ sho
         // keep yesterday's image of the same site; an image of another site is dropped
         const keep = row.shot_origin === origin;
         await execute(
-          `UPDATE project_sites SET shot_day = $2, shot_origin = $3, shot_error = $4${keep ? '' : ', image_key = NULL, image_day = NULL, image_at = NULL, icon = NULL'}
+          `UPDATE project_sites SET shot_day = $2, shot_origin = $3, shot_error = $4, mobile_shot_day = $2${keep ? '' : ', image_key = NULL, image_day = NULL, image_at = NULL, icon = NULL'}
             WHERE project_id = $1`,
           [row.project_id, today, origin, reason],
         );

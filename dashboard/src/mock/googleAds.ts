@@ -5,7 +5,7 @@ import { rnd } from './rng';
 
 /**
  * Google Ads in mock mode. The demo project starts connected to "Acme Storefront" with a monthly budget of 3000
- * (?mock_ads_empty: not connected). Campaign numbers are made up from a few per-campaign rates so they hang together:
+ * (?mock_ads_empty: not connected; ?mock_noads: nor set up for the install, no Google app and no developer token). Campaign numbers are made up from a few per-campaign rates so they hang together:
  * clicks follow spend and cost per click, conversions follow clicks, and about 70% of the visits are matched to a
  * campaign until the account is tagged. A plan plays out over ~10 seconds (queued, running with steps, done) and
  * proposes four changes; applying a budget increase that takes the month over the budget is refused with a 409.
@@ -78,7 +78,7 @@ const STEPS: Array<[string, string]> = [
 ];
 
 function seed(email: string): State {
-  const empty = new URLSearchParams(location.search).has('mock_ads_empty');
+  const empty = new URLSearchParams(location.search).has('mock_ads_empty') || noAds();
   const settings: AdsSettings = empty
     ? { monthlyBudget: null, goalIds: [], instructions: '', updatedBy: null, updatedAt: null }
     : { monthlyBudget: 3000, goalIds: [], instructions: 'Never pause Brand. Keep Shopping under 15% of the spend.', updatedBy: email, updatedAt: ago(12 * DAY) };
@@ -99,7 +99,7 @@ function seed(email: string): State {
     ],
   });
   return {
-    developerToken: true,
+    developerToken: !noAds(),
     conns: empty ? {} : { prj_demo: connOf(ACCOUNTS[0], email) },
     settings: empty ? {} : { prj_demo: settings },
     suffix: {}, budgets: { ...BUDGETS0 }, status: Object.fromEntries(CAMPS.map((c) => [c.id, c.status])),
@@ -293,13 +293,15 @@ function undoChange(s: State, c: AdsChange) {
 
 // ---------------------------------------------------------------- routes
 
+const noAds = () => new URLSearchParams(location.search).has('mock_noads');
+
 /** /api/projects/{pid}/google-ads[/…]; `rest` is what follows `google-ads` in the path. */
 export function adsApi(method: string, pid: string, rest: string[], url: URL, body: unknown, email: string, owner: boolean, admin: boolean, _goals: Goal[]): unknown {
   const s = load(email);
   if (advance(s, pid)) save(s);
   const conn = s.conns[pid];
   const settings = s.settings[pid] ?? noSettings();
-  const setup = (): AdsSetup => ({ googleApp: true, developerToken: s.developerToken, canManage: owner, admin, connection: s.conns[pid] ?? null, settings: s.settings[pid] ?? noSettings() });
+  const setup = (): AdsSetup => ({ googleApp: !noAds(), developerToken: s.developerToken, canManage: owner, admin, connection: s.conns[pid] ?? null, settings: s.settings[pid] ?? noSettings() });
   const needOwner = () => { if (!owner) throw new AdsMockError(403, 'Only project owners can do that'); };
   const [what, id, action] = rest;
 
@@ -394,5 +396,5 @@ export function adsAppApi(method: string, body: unknown, admin: boolean): AdsApp
     s.developerToken = true; save(s);
   }
   if (method === 'DELETE') { s.developerToken = false; save(s); }
-  return { developerTokenSet: s.developerToken, googleApp: true };
+  return { developerTokenSet: s.developerToken, googleApp: !noAds() };
 }

@@ -95,7 +95,7 @@ function SettingsDialog({ open, onClose, data }: { open: boolean; onClose: () =>
 
         <fieldset disabled={!owner} className={cn('space-y-5', !s.enabled && 'opacity-60')}>
           <Field label="Share of sessions to record" hint="Picked at random per session. Set 0 to record only sessions that match a trigger.">
-            <div className="flex items-center gap-2"><input className="field !w-28 tnum" type="number" min={0} max={100} step={0.1} value={pct} onChange={(e) => setPct(e.target.value)} /><span className="text-muted">%</span></div>
+            <div className="flex items-center gap-2"><input className="field !w-28 tnum" type="number" min={0} max={100} step={0.1} value={pct} onChange={(e) => { setPct(e.target.value); if (Number(e.target.value) > 0) setS((x) => ({ ...x, enabled: true })); }} /><span className="text-muted">%</span></div>
           </Field>
 
           <div>
@@ -106,7 +106,7 @@ function SettingsDialog({ open, onClose, data }: { open: boolean; onClose: () =>
                   <select className="field !w-48 shrink-0" value={t.type} onChange={(e) => setTrigger(i, { type: e.target.value as RecordingTriggerType })}>
                     {(Object.keys(TRIGGERS) as RecordingTriggerType[]).map((k) => <option key={k} value={k}>{TRIGGERS[k].label}</option>)}
                   </select>
-                  <input className="field font-mono !text-[12px]" placeholder={TRIGGERS[t.type].placeholder} title={TRIGGERS[t.type].hint} value={t.value} onChange={(e) => setTrigger(i, { value: e.target.value })} />
+                  <input className="field font-mono !text-[12px]" placeholder={TRIGGERS[t.type].placeholder} title={TRIGGERS[t.type].hint} value={t.value} onChange={(e) => { setTrigger(i, { value: e.target.value }); if (e.target.value.trim()) setS((x) => ({ ...x, enabled: true })); }} />
                   <button type="button" onClick={() => setS({ ...s, triggers: s.triggers.filter((_, j) => j !== i) })} title="Remove" className="rounded-md p-1.5 text-faint hover:bg-[var(--hl)] hover:text-bad cursor-pointer"><Trash2 size={14} /></button>
                 </div>
               ))}

@@ -84,6 +84,23 @@ d('project sites and screenshots (PostgreSQL)', async () => {
     expect(again.opened()).toBe(0);
   });
 
+  it('takes an image from before phone screenshots again the same day, once', async () => {
+    await query('UPDATE project_sites SET mobile_shot_day = NULL WHERE project_id = $1', [pid]);
+    await location().remove([S.mobileKeyOf(S.siteImageKey(pid, day(now)))]);
+    expect((await S.siteShots(pid)).mobile).toBeNull();
+    const b = browser(async () => jpeg('day1'));
+    expect(await S.runScreenshots(Date.now() + 60_000, b.open, now + 2 * 3600e3)).toEqual({ shot: 1, failed: 0 });
+    expect(Buffer.from((await S.siteShots(pid)).mobile!).toString()).toBe('day1-mobile');
+    expect(await S.runScreenshots(Date.now() + 60_000, b.open, now + 3 * 3600e3)).toEqual({ shot: 0, failed: 0 });
+
+    // a site that fails isn't retried every run either
+    await query('UPDATE project_sites SET mobile_shot_day = NULL WHERE project_id = $1', [pid]);
+    const fail = browser(async () => { throw new Error('timeout'); });
+    expect(await S.runScreenshots(Date.now() + 60_000, fail.open, now + 4 * 3600e3)).toEqual({ shot: 0, failed: 1 });
+    expect(await S.runScreenshots(Date.now() + 60_000, fail.open, now + 5 * 3600e3)).toEqual({ shot: 0, failed: 0 });
+    await query('UPDATE project_sites SET shot_error = NULL WHERE project_id = $1', [pid]);
+  });
+
   it('replaces the image the next day and deletes the old one', async () => {
     const b = browser(async () => jpeg('day2'));
     expect(await S.runScreenshots(Date.now() + 60_000, b.open, now + DAY)).toEqual({ shot: 1, failed: 0 });

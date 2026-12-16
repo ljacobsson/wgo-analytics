@@ -230,11 +230,13 @@ export function Shell({ page, children }: { page: string; children: ReactNode })
     ...(agentOn ? [['agent-activity', 'Activity'], ['pull-requests', 'Pull requests']] as Array<[string, string]> : []),
     ...((agentOn || me.data?.admin) ? [['fix-agent', 'Configuration'] as [string, string]] : []),
   ];
+  // Google Ads is in the menu even before the install has a Google app and a developer token: its Setup tab says how
+  // to add them. Only a workspace whose plan leaves it out hides it.
   const allSections: Array<{ group: string; items: [string, string][] }> = NAV_GROUPS.flatMap((g) => [
     ...(g === 'Connect' && agentItems.length ? [{ group: 'Agents', items: agentItems }] : []),
     {
       group: g,
-      items: [...PAGES.filter((p) => p.group === g && (demo || p.id !== 'site-review' || features.siteReview || (me.data?.admin && (!workspace || workspace.features.siteReview))) && (demo || p.id !== 'google-ads' || features.googleAds || (me.data?.admin && (!workspace || workspace.features.googleAds)))
+      items: [...PAGES.filter((p) => p.group === g && (demo || p.id !== 'site-review' || features.siteReview || (me.data?.admin && (!workspace || workspace.features.siteReview))) && (demo || p.id !== 'google-ads' || !workspace || workspace.limits.features.googleAds !== false)
         && (demo || !workspace || ((p.id !== 'outreach' || workspace.features.outreach) && (p.id !== 'recordings' || workspace.features.recordings)))).map((p) => [p.id, p.label] as [string, string]), ...(g === 'Connect' ? connectExtras : [])],
     },
   ]);
