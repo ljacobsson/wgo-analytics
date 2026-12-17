@@ -18,7 +18,7 @@ const MIN_ROW_VALUE = 10;
 
 /** How much a section's news counts for the highlights. */
 const SECTION_WEIGHT: Record<SummarySectionId, number> = {
-  traffic: 1, conversions: 1.2, seo: 1, ai_visibility: 1, ai_traffic: 0.9, paid: 1, performance: 0.8, reliability: 0.9, site_health: 0.7, competitors: 0.9,
+  traffic: 1, conversions: 1.2, seo: 1, ai_visibility: 1, ai_traffic: 0.9, paid: 1, performance: 0.8, reliability: 0.9, site_health: 0.7, competitors: 0.9, custom: 1,
 };
 
 const pct = (v: number) => `${Math.round(Math.abs(v) * 100)}%`;

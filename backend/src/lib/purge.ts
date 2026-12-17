@@ -8,6 +8,7 @@ import { purgeOutreachImages } from './outreachImages';
 import { purgeSiteReviews } from './siteReviews';
 import { location } from './store/files';
 import { projectPrefix, RAW_TABLES } from './store/tables';
+import { datasetsPrefix } from './datasets/store';
 
 /**
  * Removes the data of deleted projects (lib/projects.ts deleteProject), from the maintenance job.
@@ -71,6 +72,10 @@ export async function purgeDeletedProjects(deadline: number, now = Date.now()): 
       files += list.length;
     }
     files += await purgeAiSearchFiles(id);
+    // imported datasets' records (lib/datasets/); their rows went with PROJECT_CONFIG_TABLES
+    const datasetFiles = await location().list(datasetsPrefix(id));
+    if (datasetFiles.length) await location().remove(datasetFiles.map((f) => f.key));
+    files += datasetFiles.length;
     if (now - deleted_at.getTime() >= GRACE_MS) {
       await execute('DELETE FROM deleted_projects WHERE id = $1', [id]);
       purged.push(id);

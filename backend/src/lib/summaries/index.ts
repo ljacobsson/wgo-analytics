@@ -3,7 +3,9 @@ import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
 import {
   SUMMARY_SECTIONS, type ExecutiveSummaryNotice, type Summary, type SummaryConfig, type SummaryInput, type SummaryKpi, type SummaryReport,
   type SummaryRun, type SummaryRunSummary, type SummarySchedule, type SummarySectionConfig, type SummarySectionId, type SummarySources,
+  type SummaryBetter, type SummaryCustomItem, type SummaryUnit,
 } from '../../contract';
+import { sanitizeSqlTile } from '../dashboards';
 import { execute, query } from '../db';
 import { emailEnabled, sendEmail } from '../email';
 import { listGoals } from '../goals';
@@ -54,10 +56,53 @@ const int = (v: unknown, min: number, max: number, what: string) => {
   return v as number;
 };
 
+export const MAX_CUSTOM_ITEMS = 8;
+const CUSTOM_VIZ: ReadonlyArray<SummaryCustomItem['viz']> = ['number', 'line', 'bars'];
+const UNITS: readonly SummaryUnit[] = ['count', 'percent', 'ms', 'score', 'money', 'position', 'number'];
+const BETTER: readonly SummaryBetter[] = ['up', 'down', 'none'];
+
+/** The custom section: its own title and 1-8 SQL items (SummaryCustomItem). */
+function sanitizeCustom(o: Record<string, unknown>): SummarySectionConfig {
+  const out: SummarySectionConfig = { id: 'custom', metrics: [], charts: [] };
+  if (o.title !== undefined && o.title !== null && o.title !== '') {
+    if (typeof o.title !== 'string' || o.title.trim().length > 80) throw new HttpError(400, 'Your data: the title is at most 80 characters');
+    if (o.title.trim()) out.title = o.title.trim();
+  }
+  if (!Array.isArray(o.items) || !o.items.length) throw new HttpError(400, 'Your data: add at least one number or chart');
+  if (o.items.length > MAX_CUSTOM_ITEMS) throw new HttpError(400, `Your data: at most ${MAX_CUSTOM_ITEMS} numbers and charts`);
+  const ids = new Set<string>();
+  out.items = o.items.map((raw, k) => {
+    const it = (raw ?? {}) as Record<string, unknown>;
+    const where = `Your data, item ${k + 1}`;
+    if (typeof it.id !== 'string' || !/^[A-Za-z0-9_-]{1,40}$/.test(it.id)) throw new HttpError(400, `${where}: id must be 1-40 letters, digits, - or _`);
+    if (ids.has(it.id)) throw new HttpError(400, `${where}: the id ${it.id} is used twice`);
+    ids.add(it.id);
+    const title = typeof it.title === 'string' ? it.title.trim() : '';
+    if (!title || title.length > 120) throw new HttpError(400, `${where}: the title must be 1-120 characters`);
+    if (!CUSTOM_VIZ.includes(it.viz as never)) throw new HttpError(400, `${where}: viz must be one of ${CUSTOM_VIZ.join(', ')}`);
+    const item: SummaryCustomItem = { id: it.id, title, viz: it.viz as SummaryCustomItem['viz'], sql: sanitizeSqlTile(it.sql, `${title}`) };
+    if (it.unit !== undefined && it.unit !== null) {
+      if (!UNITS.includes(it.unit as SummaryUnit)) throw new HttpError(400, `${title}: unit must be one of ${UNITS.join(', ')}`);
+      item.unit = it.unit as SummaryUnit;
+    }
+    if (it.better !== undefined && it.better !== null) {
+      if (!BETTER.includes(it.better as SummaryBetter)) throw new HttpError(400, `${title}: better must be up, down or none`);
+      item.better = it.better as SummaryBetter;
+    }
+    if (it.currency !== undefined && it.currency !== null && it.currency !== '') {
+      if (typeof it.currency !== 'string' || !/^[A-Z]{3}$/.test(it.currency)) throw new HttpError(400, `${title}: currency must be a 3-letter code such as EUR`);
+      item.currency = it.currency;
+    }
+    return item;
+  });
+  return out;
+}
+
 function sanitizeSection(raw: unknown, i: number): SummarySectionConfig {
   const o = (raw ?? {}) as Record<string, unknown>;
   const def = SUMMARY_SECTIONS.find((s) => s.id === o.id);
   if (!def) throw new HttpError(400, `Section ${i + 1}: id must be one of ${SUMMARY_SECTIONS.map((s) => s.id).join(', ')}`);
+  if (def.id === 'custom') return sanitizeCustom(o);
   const pick = (v: unknown, known: readonly { id: string }[], what: string): string[] => {
     if (v === undefined) return [];
     if (!Array.isArray(v)) throw new HttpError(400, `${def.title}: ${what} must be a list`);
@@ -235,6 +280,8 @@ export async function sources(pid: string, now = Date.now()): Promise<SummarySou
     reliability: ok,
     site_health: site ? ok : no('Run a site review first'),
     competitors: watched ? ok : no('Watch competitors on the Competitors page first'),
+    // SQL over datasets or any table: always possible
+    custom: ok,
   };
   return { sections, goals: goals.map((g) => ({ id: g.id, name: g.name })), rawDays: raw.days };
 }

@@ -1571,6 +1571,26 @@ export const SCHEMA_STATEMENTS: string[] = [
      PRIMARY KEY (project_id, id)
    )`,
   `CREATE UNIQUE INDEX ASYNC IF NOT EXISTS flags_key_idx ON flags (project_id, key)`,
+  // datasets: data other systems send (lib/datasets/). The records live as Parquet in the data bucket
+  // (datasets/project_id=…/dataset=<id>/); this row is the table's name, how records are keyed (key_fields, a JSON
+  // list of dotted paths; [] = by content) and the columns discovered so far (DatasetColumn[]). schema_version goes
+  // up with every change of columns, so concurrent imports that each add columns don't overwrite each other.
+  `CREATE TABLE IF NOT EXISTS datasets (
+     project_id uuid NOT NULL,
+     id uuid NOT NULL,
+     name text NOT NULL,
+     description text,
+     key_fields jsonb NOT NULL,
+     columns jsonb NOT NULL,
+     schema_version int NOT NULL DEFAULT 0,
+     created_by text NOT NULL,
+     created_at timestamptz NOT NULL DEFAULT now(),
+     updated_at timestamptz NOT NULL DEFAULT now(),
+     PRIMARY KEY (project_id, id)
+   )`,
+  `CREATE UNIQUE INDEX ASYNC IF NOT EXISTS datasets_name_idx ON datasets (project_id, name)`,
+  // secret key of the systems that send records to datasets (POST /import/v1/{dataset}), like upload_key
+  `ALTER TABLE projects ADD COLUMN IF NOT EXISTS import_key text`,
   // attribute names (jwt.email, header.x-tenant) the visual editor saw on the site, for the rule builder's autocomplete;
   // never their values
   `CREATE TABLE IF NOT EXISTS flag_attributes (

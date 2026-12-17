@@ -685,6 +685,10 @@ Resources:
             - Effect: Allow
               Action: dsql:DbConnectAdmin
               Resource: !GetAtt DsqlCluster.ResourceArn
+            # deleting a dataset deletes its records (lib/datasets/)
+            - Effect: Allow
+              Action: s3:DeleteObject
+              Resource: !Sub '${DataBucket.Arn}/datasets/*'
             - Effect: Allow
               Action: lambda:InvokeFunction
               Resource: !GetAtt TriggerFunction.Arn
@@ -1108,6 +1112,38 @@ Resources:
         External: [pg-native, '@duckdb/node-api']
         EntryPoints: [src/handlers/privacy.ts]
 
+  # Records other systems send to a project's datasets: POST /import/v1/{dataset} (lib/datasets/). Authenticated in the
+  # function by the project's import key (header x-wgo-import-key), so no Cognito authorizer. Each request is written
+  # straight away as one Parquet file under datasets/ (the maintenance job merges them).
+  ImportFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ./
+      Handler: imports.handler
+      # a 5 MB body of records, parsed and written as Parquet
+      MemorySize: 1024
+      Timeout: 20
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: dsql:DbConnectAdmin
+              Resource: !GetAtt DsqlCluster.ResourceArn
+            - Effect: Allow
+              Action: s3:PutObject
+              Resource: !Sub '${DataBucket.Arn}/datasets/*'
+      Events:
+        ImportRecords:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Path: '/import/v1/{dataset}', Method: POST }
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: es2022
+        Sourcemap: true
+        External: [pg-native, '@duckdb/node-api']
+        EntryPoints: [src/handlers/imports.ts]
+
   # MCP server (/mcp) and its OAuth discovery documents. No API Gateway authorizer: unauthenticated calls must
   # get the 401 + WWW-Authenticate challenge that starts the OAuth flow, so the function verifies tokens.
   # Its public URL comes from the request (CloudFront Function below), not from the distribution: the
@@ -1176,6 +1212,10 @@ Resources:
             - Effect: Allow
               Action: s3:PutObject
               Resource: !Sub 'arn:${AWS::Partition}:s3:::${DataBucket}/sourcemaps/*'
+            # import_records writes records to a dataset (lib/datasets/)
+            - Effect: Allow
+              Action: s3:PutObject
+              Resource: !Sub '${DataBucket.Arn}/datasets/*'
             # erase_user hashes the subject of a GDPR request
             - Effect: Allow
               Action: secretsmanager:GetSecretValue
@@ -2014,7 +2054,7 @@ Resources:
       SchemaVersion: !Ref SchemaVersion
       # turning Workspaces on re-runs the migration, which moves existing projects into workspaces
       Workspaces: !Ref Workspaces
-      SchemaHash: '2026-12-17-3' # bump when src/lib/schema.ts changes
+      SchemaHash: '2026-12-17-4' # bump when src/lib/schema.ts changes
 
   # ---------------------------------------------------------------- dashboard + SDK hosting
   WebBucket:
@@ -2305,6 +2345,15 @@ Resources:
             Compress: true
           # source map uploads (CI): the upload key header must reach the function
           - PathPattern: /sourcemaps/*
+            TargetOriginId: api
+            ViewerProtocolPolicy: https-only
+            AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]
+            CachedMethods: [GET, HEAD]
+            CachePolicyId: !FindInMap [CloudFront, Managed, CachingDisabled]
+            OriginRequestPolicyId: !FindInMap [CloudFront, Managed, AllViewerExceptHostHeader]
+            Compress: false
+          # records for datasets (another system's webhook): the import key header must reach the function
+          - PathPattern: /import/*
             TargetOriginId: api
             ViewerProtocolPolicy: https-only
             AllowedMethods: [GET, HEAD, OPTIONS, PUT, PATCH, POST, DELETE]

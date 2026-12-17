@@ -337,14 +337,39 @@ function competitorsMock(ctx: Ctx, charts: string[]): Built {
 
 // ---------------------------------------------------------------- report
 
+const SEGMENTS = ['Enterprise', 'Mid-market', 'SMB', 'Partners', 'Self-serve'];
+
+/** "Your data": there's no SQL in mock mode, so each item gets made-up numbers of the right shape. */
+function customMock(ctx: Ctx, cfg: SummarySectionConfig): SummarySection {
+  const def = SUMMARY_SECTIONS.find((s) => s.id === 'custom')!;
+  const kpis: SummaryKpi[] = [], charts: SummaryChart[] = [];
+  (cfg.items ?? []).forEach((item, n) => {
+    const seed = [...item.id].reduce((a, c) => a + c.charCodeAt(0), n * 31);
+    const unit = item.unit ?? 'count';
+    const scale = unit === 'percent' ? 0.04 : unit === 'score' ? 8 : 200 + Math.round(rnd(seed) * 1800);
+    const daily = (t: number) => {
+      const v = scale * (0.6 + rnd(seed, Math.floor(t / DAY)) * 0.8) * (1 + (t - ctx.now) / (120 * DAY));
+      return unit === 'count' || unit === 'money' ? Math.round(v) : Math.round(v * 1000) / 1000;
+    };
+    const per = (w: Win) => (unit === 'percent' || unit === 'score' ? total(ctx, w, daily) / Math.max(1, days(w, ctx.tz).length) * (unit === 'percent' ? 7 : 1) : total(ctx, w, daily));
+    if (item.viz === 'number') kpis.push(kpi({ id: item.id, label: item.title, unit, better: item.better ?? 'up' }, { value: per(ctx.W), previous: per(ctx.P), ...(item.currency ? { currency: item.currency } : {}) }));
+    else if (item.viz === 'line') charts.push(line(ctx, item.id, item.title, unit, daily, item.currency));
+    else charts.push(bars(item.id, item.title, unit, split(ctx, SEGMENTS.map((label, i) => ({ label, w: 5 - i, g: rnd(seed, i) - 0.4 })), (w) => total(ctx, w, daily)), item.currency));
+  });
+  const s: SummarySection = { id: 'custom', title: cfg.title || def.title, page: def.page, status: 'ok', note: null, kpis, charts, bullets: [] };
+  s.bullets = sectionBullets(s, ctx.W.to.getTime() - ctx.W.from.getTime());
+  return s;
+}
+
 function section(ctx: Ctx, cfg: SummarySectionConfig): SummarySection {
+  if (cfg.id === 'custom') return customMock(ctx, cfg);
   const def = SUMMARY_SECTIONS.find((s) => s.id === cfg.id)!;
   const built: Built = {
     traffic: () => traffic(ctx, cfg.charts), conversions: () => conversions(ctx, cfg.charts, cfg.goalId), seo: () => seo(ctx, cfg.charts),
     ai_visibility: () => aiVisibility(ctx, cfg.charts), ai_traffic: () => aiTraffic(ctx, cfg.charts), paid: () => paid(ctx, cfg.charts),
     performance: () => performance(ctx, cfg.charts), reliability: () => reliability(ctx, cfg.charts), site_health: () => siteHealth(ctx, cfg.charts),
     competitors: () => competitorsMock(ctx, cfg.charts),
-  }[cfg.id]();
+  }[cfg.id as Exclude<typeof cfg.id, 'custom'>]();
   const kpis: SummaryKpi[] = cfg.metrics.flatMap((id) => {
     const m = def.metrics.find((x) => x.id === id), input = built.kpis[id];
     return m && input ? [kpi(m, input)] : [];
@@ -373,6 +398,11 @@ function check(config: SummaryConfig | undefined): SummaryConfig {
   for (const s of config.sections) {
     const def = SUMMARY_SECTIONS.find((d) => d.id === s.id);
     if (!def) throw new SummaryMockError(400, `Unknown section "${s.id}"`);
+    if (s.id === 'custom') {
+      if (!s.items?.length) throw new SummaryMockError(400, 'Your data: add at least one number or chart');
+      for (const it of s.items) if (!it.title?.trim() || !it.sql?.query?.trim()) throw new SummaryMockError(400, 'Your data: every item needs a title and a query');
+      continue;
+    }
     if (!s.metrics.length && !s.charts.length) throw new SummaryMockError(400, `${def.title}: pick at least one metric or chart`);
   }
   return config;

@@ -58,6 +58,7 @@ export const FUNCTIONS: Record<string, { category: CostCategory; memoryMb: numbe
   SurveyFunction: { category: 'ingestion', memoryMb: 512, feeds: 'other' },
   FlagsFunction: { category: 'ingestion', memoryMb: 512, feeds: 'other' },
   SourcemapFunction: { category: 'ingestion', memoryMb: 512, feeds: 'other' },
+  ImportFunction: { category: 'ingestion', memoryMb: 1024, feeds: 'other' },
   ApiFunction: { category: 'querying', memoryMb: 2048 },
   McpFunction: { category: 'querying', memoryMb: 2048 },
   McpAuthFunction: { category: 'querying', memoryMb: 256 },

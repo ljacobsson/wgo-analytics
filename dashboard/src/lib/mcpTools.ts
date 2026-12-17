@@ -53,6 +53,14 @@ export const MCP_TOOLS: Array<{ group: string; tools: Array<[string, string]> }>
       ['get_dashboard', 'One dashboard’s tiles'], ['create_dashboard', 'Build a dashboard'], ['update_dashboard', 'Change a dashboard'],
       ['add_dashboard_tile', 'Add a tile'], ['delete_dashboard', 'Remove a dashboard'],
       ['list_executive_summaries', 'Saved executive summaries'], ['get_executive_summary', 'A summary’s KPIs, trends and charts'], ['run_executive_summary', 'Run a summary now'],
+      ['list_summary_sections', 'What a summary can show'], ['create_executive_summary', 'Set up a weekly or monthly report'], ['update_executive_summary', 'Change a summary'],
+      ['delete_executive_summary', 'Remove a summary'],
+    ],
+  },
+  {
+    group: 'Datasets and SQL',
+    tools: [
+      ['list_datasets', 'Imported data and its columns'], ['import_records', 'Add, update or delete records'], ['run_sql', 'DuckDB SQL over all the data'],
     ],
   },
   {

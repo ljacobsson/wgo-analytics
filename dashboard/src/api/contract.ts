@@ -95,6 +95,13 @@ export interface ServerKey {
   serverKey: string; // sk_…
 }
 
+// GET /api/projects/{pid}/import-key and POST /api/projects/{pid}/rotate-import-key (owners only; 403 otherwise)
+//   Secret for the systems that send records to the project's datasets (POST /import/v1/{dataset}, header
+//   x-wgo-import-key). It can only add and delete records. Created on first read.
+export interface ImportKey {
+  importKey: string; // ik_…
+}
+
 // GET  /api/projects/{pid}/erasures -> ErasureRequest[]   (owners only), newest first
 // POST /api/projects/{pid}/erasures  ErasureInput -> ErasureRequest   (owners only)
 // POST /privacy/erasures  ErasureInput -> 202 ErasureRequest   (header x-wgo-server-key)
@@ -2960,9 +2967,11 @@ export interface MeasureNames {
 // POST /api/projects/{pid}/sql          body SqlRequest       -> SqlResult
 // POST /api/projects/{pid}/sql/export   body SqlExportRequest -> SqlExport
 // GET  /api/projects/{pid}/sql/schema                          -> SqlSchema
-// Every table holds the rows of [from, to) only (default the last 24 hours, at most 92 days). One statement per
-// request. A query that fails is a 400 with DuckDB's message, which usually ends in a `LINE n: …` excerpt with a ^
-// under the position.
+// Every raw table holds the rows of [from, to) only (default the last 24 hours, at most 92 days). Datasets (imported
+// data, see below) are tables too, by their name (also as data.<name>), and hold all their records whatever the range:
+// filter them on their own columns, e.g. `WHERE closed_at >= range_start() AND closed_at < range_end()`. range_start()
+// and range_end() are [from, to) as TIMESTAMPs (UTC). One statement per request. A query that fails is a 400 with
+// DuckDB's message, which usually ends in a `LINE n: …` excerpt with a ^ under the position.
 export interface SqlRequest {
   sql: string;
   from?: string;
@@ -2997,8 +3006,9 @@ export interface SqlExport {
 export interface SqlSchema {
   tables: Array<{
     name: string;
+    kind?: 'raw' | 'dataset'; // dataset: imported data (no time range applies)
     description: string;
-    timeColumn: string;
+    timeColumn: string; // '' when the range doesn't apply
     columns: Array<{ name: string; type: string; description?: string }>;
   }>;
   functions: Array<{
@@ -3010,6 +3020,90 @@ export interface SqlSchema {
   }>;
   keywords: string[];
 }
+
+// ---------- datasets (imported data) ----------
+// Data from other systems (a CRM, an ERP, billing, support…) as named tables of the project. A dataset is a set of JSON
+// records; its columns are discovered from the records that arrive (nested objects become columns of their own, e.g.
+// properties.email -> properties_email; arrays stay JSON), and a column's type widens when a record needs it (an
+// integer column that gets 1.5 becomes DOUBLE, any type that gets text becomes VARCHAR). Nothing is lost when a type
+// changes: every column is read from the stored records, and `_record` holds each whole record.
+//
+// No duplicates: every record has a key, its key fields' values (keyFields, chosen when the dataset is created, else the
+// first of id, _id, uuid, key, Id, ID that every record of the first request has). A record whose key was seen before
+// replaces it (the latest version wins), so sending the same record twice, or the whole export again, never adds a row.
+// A dataset without key fields keys each record by its content: identical records are kept once.
+// Every dataset table has `_key` (the record's key), `_imported_at` (when its current version arrived) and `_record`
+// (the whole record, JSON) besides the discovered columns.
+//
+// Sending records (any system that can call a webhook; MCP: import_records):
+// POST /import/v1/{dataset}   header x-wgo-import-key: ik_… (or Authorization: Bearer ik_…, or ?token=ik_…)
+//   body: a JSON object (one record), a JSON array of records, NDJSON (one record per line), or
+//         { "records": [...], "delete": [...], "key": "id" | ["a", "b"] }. delete: keys of records to remove (the key
+//         value, or an object with the key fields). At most 10,000 records and 5 MB per request (gzip allowed).
+//   ?key=id or ?key=account_id,line: the key fields, when this request creates the dataset (dotted paths for nested
+//   fields: properties.hs_object_id). A dataset that doesn't exist yet is created by its first request.
+//   -> 200 ImportResult. Records without their key fields are rejected one by one; a request whose records were all
+//      rejected is a 400, and so is an invalid dataset name. 401: unknown key. 413: too big. 503: a cost budget paused collection.
+export const DATASET_NAME_RE = /^[a-z][a-z0-9_]{0,62}$/; // a lowercase SQL name: letters, digits, _
+export const MAX_DATASETS = 50;
+export const MAX_DATASET_COLUMNS = 400;
+export const MAX_IMPORT_RECORDS = 10_000;
+export type DatasetColumnType = 'VARCHAR' | 'BIGINT' | 'DOUBLE' | 'BOOLEAN' | 'DATE' | 'TIMESTAMP' | 'JSON';
+export interface DatasetColumn {
+  name: string; // the SQL column
+  path: string[]; // where it is in a record, e.g. ["properties", "email"]
+  type: DatasetColumnType; // TIMESTAMP: ISO 8601 text, in UTC; numbers sent as text ("1200.50") count as numbers
+  firstSeen: string;
+}
+export interface Dataset {
+  id: string;
+  name: string; // the table name in SQL
+  description: string | null;
+  keyFields: string[]; // dotted paths; [] = keyed by content
+  columns: DatasetColumn[];
+  createdBy: string; // an email, or "import key" / "mcp:<email>"
+  createdAt: string;
+  updatedAt: string; // when the name, description or columns last changed
+}
+export interface DatasetStats {
+  files: number;
+  bytes: number;
+  lastImportAt: string | null;
+}
+export interface DatasetListItem extends Dataset {
+  stats: DatasetStats;
+}
+export interface DatasetDetail extends DatasetListItem {
+  rows: number; // records now (latest versions, without deleted ones)
+  sample: SqlResult; // the latest 20 records
+}
+export interface DatasetInput {
+  name: string;
+  description?: string | null;
+  keyFields?: string[]; // only when creating; [] = keyed by content
+}
+export interface ImportRequest {
+  records?: unknown[];
+  delete?: unknown[];
+  key?: string | string[];
+}
+export interface ImportResult {
+  dataset: string;
+  created: boolean; // this request created the dataset
+  keyFields: string[];
+  received: number; // records in the request
+  stored: number; // records written (a key sent twice in one request is written once: the last one)
+  deleted: number;
+  rejected: Array<{ index: number; delete?: true; reason: string }>; // the first 20; index: in records, or in delete (delete: true)
+  rejectedCount: number;
+  newColumns: string[]; // columns this request added or widened
+}
+// GET    /api/projects/{pid}/datasets -> DatasetListItem[] (by name)
+// POST   /api/projects/{pid}/datasets  DatasetInput -> Dataset (an empty dataset, to send records to later)
+// GET    /api/projects/{pid}/datasets/{id} -> DatasetDetail
+// PATCH  /api/projects/{pid}/datasets/{id}  { name?, description? } -> Dataset
+// DELETE /api/projects/{pid}/datasets/{id} -> { ok: true } (owners only: the dataset and all its records)
+// POST   /api/projects/{pid}/datasets/{id}/records  ImportRequest | record[] -> ImportResult (any member, like the webhook)
 
 // ---------- custom dashboards ----------
 // A dashboard belongs to its project: every member sees and edits it.
@@ -4393,7 +4487,7 @@ export interface NavBadges {
 // POST   /api/projects/{pid}/summaries/{id}/runs/{runId}/pptx -> SummaryDeck (a PowerPoint of the run, native charts)
 // POST   /api/projects/{pid}/summaries/{id}/runs/{runId}/pdf  -> SummaryDeck (the same slides as a PDF)
 
-export type SummarySectionId = 'traffic' | 'conversions' | 'seo' | 'ai_visibility' | 'ai_traffic' | 'paid' | 'performance' | 'reliability' | 'site_health' | 'competitors';
+export type SummarySectionId = 'traffic' | 'conversions' | 'seo' | 'ai_visibility' | 'ai_traffic' | 'paid' | 'performance' | 'reliability' | 'site_health' | 'competitors' | 'custom';
 /**
  * The period a run covers, in the summary's time zone. last_Nd: the N whole days before today. last_week: Monday to
  * Sunday. month_to_date: the 1st until the run. Each is compared with the period of the same length right before it
@@ -4537,6 +4631,12 @@ export const SUMMARY_SECTIONS: readonly SummarySectionDef[] = [
       sChart('matrix', 'Who covers what', true),
     ],
   },
+  // numbers and charts the summary's author defines with SQL (SummaryCustomItem): no catalog of its own
+  {
+    id: 'custom', title: 'Your data', page: 'datasets',
+    description: 'Numbers and charts you define with SQL: over imported datasets (CRM, ERP…) or any table of the SQL editor.',
+    metrics: [], charts: [],
+  },
 ];
 
 export const SUMMARY_PRESETS: ReadonlyArray<{ id: string; label: string; description: string; sections: SummarySectionId[] }> = [
@@ -4548,9 +4648,29 @@ export const SUMMARY_PRESETS: ReadonlyArray<{ id: string; label: string; descrip
 
 export interface SummarySectionConfig {
   id: SummarySectionId;
-  metrics: string[]; // SummaryMetricDef ids, in order
-  charts: string[]; // SummaryChartDef ids, in order
+  metrics: string[]; // SummaryMetricDef ids, in order (custom: [])
+  charts: string[]; // SummaryChartDef ids, in order (custom: [])
   goalId?: string; // conversions, ai_traffic: the goal (default: the first goal)
+  title?: string; // custom: the section's heading (default "Your data"), up to 80 characters
+  items?: SummaryCustomItem[]; // custom: 1-8, in order
+}
+/**
+ * A number or chart of the custom section: one SQL query (like a SQL dashboard tile) run for the period, where
+ * range_start() and range_end() are the period's bounds (and raw tables hold its rows), and again for the previous
+ * period, to compare with.
+ *   number: the first row's y column (default: the first numeric one), with its trend
+ *   line:   x a TIMESTAMP or DATE column, y up to 4 numeric ones, or one y and a `series` column; with one series the
+ *           previous period is drawn too, aligned by the time from the period's start
+ *   bars:   x the label column, y the value; at most 10 rows, biggest first, each with its previous value
+ */
+export interface SummaryCustomItem {
+  id: string; // 1-40 characters: letters, digits, - and _; unique in the section
+  title: string; // 1-120 characters
+  viz: 'number' | 'line' | 'bars';
+  sql: SqlTileQuery;
+  unit?: SummaryUnit; // default count
+  better?: SummaryBetter; // default up
+  currency?: string; // money: ISO 4217, e.g. EUR
 }
 export interface SummaryConfig {
   sections: SummarySectionConfig[]; // in report order, each at most once

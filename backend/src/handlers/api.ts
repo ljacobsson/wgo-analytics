@@ -45,6 +45,7 @@ import * as SUP from '../lib/suppressions';
 import * as M from '../lib/monitor';
 import * as V from '../lib/views';
 import * as SQL from '../lib/sql';
+import * as DS from '../lib/datasets';
 import * as SV from '../lib/surveys';
 import * as FF from '../lib/flags';
 import * as FS from '../lib/flagStats';
@@ -263,6 +264,8 @@ async function route(method: string, parts: string[], q: Q, email: string, event
   // server key for the privacy API, and GDPR requests: owners only
   if (sub === 'server-key' && method === 'GET') return P.getServerKey(email, pid);
   if (sub === 'rotate-server-key' && method === 'POST') return P.rotateServerKey(email, pid);
+  if (sub === 'import-key' && method === 'GET') return P.getImportKey(email, pid);
+  if (sub === 'rotate-import-key' && method === 'POST') return P.rotateImportKey(email, pid);
   if (sub === 'erasures') {
     await P.requireOwner(email, pid);
     if (!rest[0] && method === 'GET') return ER.listErasures(pid);
@@ -699,7 +702,24 @@ async function route(method: string, parts: string[], q: Q, email: string, event
     const project = await P.getProject(email, pid); // authorization: caller must be a member
     if (!rest[0] && method === 'POST') return SQL.run(pid, jsonBody(event));
     if (rest[0] === 'export' && method === 'POST') return SQL.exportResult(pid, jsonBody(event), project.name);
-    if (rest[0] === 'schema' && method === 'GET') return SQL.schema();
+    if (rest[0] === 'schema' && method === 'GET') return SQL.schema(pid);
+    throw new HttpError(405, 'Method not allowed');
+  }
+
+  // datasets (lib/datasets/): any member reads them, creates and renames them and sends records; owners delete them
+  if (sub === 'datasets') {
+    const project = await P.getProject(email, pid); // authorization: caller must be a member
+    const [id, action] = rest;
+    if (!id && method === 'GET') return DS.listDatasets(pid);
+    if (!id && method === 'POST') return DS.createDataset(pid, email, jsonBody(event));
+    if (id && !action && method === 'GET') return DS.getDataset(pid, id);
+    if (id && !action && method === 'PATCH') return DS.updateDataset(pid, id, jsonBody(event));
+    if (id && action === 'records' && method === 'POST') return DS.importRecords(pid, { id }, DS.parseImportValue(jsonBody(event)), email);
+    if (id && !action && method === 'DELETE') {
+      if (project.role !== 'owner') throw new HttpError(403, 'Only project owners can delete a dataset');
+      await DS.deleteDataset(pid, id);
+      return { ok: true };
+    }
     throw new HttpError(405, 'Method not allowed');
   }
 

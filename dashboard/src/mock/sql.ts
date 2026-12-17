@@ -5,6 +5,7 @@
 import type { SqlColumn, SqlExport, SqlResult, SqlSchema } from '../api/contract';
 import { splitStatements } from '../sql/statements';
 import * as D from './data';
+import { datasetRows, type MockDataset } from './datasets';
 
 export class SqlMockError extends Error {}
 
@@ -80,11 +81,31 @@ const KEYWORDS = ('SELECT FROM WHERE GROUP BY ORDER HAVING LIMIT OFFSET WITH AS 
   + 'DISTINCT AND OR NOT IN IS NULL TRUE FALSE LIKE ILIKE BETWEEN CASE WHEN THEN ELSE END CAST TRY_CAST QUALIFY WINDOW OVER PARTITION ASC DESC '
   + 'NULLS FIRST LAST INTERVAL EXCLUDE REPLACE COLUMNS PIVOT UNPIVOT DESCRIBE SUMMARIZE EXPLAIN').split(' ');
 
-export const sqlSchema = (): SqlSchema => ({ tables: TABLES, functions: FUNCTIONS, keywords: KEYWORDS });
+/** The tables, with the project's datasets (mock/datasets.ts) after the raw ones. */
+export const sqlSchema = (datasets: MockDataset[] = []): SqlSchema => ({
+  tables: [
+    ...TABLES.map((t) => ({ kind: 'raw' as const, ...t })),
+    ...datasets.map((d) => ({
+      name: d.name, kind: 'dataset' as const, timeColumn: '',
+      description: `${d.description ? `${d.description} ` : ''}Imported records, keyed by ${d.keyFields.length ? d.keyFields.join(' + ') : 'their content'}; the time range doesn't apply.`,
+      columns: [
+        col('_key', 'VARCHAR', 'The record’s key'), col('_imported_at', 'TIMESTAMP', 'When the record’s current version arrived (UTC)'),
+        ...d.columns.map((c) => col(c.name, c.type, c.path.length > 1 ? `From ${c.path.join('.')}` : undefined)), col('_record', 'JSON', 'The whole record as it was sent'),
+      ],
+    })),
+  ],
+  functions: FUNCTIONS, keywords: KEYWORDS,
+});
 
 interface Body { sql?: string; from?: string; to?: string; limit?: number; format?: string }
 
-export function sqlRun(body: Body): SqlResult {
+/** A query naming a dataset gets the dataset's records (mock mode only recognises queries roughly). */
+export function sqlRun(body: Body, datasets: MockDataset[] = []): SqlResult {
+  const named = datasets.find((d) => new RegExp(`\\b${d.name}\\b`, 'i').test(String(body.sql ?? '')));
+  if (named && splitStatements(String(body.sql ?? '')).length === 1) {
+    const limit = Math.min(Number(/\blimit\s+(\d+)/i.exec(String(body.sql))?.[1] ?? body.limit ?? 1000), body.limit ?? 1000);
+    return datasetRows(named, limit);
+  }
   const sql = String(body.sql ?? '');
   const statements = splitStatements(sql);
   if (!statements.length) throw new SqlMockError('Write a query to run');

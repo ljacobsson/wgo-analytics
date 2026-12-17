@@ -87,7 +87,7 @@ const column = (v: unknown, what: string) => {
   return v;
 };
 
-function sanitizeSqlTile(raw: unknown, where: string): SqlTileQuery {
+export function sanitizeSqlTile(raw: unknown, where: string): SqlTileQuery {
   const o = (raw ?? {}) as Record<string, unknown>;
   if (typeof o.query !== 'string' || !o.query.trim()) throw new HttpError(400, `${where}: the SQL query is empty`);
   if (o.query.length > MAX_TILE_SQL) throw new HttpError(400, `${where}: the SQL query must be at most ${MAX_TILE_SQL} characters`);

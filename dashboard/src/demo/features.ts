@@ -67,6 +67,7 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
       f('logs', 'Logs', 'OpenTelemetry logs, filtered by severity, service and text, each with a link to its trace.'),
       f('metrics', 'Metrics', 'OpenTelemetry metrics charted as average, sum, min, max or p95, and split by any attribute.'),
       f('sql', 'SQL', 'DuckDB SQL over the project’s raw data: events, logs, spans and metrics. Export the rows, or put the chart on a dashboard.'),
+      f('datasets', 'Datasets', 'Your CRM, ERP or billing data next to the analytics: sent by webhook or an AI assistant, with columns discovered from the records and no duplicates. Query it in SQL and chart it in executive summaries.', false),
     ],
   },
   {

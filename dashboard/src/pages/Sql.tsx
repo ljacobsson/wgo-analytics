@@ -3,11 +3,12 @@ import { EditorView } from '@codemirror/view';
 import type { EditorState, Extension, StateEffect } from '@codemirror/state';
 import { setDiagnostics } from '@codemirror/lint';
 import {
-  AlertTriangle, BarChart3, BookOpen, ChevronRight, Clock, Copy, Database, Download, History, Loader2, Play, Search, Square, Table2, Trash2,
+  AlertTriangle, BarChart3, BookOpen, ChevronRight, Clock, Copy, Database, Download, History, Loader2, Play, Search, Sheet, Square, Table2, Trash2,
 } from 'lucide-react';
 import type { SqlResult, SqlSchema } from '../api/contract';
 import { exportSql, runSql, useFields, useSqlSchema } from '../api/hooks';
 import { useProject } from '../lib/project';
+import { pageHref, useRoute } from '../lib/router';
 import { useTime } from '../lib/time';
 import { cn, copy, fmtNum, relTime } from '../lib/format';
 import { Button, Card, CopyButton, Dialog, Drawer, EmptyState, Kbd, Segmented, useToast } from '../ui/kit';
@@ -607,6 +608,8 @@ function SchemaPanel({ schema, loading, error, insert, preview }: {
 }) {
   const [q, setQ] = useState('');
   const [open, setOpen] = useState<Set<string>>(() => new Set(['events']));
+  const { project: { id: pid } } = useProject();
+  const route = useRoute();
   const needle = q.trim().toLowerCase();
   const tables = useMemo(() => (schema?.tables ?? []).map((t) => ({
     ...t,
@@ -621,15 +624,23 @@ function SchemaPanel({ schema, loading, error, insert, preview }: {
         <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find a column…" className="field !h-8 !pl-7 !text-[12px]" />
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto py-1">
-        {tables.map((t) => {
+        {tables.map((t, i) => {
           const expanded = !!needle || open.has(t.name);
+          // imported datasets come after the raw tables, under a heading of their own
+          const firstDataset = t.kind === 'dataset' && tables[i - 1]?.kind !== 'dataset';
           return (
             <div key={t.name}>
+              {firstDataset && (
+                <div className="mt-2 flex items-baseline justify-between gap-2 border-t border-line px-3 pb-1 pt-2">
+                  <span className="text-[12px] font-medium text-muted">Datasets</span>
+                  <a href={'#' + pageHref(pid, 'datasets', route.params)} className="text-[11.5px] text-faint hover:text-fg">Manage</a>
+                </div>
+              )}
               <div className="group flex items-center gap-1 px-1.5">
                 <button onClick={() => setOpen((s) => { const n = new Set(s); if (n.has(t.name)) n.delete(t.name); else n.add(t.name); return n; })}
                   className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-1.5 py-1 text-left hover:bg-[var(--hl)] cursor-pointer" title={t.description}>
                   <ChevronRight size={13} className={cn('shrink-0 text-faint transition-transform', expanded && 'rotate-90')} />
-                  <Table2 size={13} className="shrink-0 text-accent2" />
+                  {t.kind === 'dataset' ? <Sheet size={13} className="shrink-0 text-accent" /> : <Table2 size={13} className="shrink-0 text-accent2" />}
                   <span className="truncate font-mono text-[12.5px] font-medium">{t.name}</span>
                 </button>
                 <button onClick={() => insert(t.name)} title={`Insert “${t.name}” at the cursor`} className="rounded p-1 text-faint opacity-0 hover:text-fg group-hover:opacity-100 cursor-pointer"><ChevronRight size={12} className="-rotate-90" /></button>
@@ -651,6 +662,11 @@ function SchemaPanel({ schema, loading, error, insert, preview }: {
           );
         })}
         {!tables.length && <p className="px-3 py-4 text-[12px] text-faint">No table or column matches “{q}”.</p>}
+        {!needle && !tables.some((t) => t.kind === 'dataset') && (
+          <p className="mx-3 mt-2 border-t border-line pt-2 text-[11.5px] leading-snug text-faint">
+            Bring in CRM, ERP or other data as tables of their own: <a href={'#' + pageHref(pid, 'datasets', route.params)} className="text-accent hover:underline">Datasets</a>
+          </p>
+        )}
       </div>
       <a href="https://duckdb.org/docs/stable/sql/introduction" target="_blank" rel="noopener noreferrer"
         className="flex items-center gap-1.5 border-t border-line px-3 py-2 text-[12px] text-muted hover:text-fg">

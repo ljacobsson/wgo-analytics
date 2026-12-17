@@ -8,13 +8,16 @@ import { HttpError } from './http';
 import { duckQuery, filesFor, forgetFileLists, identityPairs, isMissingFile, loadDuckDb, relation, storeSecretSql, tsParam } from './store/duck';
 import { location, type StoredFile } from './store/files';
 import { DUCK_TYPES, RAW_TABLES, TABLES, type RawTable } from './store/tables';
+import { datasetRows, type DatasetRow } from './datasets/rows';
+import { listDatasetFiles, relationSql } from './datasets/store';
 
 /**
- * The SQL editor: DuckDB SQL a project member writes, over that project's raw tables.
+ * The SQL editor: DuckDB SQL a project member writes, over that project's raw tables and datasets.
  *
  * Every query gets a DuckDB instance of its own. Its tables are views over the project's Parquet files of the
- * chosen range, and before the query runs the instance is locked down: no file or network access except those
- * files (allowed_paths), and no changing settings. So a query can't read another project's files, local files
+ * chosen range, and the datasets (lib/datasets/) the query names are views in the `data` schema (on the search path,
+ * so a dataset reads by its name alone) over all their files. Before the query runs the instance is locked down: no
+ * file or network access except those files (allowed_paths), and no changing settings. So a query can't read another project's files, local files
  * or environment, write anywhere (except the one export file it was given) or load extensions.
  */
 
@@ -168,25 +171,46 @@ async function catalog(): Promise<Pick<SqlSchema, 'functions' | 'keywords'>> {
   };
 }
 
-export async function schema(): Promise<SqlSchema> {
+const DATASET_COLUMN_DOCS: Record<string, string> = {
+  _key: 'The record’s key: its key fields’ values (a JSON list for several), or a hash of its content',
+  _imported_at: 'When the record’s current version arrived (UTC)',
+  _record: 'The whole record as it was sent (JSON)',
+};
+
+/** The editor's catalog: raw tables, the project's datasets, functions and keywords. */
+export async function schema(pid?: string): Promise<SqlSchema> {
   schemaCache ??= catalog().catch((err) => {
     schemaCache = null;
     throw err;
   });
   const { functions, keywords } = await schemaCache;
-  const tables = RAW_TABLES.map((t) => ({
+  const tables: SqlSchema['tables'] = RAW_TABLES.map((t) => ({
     name: t,
     description: TABLE_DOCS[t].description,
     timeColumn: TABLES[t].time,
     columns: schemaColumns(t).map((c) => ({ ...c, ...(TABLE_DOCS[t].columns?.[c.name] ? { description: TABLE_DOCS[t].columns![c.name] } : {}) })),
   }));
   tables.push({
-    name: 'identities' as RawTable,
+    name: 'identities',
     description: 'Which user each anonymous visitor (anon_id) identified as. events.user_id is already resolved through it.',
     timeColumn: '',
     columns: [{ name: 'anon_id', type: 'VARCHAR' }, { name: 'user_id', type: 'VARCHAR' }],
   });
-  return { tables, functions, keywords };
+  for (const d of pid ? await datasetRows(pid) : []) {
+    tables.push({
+      name: d.name,
+      kind: 'dataset',
+      description: `${d.description ? `${d.description} ` : ''}Imported records, keyed by ${d.key_fields.length ? d.key_fields.join(' + ') : 'their content'}; the time range doesn't apply.`,
+      timeColumn: '',
+      columns: [
+        { name: '_key', type: 'VARCHAR', description: DATASET_COLUMN_DOCS._key },
+        { name: '_imported_at', type: 'TIMESTAMP', description: DATASET_COLUMN_DOCS._imported_at },
+        ...d.columns.map((c) => ({ name: c.name, type: c.type, ...(c.path.length > 1 || c.path[0] !== c.name ? { description: `From ${c.path.join('.')}` } : {}) })),
+        { name: '_record', type: 'JSON', description: DATASET_COLUMN_DOCS._record },
+      ],
+    });
+  }
+  return { tables: tables.map((t) => ({ kind: 'raw', ...t })), functions, keywords };
 }
 
 // ---------------------------------------------------------------- statements
@@ -242,6 +266,7 @@ const emptyRelation = (t: RawTable) =>
 
 /** Tables a statement may use: matched as words, so a quoted or qualified name still counts. */
 const tablesIn = (sql: string): RawTable[] => RAW_TABLES.filter((t) => new RegExp(`\\b${t}\\b`, 'i').test(sql));
+const datasetsIn = (sql: string, all: DatasetRow[]): DatasetRow[] => all.filter((d) => new RegExp(`\\b${d.name}\\b`, 'i').test(sql));
 
 interface Sandbox {
   inst: DuckDBInstance;
@@ -254,7 +279,8 @@ async function openSandbox(pid: string, r: Range, sql: string, writable: string 
   const lists = new Map<RawTable, StoredFile[]>();
   await Promise.all(used.map(async (t) => lists.set(t, await filesFor(t, pid, r))));
   const resolveUsers = used.includes('events') || /\bidentities\b/i.test(sql);
-  const pairs = resolveUsers ? await identityPairs(pid) : [];
+  const [pairs, datasets] = await Promise.all([resolveUsers ? identityPairs(pid) : [], datasetRows(pid).then((all) => datasetsIn(sql, all))]);
+  const datasetFiles = await Promise.all(datasets.map((d) => listDatasetFiles(pid, d.id)));
 
   const { DuckDBInstance } = loadDuckDb();
   const opts: Record<string, string> = {
@@ -303,8 +329,16 @@ async function openSandbox(pid: string, r: Range, sql: string, writable: string 
         : rel;
       await c.run(`CREATE VIEW ${t} AS SELECT * EXCLUDE (project_id) FROM (${src}) WHERE ${time} >= ${lower} AND ${time} < ${to}`);
     }
-    const files = [...lists.values()].flat();
+    // the range for queries over datasets, which hold every record whatever the range
+    await c.run(`CREATE MACRO range_start() AS ${from}`);
+    await c.run(`CREATE MACRO range_end() AS ${to}`);
     const loc = location();
+    await c.run('CREATE SCHEMA data');
+    for (let i = 0; i < datasets.length; i++) {
+      await c.run(`CREATE VIEW data.${ident(datasets[i].name)} AS ${relationSql(datasets[i].columns ?? [], datasetFiles[i].map((f) => loc.url(f.key)))}`);
+    }
+    await c.run(`SET search_path = 'main,data'`);
+    const files = [...lists.values()].flat().concat(datasetFiles.flat());
     const allowed = [...files.map((f) => loc.url(f.key)), ...(writable ? [writable] : [])];
     await c.run(`SET allowed_paths = [${allowed.map(sqlString).join(', ')}]`);
     await c.run('SET allowed_directories = []');
@@ -393,9 +427,17 @@ function body<T extends { from?: string; to?: string }>(b: unknown): T & { range
 
 export async function run(pid: string, input: unknown): Promise<SqlResult> {
   const req = body<SqlRequest>(input);
-  const sql = checkSql(req.sql);
-  const limit = Math.min(Math.max(1, Math.floor(Number(req.limit) || DEFAULT_LIMIT)), MAX_LIMIT);
-  return withSandbox(pid, req.range, sql, null, async ({ c, scanned }) => {
+  return runIn(pid, req.range, req.sql, req.limit);
+}
+
+/**
+ * A query over a range that was checked already: executive summaries (lib/summaries/build.ts) run their custom items
+ * over the summary's period, which can be a day or two over the editor's 92 days (a quarter with a DST change).
+ */
+export async function runIn(pid: string, range: Range, rawSql: unknown, rawLimit?: unknown): Promise<SqlResult> {
+  const sql = checkSql(rawSql);
+  const limit = Math.min(Math.max(1, Math.floor(Number(rawLimit) || DEFAULT_LIMIT)), MAX_LIMIT);
+  return withSandbox(pid, range, sql, null, async ({ c, scanned }) => {
     await oneStatement(c, sql);
     const t0 = performance.now();
     const result = await c.stream(sql);

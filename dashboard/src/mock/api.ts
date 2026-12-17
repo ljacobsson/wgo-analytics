@@ -20,6 +20,7 @@ interface Db { budgets?: Budget[]; suppressions?: Record<string, ErrorSuppressio
 import * as UP from './uptime';
 import * as QY from './query';
 import * as SQLM from './sql';
+import * as DS from './datasets';
 import type { Dashboard, DashboardInput, DashboardSummary, DashboardTile } from '../api/contract';
 import { mockSite, mockSiteImage } from './site';
 import * as SV from './surveys';
@@ -44,6 +45,7 @@ type MockDestination = Destination & { projectId: string | null; workspaceId?: s
 interface MockWorkspace { id: string; projectId: string | null; owner: string | null; teamName: string; createdBy: string; createdAt: string }
 interface Db { slackWorkspaces?: MockWorkspace[] }
 interface Db { dashboards?: Record<string, Dashboard[]> }
+interface Db { datasets?: Record<string, { list?: DS.MockDataset[] }>; importKeys?: Record<string, string> }
 interface Db { summaries?: Record<string, SUMM.MockSummaryStore> }
 interface Db { surveys?: Record<string, SV.StoredSurvey[]> }
 interface Db { flags?: Record<string, import('../api/contract').Flag[]> }
@@ -285,6 +287,23 @@ export function handleApi(method: string, url: URL, body: unknown, email: string
       if (project.role !== 'owner') throw new MockHttpError(403, 'Only project owners can do that');
       if (sub === 'rotate-server-key' || !db.serverKeys?.[pid]) { (db.serverKeys ??= {})[pid] = 'sk_' + hex(43, Date.now(), Math.floor(Math.random() * 1e9)); save(db); }
       return { serverKey: db.serverKeys![pid] };
+    }
+    case 'import-key': case 'rotate-import-key': {
+      if (project.role !== 'owner') throw new MockHttpError(403, 'Only project owners can do that');
+      if (sub === 'rotate-import-key' || !db.importKeys?.[pid]) { (db.importKeys ??= {})[pid] = 'ik_' + hex(32, Date.now(), Math.floor(Math.random() * 1e9)); save(db); }
+      return { importKey: db.importKeys![pid] };
+    }
+    case 'datasets': {
+      const store = ((db.datasets ??= {})[pid] ??= {});
+      const seeded = !store.list;
+      try {
+        const r = DS.datasetsApi(store, method, parts.slice(3), body, email, project.role === 'owner');
+        if (r.changed || seeded) save(db);
+        return r.result;
+      } catch (e) {
+        if (e instanceof DS.DatasetMockError) throw new MockHttpError(e.status, e.message);
+        throw e;
+      }
     }
     case 'erasures': return erasuresApi(db, project, email, method, body);
     case 'kiosks': {
@@ -672,9 +691,10 @@ export function handleApi(method: string, url: URL, body: unknown, email: string
     case 'geo': return D.geo(from, to);
     case 'sql':
       try {
-        if (parts[3] === 'schema') return SQLM.sqlSchema();
+        const datasets = ((db.datasets ??= {})[pid] ??= {}).list ??= DS.seedDatasets(now);
+        if (parts[3] === 'schema') return SQLM.sqlSchema(datasets);
         if (method !== 'POST') throw new MockHttpError(405, 'Method not allowed');
-        return parts[3] === 'export' ? SQLM.sqlExport(body as never) : SQLM.sqlRun(body as never);
+        return parts[3] === 'export' ? SQLM.sqlExport(body as never) : SQLM.sqlRun(body as never, datasets);
       } catch (e) {
         if (e instanceof SQLM.SqlMockError) throw new MockHttpError(400, e.message);
         throw e;

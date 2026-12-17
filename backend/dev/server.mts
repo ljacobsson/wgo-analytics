@@ -45,6 +45,7 @@ const surveys = (await import('../src/handlers/surveys')).handler;
 const flags = (await import('../src/handlers/flags')).handler;
 const sourcemaps = (await import('../src/handlers/sourcemaps')).handler;
 const privacy = (await import('../src/handlers/privacy')).handler;
+const imports = (await import('../src/handlers/imports')).handler;
 const google = (await import('../src/handlers/google')).handler;
 const { location } = await import('../src/lib/store/files');
 const { mcpFetch } = await import('../src/lib/mcp/http');
@@ -113,6 +114,8 @@ createServer(async (req, res) => {
     // source maps: presigned-URL request (upload-key auth, as deployed) and, in place of S3, the PUT it points at
     // privacy API (server-key auth, as deployed)
     if (url.pathname.startsWith('/privacy/')) return send(res, (await privacy(toEvent(req, url, raw))) as APIGatewayProxyStructuredResultV2);
+    // dataset records from other systems (import-key auth, as deployed)
+    if (url.pathname.startsWith('/import/')) return send(res, (await imports(toEvent(req, url, raw))) as APIGatewayProxyStructuredResultV2);
     if (url.pathname === '/sourcemaps/upload-url') return send(res, (await sourcemaps(toEvent(req, url, raw))) as APIGatewayProxyStructuredResultV2);
     if (url.pathname.startsWith('/sourcemaps/put/sourcemaps/') && req.method === 'PUT') {
       const key = decodeURIComponent(url.pathname.slice('/sourcemaps/put/'.length));

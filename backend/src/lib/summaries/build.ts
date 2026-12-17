@@ -15,6 +15,7 @@ import { rawQuery } from '../store/duck';
 import { summary as uptimeSummary } from '../uptime';
 import { highlights, sectionBullets } from './bullets';
 import { competitorsSection } from './competitors';
+import { customItems } from './custom';
 import { NotConnected } from './errors';
 import { changeOf, kpi, vitalRating, type KpiInput } from './trend';
 import { localDays, summaryWindows, toPeriod, type Windows } from './window';
@@ -435,17 +436,28 @@ const siteHealth: Builder = async (ctx, want) => {
 
 const competitors: Builder = (ctx, want) => competitorsSection(ctx.pid, ctx.tz, ctx.W, ctx.P, ctx.now, want);
 
-const BUILDERS: Record<SummarySectionId, Builder> = {
+const BUILDERS: Record<Exclude<SummarySectionId, 'custom'>, Builder> = {
   traffic, conversions: conversionsSection, seo, ai_visibility: aiVisibility, ai_traffic: aiTrafficSection,
   paid, performance, reliability, site_health: siteHealth, competitors,
 };
 
 export const sectionDef = (id: SummarySectionId): SummarySectionDef => SUMMARY_SECTIONS.find((s) => s.id === id)!;
 
+/** "Your data": the author's SQL items (lib/summaries/custom.ts). Failed items are named in the note. */
+async function customSection(ctx: Ctx, cfg: SummarySectionConfig, base: Omit<SummarySection, 'status' | 'note'>): Promise<SummarySection> {
+  const built = await customItems(ctx.pid, cfg.items ?? [], ctx.W, ctx.P);
+  const failed = built.failed.map((f) => `${f.title}: ${f.error}`).join('; ');
+  const all = built.failed.length && !built.kpis.length && !built.charts.length;
+  const s: SummarySection = { ...base, status: all ? 'failed' : 'ok', note: failed ? `Couldn’t compute ${failed}` : null, kpis: built.kpis, charts: built.charts };
+  s.bullets = sectionBullets(s, ctx.W.to.getTime() - ctx.W.from.getTime());
+  return s;
+}
+
 async function buildSection(ctx: Ctx, cfg: SummarySectionConfig): Promise<SummarySection> {
   const def = sectionDef(cfg.id);
-  const base = { id: def.id, title: def.title, page: def.page, kpis: [] as SummaryKpi[], charts: [] as SummaryChart[], bullets: [] };
+  const base = { id: def.id, title: cfg.id === 'custom' ? cfg.title || def.title : def.title, page: def.page, kpis: [] as SummaryKpi[], charts: [] as SummaryChart[], bullets: [] };
   try {
+    if (cfg.id === 'custom') return await customSection(ctx, cfg, base);
     const built = await BUILDERS[cfg.id](ctx, { metrics: cfg.metrics, charts: cfg.charts, goalId: cfg.goalId });
     const kpis = cfg.metrics.flatMap((id) => {
       const m: SummaryMetricDef | undefined = def.metrics.find((x) => x.id === id);

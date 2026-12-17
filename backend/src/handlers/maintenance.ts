@@ -2,6 +2,7 @@ import type { Context } from 'aws-lambda';
 import { checkBudgets } from '../lib/budgets';
 import { expireDemos } from '../lib/demos';
 import { cleanupCookieless } from '../lib/cookieless';
+import { compactAllDatasets } from '../lib/datasets';
 import { runErasures } from '../lib/erasures';
 import { reportCluster } from '../lib/cluster';
 import { purgeDeletedProjects } from '../lib/purge';
@@ -31,6 +32,11 @@ export async function handler(_event: unknown, context: Context): Promise<object
   const purge = await purgeDeletedProjects(Math.min(deadline, Date.now() + 3 * 60_000));
   // merging gets a share of the run, so rollups and retention always get time too
   const compaction = await runCompaction(Math.min(deadline, Date.now() + 4 * 60_000));
+  // imported datasets (lib/datasets/): each import is a file, merged here keeping each record's latest version
+  const datasets = await compactAllDatasets(Math.min(deadline, Date.now() + 2 * 60_000)).catch((err) => {
+    console.error('dataset compaction failed', err);
+    return null;
+  });
   // GDPR requests (lib/erasures.ts): after compaction, so the two never rewrite the same files; a share of the run
   const erasures = await runErasures(Math.min(deadline, Date.now() + 3 * 60_000)).catch((err) => {
     console.error('erasures failed', err);
@@ -74,7 +80,7 @@ export async function handler(_event: unknown, context: Context): Promise<object
     console.warn('cookieless cleanup failed', err);
     return null;
   });
-  const result = { legacy, demos, purge, compaction, erasures, rollups, signals, rerolls, budgets, visitors, sites, lighthouse, search, cookieless, cluster, retention };
+  const result = { legacy, demos, purge, compaction, datasets, erasures, rollups, signals, rerolls, budgets, visitors, sites, lighthouse, search, cookieless, cluster, retention };
   console.log(JSON.stringify(result));
   return result;
 }

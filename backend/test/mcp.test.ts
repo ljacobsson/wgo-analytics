@@ -188,12 +188,12 @@ describe('MCP bearer auth', () => {
     const search = msg.result.tools.find((t: { name: string }) => t.name === 'query_measures');
     expect(JSON.stringify(search.inputSchema)).toMatch(/aiSource \(visit-level: the AI assistant.*chatgpt, claude/);
     expect(JSON.stringify(search.inputSchema)).toContain('pageviewAiSource');
-    // the only tools that write create a project, name a click target, define goals, surveys, feature flags, experiments, triggers and destinations, open the visual editor, upload source maps, start agents and audits, check competitors' sites, set and compare on competitor topics, pin Lighthouse URLs, run executive summaries, decide on suggested competitors, mark site findings, write, edit, picture and send outreach posts, write to the company context or file GDPR requests, and they're marked as such
+    // the only tools that write create a project, import records, name a click target, define goals, surveys, feature flags, experiments, triggers and destinations, open the visual editor, upload source maps, start agents and audits, check competitors' sites, set and compare on competitor topics, pin Lighthouse URLs, create, change, delete and run executive summaries, decide on suggested competitors, mark site findings, write, edit, picture and send outreach posts, write to the company context or file GDPR requests, and they're marked as such
     const writes = msg.result.tools.filter((t: { annotations?: { readOnlyHint?: boolean } }) => !t.annotations?.readOnlyHint);
     expect(writes.map((t: { name: string }) => t.name).sort()).toEqual([
-      'add_dashboard_tile', 'check_competitors', 'compare_competitors', 'create_dashboard', 'create_destination', 'create_experiment', 'create_flag', 'create_goal', 'create_outreach_post', 'create_project', 'create_survey', 'create_trigger', 'decide_competitor_suggestion', 'delete_dashboard', 'delete_destination', 'delete_experiment', 'delete_flag',
-      'delete_goal', 'delete_survey', 'delete_trigger', 'dismiss_outreach_post', 'edit_outreach_post', 'erase_user', 'flag_editor_link', 'pin_lighthouse_url', 'run_executive_summary', 'run_lighthouse', 'send_outreach_post', 'set_click_alias', 'set_competitor_topics', 'set_outreach_post_image', 'ship_experiment', 'start_ai_visibility_check',
-      'start_competitor_crawl', 'start_fix_run', 'start_google_ads_plan', 'start_site_review', 'suggest_outreach_posts', 'test_trigger', 'update_dashboard', 'update_experiment', 'update_flag', 'update_goal',
+      'add_dashboard_tile', 'check_competitors', 'compare_competitors', 'create_dashboard', 'create_destination', 'create_executive_summary', 'create_experiment', 'create_flag', 'create_goal', 'create_outreach_post', 'create_project', 'create_survey', 'create_trigger', 'decide_competitor_suggestion', 'delete_dashboard', 'delete_destination', 'delete_executive_summary', 'delete_experiment', 'delete_flag',
+      'delete_goal', 'delete_survey', 'delete_trigger', 'dismiss_outreach_post', 'edit_outreach_post', 'erase_user', 'flag_editor_link', 'import_records', 'pin_lighthouse_url', 'run_executive_summary', 'run_lighthouse', 'send_outreach_post', 'set_click_alias', 'set_competitor_topics', 'set_outreach_post_image', 'ship_experiment', 'start_ai_visibility_check',
+      'start_competitor_crawl', 'start_fix_run', 'start_google_ads_plan', 'start_site_review', 'suggest_outreach_posts', 'test_trigger', 'update_dashboard', 'update_executive_summary', 'update_experiment', 'update_flag', 'update_goal',
       'update_site_findings', 'update_survey', 'update_trigger', 'upload_sourcemaps', 'write_company_context',
     ]);
     expect(names).toEqual(expect.arrayContaining(['get_topology', 'list_competitor_crawls', 'get_company_context', 'get_competitor_watch', 'check_competitors']));
@@ -202,7 +202,8 @@ describe('MCP bearer auth', () => {
     const llmUsage = msg.result.tools.find((t: { name: string }) => t.name === 'get_llm_usage');
     expect(llmUsage.annotations.readOnlyHint).toBe(true);
     expect(llmUsage.inputSchema.properties.groupBy.enum).toEqual(['model', 'provider', 'function', 'user', 'page', 'service']);
-    expect(msg.result.tools).toHaveLength(112);
+    expect(names).toEqual(expect.arrayContaining(['list_datasets', 'import_records', 'run_sql']));
+    expect(msg.result.tools).toHaveLength(119);
     const hints = (name: string) => writes.find((t: { name: string }) => t.name === name).annotations;
     expect(hints('set_click_alias')).toMatchObject({ destructiveHint: false, idempotentHint: true });
     expect(hints('erase_user')).toMatchObject({ destructiveHint: true, idempotentHint: true });
@@ -220,6 +221,8 @@ describe('MCP bearer auth', () => {
     expect(hints('delete_trigger')).toMatchObject({ destructiveHint: true });
     expect(hints('test_trigger')).toMatchObject({ destructiveHint: false, idempotentHint: false, openWorldHint: true });
     expect(hints('upload_sourcemaps')).toMatchObject({ destructiveHint: false, idempotentHint: true, openWorldHint: false });
+    // importing replaces records with the same key (and can delete them); the same call twice changes nothing more
+    expect(hints('import_records')).toMatchObject({ destructiveHint: true, idempotentHint: true, openWorldHint: false });
     // asking AI providers costs API credits and reaches outside WGO
     expect(hints('start_ai_visibility_check')).toMatchObject({ destructiveHint: false, idempotentHint: false, openWorldHint: true });
     for (const n of ['get_ai_visibility', 'list_ai_prompts', 'list_ai_responses', 'get_ai_citations']) expect(names).toContain(n);

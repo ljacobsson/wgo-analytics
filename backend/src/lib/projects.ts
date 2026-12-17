@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import type { Member, Project, Role, ServerKey, UploadKey } from '../contract';
+import type { ImportKey, Member, Project, Role, ServerKey, UploadKey } from '../contract';
 import { allowlistMessage, emailAllowed } from './allowlist';
 import { devTrafficOf, forgetDevHosts, parseDevTraffic } from './devTraffic';
 import { HttpError } from './http';
@@ -95,6 +95,45 @@ export async function projectIdForServerKey(key: string | undefined): Promise<st
   const projectId = rows[0]?.id ?? null;
   serverKeyCache.set(key, { projectId, exp: Date.now() + (projectId ? 30_000 : 5_000) });
   if (serverKeyCache.size > 500) serverKeyCache.delete(serverKeyCache.keys().next().value!);
+  return projectId;
+}
+
+// ---- import key: the secret of the systems that send records to datasets (handlers/imports.ts), owners only ----
+
+export function generateImportKey(): string {
+  const bytes = randomBytes(32);
+  let out = 'ik_';
+  for (const b of bytes) out += KEY_ALPHABET[b % KEY_ALPHABET.length];
+  return out;
+}
+
+export async function getImportKey(email: string, projectId: string): Promise<ImportKey> {
+  await requireOwner(email, projectId);
+  const rows = await query<{ import_key: string | null }>('SELECT import_key FROM projects WHERE id = $1', [projectId]);
+  if (rows[0]?.import_key) return { importKey: rows[0].import_key };
+  await query('UPDATE projects SET import_key = $2 WHERE id = $1 AND import_key IS NULL', [projectId, generateImportKey()]);
+  const again = await query<{ import_key: string }>('SELECT import_key FROM projects WHERE id = $1', [projectId]);
+  return { importKey: again[0].import_key };
+}
+
+export async function rotateImportKey(email: string, projectId: string): Promise<ImportKey> {
+  await requireOwner(email, projectId);
+  const key = generateImportKey();
+  await query('UPDATE projects SET import_key = $2 WHERE id = $1', [projectId, key]);
+  importKeyCache.clear();
+  return { importKey: key };
+}
+
+const importKeyCache = new Map<string, { projectId: string | null; exp: number }>();
+
+export async function projectIdForImportKey(key: string | undefined): Promise<string | null> {
+  if (!key || !/^ik_[A-Za-z0-9]{20,80}$/.test(key)) return null;
+  const hit = importKeyCache.get(key);
+  if (hit && hit.exp > Date.now()) return hit.projectId;
+  const rows = await query<{ id: string }>('SELECT id FROM projects WHERE import_key = $1 LIMIT 1', [key]);
+  const projectId = rows[0]?.id ?? null;
+  importKeyCache.set(key, { projectId, exp: Date.now() + (projectId ? 30_000 : 5_000) });
+  if (importKeyCache.size > 500) importKeyCache.delete(importKeyCache.keys().next().value!);
   return projectId;
 }
 
@@ -265,7 +304,7 @@ export const PROJECT_CONFIG_TABLES = [
   'project_members', 'kiosks', 'triggers', 'integrations', 'saved_views', 'goals', 'click_aliases', 'topology_groups', 'topology_hidden', 'recording_settings',
   'error_suppressions', 'budgets', 'destinations', 'slack_workspaces', 'dashboards', 'fix_settings', 'fix_repos', 'surveys',
   'search_console', 'lighthouse_settings', 'lighthouse_pages', 'lighthouse_reports', 'ai_search_settings', 'ai_search_prompts',
-  'buffer_connections', 'outreach_settings', 'outreach_batches', 'outreach_posts', 'company_context', 'summaries',
+  'buffer_connections', 'outreach_settings', 'outreach_batches', 'outreach_posts', 'company_context', 'summaries', 'datasets',
 ] as const;
 
 /**

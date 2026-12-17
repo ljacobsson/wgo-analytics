@@ -31,6 +31,7 @@ import { CompanyContextPage } from './pages/CompanyContext';
 import { RetentionPage } from './pages/Retention';
 import { FlowsPage } from './pages/Flows';
 import { SurveysPage } from './pages/Surveys';
+import { DatasetsPage } from './pages/Datasets';
 import { FlagsPage } from './pages/Flags';
 import { ExperimentsPage } from './pages/Experiments';
 import { SiteReviewPage } from './pages/SiteReview';
@@ -116,6 +117,7 @@ function Authed({ email }: { email: string }) {
       case 'company-context': return <CompanyContextPage />;
       case 'retention': return <RetentionPage />;
       case 'surveys': return <SurveysPage sub={sub} />;
+      case 'datasets': return <DatasetsPage />;
       case 'flags': return <FlagsPage sub={sub} />;
       case 'experiments': return <ExperimentsPage sub={sub} />;
       case 'triggers': return <TriggersPage />;

@@ -22,6 +22,7 @@ import type { DevTrafficSettings } from './contract';
 import type { NavBadges } from './contract';
 import type { LighthouseFormFactor, LighthouseOverview, LighthousePage, LighthousePageDetail, LighthouseSettings, LighthouseSettingsInput } from './contract';
 import type { ErasureInput, ErasureRequest, ServerKey } from './contract';
+import type { Dataset, DatasetDetail, DatasetInput, DatasetListItem, ImportKey, ImportRequest, ImportResult } from './contract';
 import type { GoogleAppSettings, SearchQueryRow, SearchReport, SearchSetup, SearchSite } from './contract';
 import type {
   AiAutofill, AiAutofillInput, AiCitationReport, AiCompetitorCrawl, AiCompetitorCrawls, AiCompetitorReport, AiCompetitorSuggestions, AiPrompt, AiPromptInput, AiResponse, AiSearchEstimate, AiSearchRun, AiSearchRunDetail, AiSearchSettings, AiSearchSettingsInput, AiVisibility,
@@ -269,6 +270,53 @@ export function useRotateServerKey(pid: string) {
     onSuccess: (k) => qc.setQueryData(['server-key', pid], k),
   });
 }
+export const useImportKey = (pid: string, enabled: boolean) => useQuery({ queryKey: ['import-key', pid] as const, queryFn: () => api<ImportKey>(`/api/projects/${pid}/import-key`), enabled, staleTime: Infinity });
+export function useRotateImportKey(pid: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: () => api<ImportKey>(`/api/projects/${pid}/rotate-import-key`, { method: 'POST' }),
+    onSuccess: (k) => qc.setQueryData(['import-key', pid], k),
+  });
+}
+
+// ---- datasets (imported data): their tables are in the SQL editor's schema too, so changes refresh it
+const datasetsKey = (pid: string) => ['datasets', pid] as const;
+const refreshDatasets = (qc: QueryClient, pid: string) => Promise.all([
+  qc.invalidateQueries({ queryKey: datasetsKey(pid) }), qc.invalidateQueries({ queryKey: ['dataset', pid] }), qc.invalidateQueries({ queryKey: ['sql-schema', pid] }),
+]);
+export const useDatasets = (pid: string) => useQuery({ queryKey: datasetsKey(pid), queryFn: ({ signal }) => api<DatasetListItem[]>(`/api/projects/${pid}/datasets`, { signal }) });
+export const useDataset = (pid: string, id: string | null) => useQuery({
+  queryKey: ['dataset', pid, id] as const, queryFn: ({ signal }) => api<DatasetDetail>(`/api/projects/${pid}/datasets/${id}`, { signal }), enabled: !!id,
+});
+export function useCreateDataset(pid: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: DatasetInput) => api<Dataset>(`/api/projects/${pid}/datasets`, { method: 'POST', body: input }),
+    onSuccess: () => refreshDatasets(qc, pid),
+  });
+}
+export function useUpdateDataset(pid: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, input }: { id: string; input: Partial<DatasetInput> }) => api<Dataset>(`/api/projects/${pid}/datasets/${id}`, { method: 'PATCH', body: input }),
+    onSuccess: () => refreshDatasets(qc, pid),
+  });
+}
+export function useDeleteDataset(pid: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api<{ ok: true }>(`/api/projects/${pid}/datasets/${id}`, { method: 'DELETE' }),
+    onSuccess: () => refreshDatasets(qc, pid),
+  });
+}
+export function useImportRecords(pid: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, body }: { id: string; body: ImportRequest | unknown[] }) => api<ImportResult>(`/api/projects/${pid}/datasets/${id}/records`, { method: 'POST', body }),
+    onSuccess: () => refreshDatasets(qc, pid),
+  });
+}
+
 /** GDPR requests; polled while one is pending (the maintenance job carries them out within about 15 minutes). */
 export const useErasures = (pid: string, enabled: boolean) => useQuery({
   queryKey: ['erasures', pid] as const, queryFn: () => api<ErasureRequest[]>(`/api/projects/${pid}/erasures`), enabled,

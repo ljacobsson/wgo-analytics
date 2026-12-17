@@ -40,5 +40,6 @@ export const PAGES: PageDef[] = [
   { id: 'logs', label: 'Logs', group: 'Observability', key: 'g', icon: 'logs' },
   { id: 'metrics', label: 'Metrics', group: 'Observability', key: 'm', icon: 'metrics' },
   { id: 'sql', label: 'SQL', group: 'Observability', key: 'q', icon: 'sql' },
+  { id: 'datasets', label: 'Datasets', group: 'Observability', key: '', icon: 'datasets' },
   { id: 'triggers', label: 'Triggers', group: 'Connect', key: 'a', icon: 'triggers' },
 ];

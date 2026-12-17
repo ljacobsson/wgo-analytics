@@ -86,6 +86,21 @@ sends, next to the rest of its traces, and the **LLM** page shows spend, calls, 
 
 The dashboard has a setup guide at `/#/docs/llm`.
 
+### Your own data: CRM, ERP and anything else
+
+Send records from other systems (a CRM, an ERP, billing, support) and query them next to the analytics.
+
+- **One webhook per dataset:** `POST /import/v1/{dataset}` with the project's import key, from a CRM workflow,
+  Zapier, n8n or a script. The body is a JSON object, a list, NDJSON, or `{"records": […], "delete": ["id-1"]}`.
+  The first request creates the dataset. AI assistants import with the MCP tool `import_records`.
+- **No duplicates:** each dataset has key fields (`id` by default, or `?key=account_id`, or several), and a record
+  with a key that was sent before replaces the old one. Without a key, identical records are kept once.
+- **Discovered schema:** columns, nested objects included (`company.name` becomes `company_name`), and their types
+  (numbers, dates and booleans, also when sent as text) come from the records, and widen as new records arrive.
+- **Query and report:** every dataset is a table in the SQL editor (`SELECT … FROM crm_deals`), so it can be
+  joined with events, charted on dashboards, and shown in executive summaries as numbers, lines or bars that
+  you define with SQL, each with its trend against the previous period.
+
 ### Ask your AI assistant with MCP
 
 Connect Claude, VS Code, Cursor or any other MCP client and ask about traffic, errors, traces and metrics in
@@ -695,6 +710,21 @@ wrong key doesn't produce an error response: the data is dropped and the OTLP fu
 can be up to about 750 KB as sent (gzip counts), the size of an SQS message after base64.
 The dashboard has a setup guide for Node.js and Python, on servers and AWS Lambda.
 
+### Other systems (CRM, ERP…)
+
+The **Datasets** page has the project's import key (owners only) and the webhook URL. The key can only add and
+delete records; send it as `x-wgo-import-key`, `Authorization: Bearer`, or `?token=` for systems that can only set
+a URL.
+
+```bash
+curl -X POST 'https://wgo.example.com/import/v1/crm_deals?key=deal_id' \
+  -H 'x-wgo-import-key: ik_…' -H 'content-type: application/json' \
+  -d '[{"deal_id": 1042, "stage": "won", "amount": "12500.00", "company": {"name": "Acme"}, "closed_at": "2026-12-14T10:20:00Z"}]'
+```
+
+A request holds up to 10,000 records and 5 MB (gzip is fine). The answer says how many records were stored,
+which were rejected and why, and which columns are new. A project has up to 50 datasets of up to 400 columns.
+
 ### LLM apps
 
 Convex, with the [`wgo-ai`](ai/README.md) package (works the same for the AI SDK 7 on Node, Vercel or edge, without `wgoConvex`):
@@ -883,6 +913,13 @@ only the project's files for the days in range. Spans are sorted by trace, so op
 group per file. You can point DuckDB, Athena or Spark at the bucket yourself. See
 [backend/src/lib/store/](backend/src/lib/store/).
 
+**Imported datasets.** Records sent to `/import/v1/{dataset}` are stored as
+`datasets/project_id={id}/dataset={id}/*.parquet`, one file per request, each row the record's key, a version, a
+delete marker and the record as JSON. The discovered columns live in DSQL; the SQL editor reads a dataset as a
+view that keeps the newest version of each key and extracts the columns from the JSON, so a type that widens
+later never rewrites a file. The maintenance job merges small files and drops replaced versions and deletes. See
+[backend/src/lib/datasets/](backend/src/lib/datasets/).
+
 **Configuration (Aurora DSQL).** Serverless, scales to zero, PostgreSQL-compatible, so you can query it directly
 with `psql` and IAM auth (the `DsqlEndpoint` stack output). It holds projects, members, goals, triggers,
 kiosks, saved views, error stacks and the hourly rollups. DSQL constraints shape the code: one DDL per
@@ -976,6 +1013,10 @@ cd backend && npm run test:integration   # full API + ingest + OTLP against Post
 ```
 
 ## Known limits
+
+- Imported datasets are kept until their records or the dataset are deleted: the raw-data retention doesn't apply
+  to them, and erasing a visitor's personal data doesn't search them. A column named after an SQL keyword (`at`,
+  `order`, `group`…) needs double quotes in SQL. A dataset's key can't change after it's created.
 
 - The GitHub Agent works on JavaScript error groups with a stack, failed spans and ERROR or FATAL logs; automatic
   runs cover JavaScript error groups only. A project's repositories must all be visible to its one GitHub App

@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ArrowDown, ArrowLeft, ArrowUp, Check } from 'lucide-react';
-import type { SummaryConfig, SummaryInput, SummaryRange, SummarySectionConfig, SummarySectionDef, SummarySectionId, SummarySources } from '../../api/contract';
+import type { DatasetListItem, SummaryConfig, SummaryInput, SummaryRange, SummarySectionConfig, SummarySectionDef, SummarySectionId, SummarySources } from '../../api/contract';
 import { SUMMARY_PRESETS, SUMMARY_RANGES, SUMMARY_SECTIONS } from '../../api/contract';
-import { useMe, useMembers, useSaveSummary, useStartSummaryRun, useSummary, useSummaryPreview, useSummarySources } from '../../api/hooks';
+import { useDatasets, useMe, useMembers, useSaveSummary, useStartSummaryRun, useSummary, useSummaryPreview, useSummarySources } from '../../api/hooks';
 import { cn } from '../../lib/format';
 import { useProject } from '../../lib/project';
 import { navigate, pageHref, useRoute } from '../../lib/router';
@@ -10,13 +10,16 @@ import { periodLabel, summaryWindows } from '../../lib/summaries/window';
 import { Button, Card, ErrorState, Field, Segmented, Skeleton, useToast } from '../../ui/kit';
 import { WEEKDAYS } from './schedule';
 import { ReportView } from './SummaryReport';
+import { CustomSectionEditor, newCustomItem } from './CustomSection';
 
 const STEPS = ['Focus', 'Metrics', 'Period', 'Schedule and delivery', 'Review'] as const;
 const DAY = 86_400_000;
 const browserTz = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch { return 'UTC'; } };
 const zones = (() => { try { return Intl.supportedValuesOf('timeZone'); } catch { return ['UTC']; } })();
 const def = (id: SummarySectionId) => SUMMARY_SECTIONS.find((s) => s.id === id)!;
-const defaults = (d: SummarySectionDef): SummarySectionConfig => ({ id: d.id, metrics: d.metrics.filter((m) => m.default).map((m) => m.id), charts: d.charts.filter((c) => c.default).map((c) => c.id) });
+const defaults = (d: SummarySectionDef, datasets?: DatasetListItem[]): SummarySectionConfig => (d.id === 'custom'
+  ? { id: 'custom', metrics: [], charts: [], items: [newCustomItem(datasets)] }
+  : { id: d.id, metrics: d.metrics.filter((m) => m.default).map((m) => m.id), charts: d.charts.filter((c) => c.default).map((c) => c.id) });
 const presetName = (p: { label: string }) => `${p.label} summary`;
 const available = (src: SummarySources | undefined, id: SummarySectionId) => src?.sections[id]?.available ?? true;
 /** Keep the catalog's order for picked ids (the report shows them in that order unless moved). */
@@ -40,6 +43,7 @@ export function SummaryWizard({ id, preset }: { id: string | null; preset?: stri
   const sources = useSummarySources(project.id);
   const existing = useSummary(project.id, id);
   const members = useMembers(project.id);
+  const datasets = useDatasets(project.id);
   const save = useSaveSummary(project.id);
   const start = useStartSummaryRun(project.id);
   const [step, setStep] = useState(0);
@@ -66,7 +70,15 @@ export function SummaryWizard({ id, preset }: { id: string | null; preset?: stri
     if (!draft) return ['…'];
     const out: string[][] = [[], [], [], [], []];
     if (!draft.config.sections.length) out[0].push('Pick at least one section');
-    for (const s of draft.config.sections) if (!s.metrics.length && !s.charts.length) out[1].push(`${def(s.id).title}: pick at least one number or chart`);
+    for (const s of draft.config.sections) {
+      if (s.id !== 'custom') { if (!s.metrics.length && !s.charts.length) out[1].push(`${def(s.id).title}: pick at least one number or chart`); continue; }
+      const title = s.title || def(s.id).title;
+      if (!s.items?.length) out[1].push(`${title}: add at least one number or chart`);
+      s.items?.forEach((it, k) => {
+        if (!it.title.trim()) out[1].push(`${title}: give number or chart ${k + 1} a title`);
+        else if (!it.sql.query.trim()) out[1].push(`${title}: ${it.title.trim()} needs a SQL query`);
+      });
+    }
     if (!draft.name.trim()) out[4].push('Give the summary a name');
     return out;
   }, [draft]);
@@ -145,7 +157,7 @@ export function SummaryWizard({ id, preset }: { id: string | null; preset?: stri
                     return (
                       <Check2 key={d.id} label={d.title} checked={on} disabled={!on && src?.available === false}
                         hint={src?.available === false ? src.reason : d.description}
-                        onChange={(b) => setConfig({ sections: b ? inOrder([...cfg.sections.map((s) => s.id), d.id], SUMMARY_SECTIONS).map((x) => cfg.sections.find((s) => s.id === x) ?? defaults(def(x as SummarySectionId))) : cfg.sections.filter((s) => s.id !== d.id) })} />);
+                        onChange={(b) => setConfig({ sections: b ? inOrder([...cfg.sections.map((s) => s.id), d.id], SUMMARY_SECTIONS).map((x) => cfg.sections.find((s) => s.id === x) ?? defaults(def(x as SummarySectionId), datasets.data)) : cfg.sections.filter((s) => s.id !== d.id) })} />);
                   })}
                 </div>
               </Card>
@@ -160,12 +172,13 @@ export function SummaryWizard({ id, preset }: { id: string | null; preset?: stri
                 return (
                   <Card key={s.id} className="p-4">
                     <div className="flex items-center justify-between gap-2">
-                      <h2 className="text-[14px] font-semibold">{d.title}</h2>
+                      <h2 className="text-[14px] font-semibold">{s.title || d.title}</h2>
                       <div className="flex items-center gap-1">
                         <Button size="sm" variant="ghost" disabled={i === 0} onClick={() => move(-1)} title="Move up"><ArrowUp size={13} /></Button>
                         <Button size="sm" variant="ghost" disabled={i === cfg.sections.length - 1} onClick={() => move(1)} title="Move down"><ArrowDown size={13} /></Button>
                       </div>
                     </div>
+                    {s.id === 'custom' ? <CustomSectionEditor s={s} onChange={(x) => setSection(s.id, () => x)} /> : <>
                     <div className="mt-2 grid gap-x-8 gap-y-3 md:grid-cols-2">
                       <div>
                         <div className="mb-1 text-[12px] font-medium text-muted">Numbers, each with its trend</div>
@@ -189,6 +202,7 @@ export function SummaryWizard({ id, preset }: { id: string | null; preset?: stri
                       </div>
                     </div>
                     {!s.metrics.length && !s.charts.length && <p className="mt-2 text-[12px] text-bad">Pick at least one number or chart, or remove the section in the first step.</p>}
+                    </>}
                   </Card>);
               })}
             </div>
