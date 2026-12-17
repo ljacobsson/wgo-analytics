@@ -202,7 +202,7 @@ function postsApi(s: State, method: string, pid: string, rest: string[], body: u
         n++;
       }
     }
-    batches[pid] = { ...b, status: 'done', posts: n, dropped: 1, costUsd: 0.06, finishedAt: now };
+    batches[pid] = { ...b, status: 'done', posts: n, dropped: 1, dropReasons: [{ reason: 'Too long for X: at most 255 characters besides the link', count: 1 }], costUsd: 0.06, finishedAt: now };
     save(s);
   }
   finishImages(s, list);
@@ -219,7 +219,7 @@ function postsApi(s: State, method: string, pid: string, rest: string[], body: u
     if (!chosen.length) throw new OutreachMockError(409, 'Choose at least one channel outreach writes for in Settings');
     if (b && (b.status === 'queued' || b.status === 'running')) throw new OutreachMockError(409, 'Posts are being written already');
     if (!findingsLeft) throw new OutreachMockError(409, 'Nothing to write about right now');
-    batches[pid] = { id: 'ob_' + Date.now(), kind: 'findings', brief: null, angles: null, status: 'queued', trigger: 'manual', requestedBy: email, model: 'Claude Sonnet 5.5', findings: findingsLeft, posts: 0, dropped: 0, costUsd: null, error: null, createdAt: new Date().toISOString(), finishedAt: null };
+    batches[pid] = { id: 'ob_' + Date.now(), kind: 'findings', brief: null, angles: null, status: 'queued', trigger: 'manual', requestedBy: email, model: 'Claude Sonnet 5.5', findings: findingsLeft, posts: 0, dropped: 0, dropReasons: [], costUsd: null, error: null, createdAt: new Date().toISOString(), finishedAt: null };
     save(s);
     return batches[pid];
   }
@@ -318,7 +318,7 @@ function startBuilt(s: State, pid: string, kind: 'angles' | 'compose', body: unk
   if (!ids.length) throw new OutreachMockError(409, 'Choose at least one channel outreach writes for in Settings');
   if (kind === 'compose' && !b.angle && !b.notes?.trim()) throw new OutreachMockError(400, 'Pick an angle, or write notes for the posts');
   const batch: OutreachBatch = {
-    id: 'ob_' + Date.now(), kind, status: 'queued', trigger: 'manual', requestedBy: email, model: 'Claude Sonnet 5.5', findings: 0, posts: 0, dropped: 0, costUsd: null, error: null,
+    id: 'ob_' + Date.now(), kind, status: 'queued', trigger: 'manual', requestedBy: email, model: 'Claude Sonnet 5.5', findings: 0, posts: 0, dropped: 0, dropReasons: [], costUsd: null, error: null,
     brief: { paths: b.paths, goal: b.goal ?? 'visits', notes: b.notes ?? '', channelIds: ids, angle: b.angle ?? null, language: b.language === undefined ? settings.language : b.language }, angles: null,
     createdAt: new Date().toISOString(), finishedAt: null,
   };

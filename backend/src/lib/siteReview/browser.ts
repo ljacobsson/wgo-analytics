@@ -64,10 +64,10 @@ const DESKTOP: Viewport = { width: 1280, height: 800, deviceScaleFactor: 1, isMo
 const MOBILE: Viewport = { width: 390, height: 844, deviceScaleFactor: 2, isMobile: true, hasTouch: true, isLandscape: false };
 const MOBILE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
 
-/** WGO's SDK script, and its beacons and config calls to a WGO host. */
+/** WGO's SDK script, and its beacons and config calls to a WGO host: pages render without WGO's surveys, flags and experiments. */
 export function isWgoRequest(u: URL, siteHost: string): boolean {
   if (/\/sdk\/v\d+\/wgo[\w.-]*\.js$/.test(u.pathname)) return true;
-  return u.hostname !== siteHost && (/\/ingest$/.test(u.pathname) || /\/(replay|surveys)\/(config|respond|chunk)/.test(u.pathname));
+  return u.hostname !== siteHost && (/\/ingest$/.test(u.pathname) || /\/(replay|surveys|flags)\/(config|respond|chunk)/.test(u.pathname));
 }
 
 /** The site's host and its www./bare twin count as the same site. */

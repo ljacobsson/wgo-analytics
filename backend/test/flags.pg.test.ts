@@ -183,10 +183,21 @@ d('feature flags and experiments (PostgreSQL)', async () => {
     expect(r.sampleSize.perVariant).toBeGreaterThan(1000);
     expect(r.clamped).toBe(false);
 
+    // the site review sees it decided, with what to ship
+    const { experimentsSide } = await import('../src/lib/siteReview/experiments');
+    const side = (await experimentsSide(pid))!;
+    expect(side.counts).toEqual({ running: 1, decided: 1, shipped: 0 });
+    expect(side.brief[0]).toMatch(/^- cta "CTA" on every page: running since .* \(10 days\); decided: b beats the control on Purchase, \+\d/);
+    expect(side.text).toContain('- b, 50%: .cta: text "Buy now"');
+
     const shipped = await F.shipExperiment(pid, x.id, email, { variant: 'b' });
     expect(shipped).toMatchObject({ status: 'completed', winner: 'b' });
     expect(shipped.endedAt).not.toBeNull();
     const cfg = await F.activeFlags(pid);
     expect(cfg.find((p) => p.id === x.id)?.win).toBe('b');
+    // ...and afterwards shipped through the script, to build into the page
+    const after = (await experimentsSide(pid))!;
+    expect(after.counts).toMatchObject({ running: 0, shipped: 1 });
+    expect(after.brief[0]).toContain('b is shipped to its whole audience through WGO\'s script');
   });
 });

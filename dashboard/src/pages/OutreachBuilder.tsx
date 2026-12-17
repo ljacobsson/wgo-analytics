@@ -8,7 +8,7 @@ import { cn, fmtNum, relTime } from '../lib/format';
 import { useProject } from '../lib/project';
 import { Button, Card, CardHeader, ErrorState, Segmented, SkeletonRows, useToast } from '../ui/kit';
 import { LanguageSelect } from './OutreachLanguage';
-import { serviceName, TEXT_SERVICES } from './OutreachPosts';
+import { leftOut, serviceName, TEXT_SERVICES } from './OutreachPosts';
 
 const MAX_PICK = 5;
 const GOALS: Array<{ value: OutreachGoal; label: string; sub: string }> = [
@@ -215,7 +215,7 @@ export function Builder({ setup, onPosts }: { setup: OutreachSetup; onPosts: () 
             {!angle && ready && <span className="text-[12px] text-faint">{notes.trim() ? 'Pick an angle or “Just my notes”.' : 'Suggest angles and pick one, or write notes.'}</span>}
             {compose.data?.status === 'done' && (
               <span className="text-[12.5px] text-muted">
-                {compose.data.posts} post{compose.data.posts === 1 ? '' : 's'} written{compose.data.dropped ? `, ${compose.data.dropped} left out` : ''}.{' '}
+                {compose.data.posts} post{compose.data.posts === 1 ? '' : 's'} written{leftOut(compose.data.dropped, compose.data.dropReasons)}.{' '}
                 <button className="inline-flex cursor-pointer items-center gap-1 text-accent hover:underline" onClick={onPosts}>Review them<ArrowRight size={12} /></button>
               </span>
             )}

@@ -168,7 +168,7 @@ d('Outreach post builder (PostgreSQL)', async () => {
     for (const prompt of [OUTB.ANGLES_PROMPT, OUTB.COMPOSE_PROMPT]) expect(prompt).toContain('The tone of voice (in tone_of_voice');
     await call('PATCH', `/api/projects/${pid}/outreach`, { tone: null });
     const b = (await call<OutreachBatch>('GET', out(`batches/${r.body.id}`))).body;
-    expect(b).toMatchObject({ status: 'done', dropped: 1 });
+    expect(b).toMatchObject({ status: 'done', dropped: 1, dropReasons: [{ reason: 'Posts never name a competitor (it names “Glowco”)', count: 1 }] });
     expect(b.angles!.map((a) => [a.title, a.paths])).toEqual([['Light for long reads', ['/lamps/reading']], ['A reading corner', ['/lamps/reading', '/chairs']]]);
     // angle batches don't show as the latest batch of posts
     expect((await call<OutreachPostsState>('GET', out('posts'))).body.latest).toBeNull();
@@ -190,7 +190,7 @@ d('Outreach post builder (PostgreSQL)', async () => {
     await OUTP.runBatch(pid, r.body.id, { model: () => model });
     expect(textOf(model.seen[0])).toContain('Angle: Light for long reads (hook: Your eyes tire after 20 pages?)');
     const st = (await call<OutreachPostsState>('GET', out('posts'))).body;
-    expect(st.latest).toMatchObject({ kind: 'compose', status: 'done', posts: 1, dropped: 1 });
+    expect(st.latest).toMatchObject({ kind: 'compose', status: 'done', posts: 1, dropped: 1, dropReasons: [{ reason: 'Written for a channel that isn’t chosen for this batch', count: 1 }] });
     expect(st.posts).toHaveLength(1);
     expect(st.posts[0]).toMatchObject({ channelId: 'li1', finding: null, angle: 'Light for long reads', status: 'open',
       link: `https://lamps.test/lamps/reading?utm_source=linkedin&utm_medium=social&utm_campaign=wgo-outreach&utm_content=${st.posts[0].id.slice(0, 8)}` }); // the post's own tag
@@ -209,5 +209,29 @@ d('Outreach post builder (PostgreSQL)', async () => {
     expect((await call('POST', out(`posts/${post.id}/send`))).status).toBe(200);
     const chairs = (await call<OutreachPagesResponse>('GET', out('pages'))).body.pages.find((p) => p.path === '/chairs')!;
     expect(chairs.lastPromotedAt).not.toBeNull();
+  });
+
+  it('says why, when every post it wrote is left out', async () => {
+    const r = await call<OutreachBatch>('POST', out('compose'), { paths: ['/chairs'], goal: 'announce', notes: 'New oak chairs.', channelIds: ['li1'] });
+    const model = new ScriptedModel([{ tools: [{ name: 'submit_posts', input: { ideas: [{
+      angle: 'Oak chairs', rationale: 'From the notes.', path: '/chairs',
+      posts: [{ channelId: 'li1', text: 'Our oak chairs, found with WGO, beat anything Glowco sells.' }, { channelId: 'li1', text: 'Too short' }],
+    }] } }] }]);
+    await OUTP.runBatch(pid, r.body.id, { model: () => model });
+    const b = (await call<OutreachBatch>('GET', out(`batches/${r.body.id}`))).body;
+    expect(b.status).toBe('failed');
+    expect(b.error).toBe('None of the 2 posts the model wrote held up: Posts don’t mention WGO; The post is too short (at least 20 characters). Try again');
+  });
+
+  it('lets posts name WGO when WGO is the brand', async () => {
+    await call('PATCH', `/api/projects/${pid}/ai-search/settings`, { brand: 'WGO Analytics' });
+    const r = await call<OutreachBatch>('POST', out('compose'), { paths: ['/chairs'], goal: 'announce', notes: 'Flags are out.', channelIds: ['li1'] });
+    const model = new ScriptedModel([{ tools: [{ name: 'submit_posts', input: { ideas: [{
+      angle: 'Flags', rationale: 'From the notes.', path: '/chairs',
+      posts: [{ channelId: 'li1', text: 'WGO Analytics now has feature flags and A/B tests, next to the monitoring you already run.' }],
+    }] } }] }]);
+    await OUTP.runBatch(pid, r.body.id, { model: () => model });
+    expect(textOf(model.seen[0])).toContain('WGO Analytics is WGO itself: the posts may name it');
+    expect((await call<OutreachBatch>('GET', out(`batches/${r.body.id}`))).body).toMatchObject({ status: 'done', posts: 1, dropped: 0, dropReasons: [] });
   });
 });

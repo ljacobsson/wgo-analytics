@@ -1,11 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Camera, Check, ImageOff, ImagePlus, LayoutTemplate, Loader2, PenTool, Send, Sparkles, Upload, X } from 'lucide-react';
-import type { OutreachImageRequest, OutreachPost, OutreachSetup, OutreachTopicSource } from '../api/contract';
+import type { OutreachDropReason, OutreachImageRequest, OutreachPost, OutreachSetup, OutreachTopicSource } from '../api/contract';
 import { useDismissPost, useEditPost, useOutreachImage, useOutreachPosts, useRemoveImage, useRequestImage, useSendPost, useSuggestPosts, useUploadImage } from '../api/outreach';
 import { cn, relTime } from '../lib/format';
 import { pageHref, useRoute } from '../lib/router';
 import { useProject } from '../lib/project';
 import { Button, Card, CardHeader, EmptyState, ErrorState, Skeleton, useToast } from '../ui/kit';
+
+/** “, 2 left out: Too long for X (…)”: what a batch didn't keep and why ('' when it kept everything). */
+export function leftOut(dropped: number, reasons: OutreachDropReason[] | undefined): string {
+  if (!dropped) return '';
+  const why = (reasons ?? []).map((r) => (r.count > 1 ? `${r.reason} (${r.count})` : r.reason)).join('; ');
+  return `, ${dropped} left out${why ? `: ${why}` : ''}`;
+}
 
 const SERVICES: Record<string, string> = {
   twitter: 'X', linkedin: 'LinkedIn', facebook: 'Facebook', instagram: 'Instagram', threads: 'Threads', bluesky: 'Bluesky', mastodon: 'Mastodon',
@@ -63,7 +70,7 @@ export function Posts({ setup, onSettings, onBuilder, onPerformance }: { setup: 
           {s.latest?.status === 'done' && (
             <p className="text-faint">
               Last batch {relTime(s.latest.finishedAt ?? s.latest.createdAt)}{s.latest.trigger === 'auto' ? ', written automatically after an AI search check' : s.latest.requestedBy ? ` by ${s.latest.requestedBy}` : ''}: {s.latest.posts} post{s.latest.posts === 1 ? '' : 's'}
-              {s.latest.dropped ? `, ${s.latest.dropped} left out (too long, a link or a competitor’s name)` : ''}{s.latest.costUsd != null ? `, ${money(s.latest.costUsd)}` : ''}.
+              {leftOut(s.latest.dropped, s.latest.dropReasons)}{s.latest.costUsd != null ? `, ${money(s.latest.costUsd)}` : ''}.
             </p>
           )}
         </div>

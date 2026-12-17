@@ -1229,6 +1229,8 @@ export const SCHEMA_STATEMENTS: string[] = [
   // topic_key: what a post was written from (the finding's id, or e.g. search:rising_query:/path), for the 30-day
   // repeat rule; topic_source: ai_search | google_search | google_ads
   `ALTER TABLE outreach_batches ADD COLUMN IF NOT EXISTS topics jsonb`,
+  // why posts (or angles) were left out: OutreachDropReason[] (null: none recorded, e.g. batches from before)
+  `ALTER TABLE outreach_batches ADD COLUMN IF NOT EXISTS drop_reasons jsonb`,
   `ALTER TABLE outreach_posts ADD COLUMN IF NOT EXISTS topic_key text`,
   `ALTER TABLE outreach_posts ADD COLUMN IF NOT EXISTS topic_source text`,
   // the language posts are written in (a language tag; null: automatic)

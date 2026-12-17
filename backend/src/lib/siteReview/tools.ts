@@ -26,6 +26,7 @@ export interface ReviewToolDeps {
   finish: (summary: string) => void;
   google?: GoogleDeps; // absent: neither Search Console nor Google Ads is connected
   ai?: AiSearchDeps; // absent: the category ai_visibility is off
+  experiments?: () => Promise<string>; // absent: the project has no A/B tests (./experiments.ts)
 }
 
 /** Google's side of the site (./google.ts), when the project connected Search Console or Google Ads. */
@@ -228,6 +229,12 @@ export function reviewTools(deps: ReviewToolDeps) {
         callback: () => deps.ai!.citations(),
       }),
     ] : []),
+    ...(deps.experiments ? [tool({
+      name: 'get_experiments',
+      description: 'The project\'s A/B tests (WGO experiments): for each, its pages, audience and variants with exactly what each changes (CSS selector and new text or markup), whether it is a draft, running, paused or ended and what was shipped, and its results since it started: per variant the primary and secondary goals\' conversion with 95% intervals, uplift on the control, p-value and chance to beat the control, guardrails a variant made worse, and whether the split looks broken. Measured evidence of what works on this site.',
+      inputSchema: z.object({}),
+      callback: () => deps.experiments!(),
+    })] : []),
     tool({
       name: 'get_site_files',
       description: 'robots.txt and llms.txt as found, and the sitemaps.',
@@ -291,6 +298,7 @@ export function stepSummary(name: string, input: unknown): string {
     case 'get_page': case 'get_page_traffic': return s(i.path);
     case 'get_search_console': return 'queries and pages';
     case 'get_google_ads': return 'landing pages';
+    case 'get_experiments': return 'A/B tests and their results';
     case 'get_ai_answers': return s(i.topic) || s(i.question_id).slice(0, 8);
     case 'get_screenshot': return `${s(i.path)} (${s(i.device)})`;
     case 'report_finding': return `[${s(i.category)}] ${s(i.title)}`;

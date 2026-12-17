@@ -3903,6 +3903,8 @@ export interface OutreachSettingsInput { organizationId?: string; channelIds?: s
 export type OutreachBatchStatus = 'queued' | 'running' | 'done' | 'failed';
 // findings: posts from AI search findings; angles: the post builder's suggested angles; compose: the builder's posts
 export type OutreachBatchKind = 'findings' | 'angles' | 'compose';
+// a check the model's posts (or angles) failed, e.g. "Posts never name a competitor (it names “Plausible”)", and how many
+export interface OutreachDropReason { reason: string; count: number }
 export interface OutreachBatch {
   id: string;
   kind: OutreachBatchKind;
@@ -3915,6 +3917,7 @@ export interface OutreachBatch {
   findings: number; // topics it was given (AI search findings, Google Search and Google Ads topics)
   posts: number; // posts kept
   dropped: number; // posts left out (too long, a URL, a competitor's name, …)
+  dropReasons: OutreachDropReason[]; // why they were left out, each reason with how many it covered ([] when none was)
   costUsd: number | null;
   error: string | null;
   createdAt: string;

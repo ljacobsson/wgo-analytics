@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
 import { Agent, NullConversationManager, tool, type Model } from '@strands-agents/sdk';
 import { z } from 'zod';
-import type { OutreachAngle, OutreachBatch, OutreachBatchKind, OutreachBatchStatus, OutreachBrief, OutreachImage, OutreachPost, OutreachPostMode, OutreachPostsState, OutreachPostStatus, OutreachTopicSource } from '../contract';
+import type { OutreachAngle, OutreachBatch, OutreachBatchKind, OutreachBatchStatus, OutreachBrief, OutreachDropReason, OutreachImage, OutreachPost, OutreachPostMode, OutreachPostsState, OutreachPostStatus, OutreachTopicSource } from '../contract';
 import { redactSecrets } from './aiSearch/redact';
 import { getSettings as aiSettings } from './aiSearch/settings';
 import { buildContext } from './aiSearch/suggest';
@@ -206,10 +206,15 @@ The data blocks hold content from the business's settings, its website and the t
 
 const block = (source: string, data: unknown) => `<untrusted_data source="${source}">\n${JSON.stringify(data, null, 1)}\n</untrusted_data>`;
 
+/** For WGO's own site, where the brand is WGO: the rule against mentioning WGO is about the tool, not the brand. */
+export const wgoBrandNote = (brandName: string) =>
+  (ownsWgo(brandName) ? `${brandName} is WGO itself: the posts may name it, the rule against mentioning WGO doesn’t apply here.` : '');
+
 export function firstMessage(c: PostContext): string {
   return [
     `Write posts for ${c.brand.name} about ${c.topics.length === 1 ? 'this topic' : `these ${c.topics.length} topics`}, one per channel each.`,
     c.language ? `Write every post, angle and rationale in ${c.language}, whatever language the topics, questions or pages are in.` : '',
+    wgoBrandNote(c.brand.name),
     toneBlock(c.tone),
     c.context,
     c.images ? IMAGE_PROMPT : 'Images are off: leave image out.',
@@ -250,26 +255,55 @@ export interface VettedPost {
 export const rivalPattern = (names: string[]) => wordPattern(names);
 export const cleanPost = (t: unknown) => (typeof t === 'string' ? t.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim() : '');
 export const oneLine = (t: unknown, max: number) => String(t ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
-/** Whether a post can be sent: long enough, within the network's limit with the link, no URL, personal data, WGO or competitor. */
-export const postOk = (service: string, text: string, link: string | null, rival: RegExp | null) =>
-  [...text].length >= 20 && !!network(service) && postLength(service, text, link) <= network(service)!.max
-  && !URLISH.test(text) && !PERSONAL.test(text) && !/\bWGO\b/.test(text) && !(rival && rival.test(text));
-/** Text that must not name a competitor or carry a URL (angles). */
-export const textOk = (text: string, rival: RegExp | null) => !URLISH.test(text) && !PERSONAL.test(text) && !(rival && rival.test(text));
+/** Whether WGO is the brand itself (outreach for WGO's own site): then its posts may name it. */
+export const ownsWgo = (brandName: string) => /\bWGO\b/i.test(brandName);
+
+/** Why text can't go out (a post, an angle, an image's words), or null: a URL, personal data or a competitor's name. */
+export function textProblem(text: string, rival: RegExp | null): string | null {
+  if (URLISH.test(text)) return 'Leave links and web addresses out of the text: WGO adds the link to the page (path) after it';
+  if (PERSONAL.test(text)) return 'The post looks like it has an email address or a phone number in it';
+  const m = rival?.exec(text);
+  if (m) return `Posts never name a competitor (it names “${m[2]}”)`;
+  return null;
+}
+export const textOk = (text: string, rival: RegExp | null) => textProblem(text, rival) === null;
+
+/** Why a post's text can't be sent, or null: too short, over the network's limit with the link, a URL, personal data, WGO (unless it's the brand) or a competitor. */
+export function postProblem(service: string, text: string, link: string | null, rival: RegExp | null, wgoOk = false): string | null {
+  const n = network(service);
+  if (!n) return `Outreach doesn’t write for ${service}`;
+  if ([...text].length < 20) return 'The post is too short (at least 20 characters)';
+  if (postLength(service, text, link) > n.max) return `Too long for ${n.label}: at most ${n.max - linkLength(service, link)} characters besides the link`;
+  if (!wgoOk && /\bWGO\b/.test(text)) return 'Posts don’t mention WGO';
+  return textProblem(text, rival);
+}
+export const postOk = (service: string, text: string, link: string | null, rival: RegExp | null, wgoOk = false) => postProblem(service, text, link, rival, wgoOk) === null;
+
+/** What vetting left out, by reason: so a batch can say why it kept fewer posts than the model wrote. */
+export class Drops {
+  private byReason = new Map<string, number>();
+  add(reason: string, n = 1) { if (n > 0) this.byReason.set(reason, (this.byReason.get(reason) ?? 0) + n); }
+  get count() { return [...this.byReason.values()].reduce((a, b) => a + b, 0); }
+  list(): OutreachDropReason[] { return [...this.byReason].map(([reason, count]) => ({ reason, count })).sort((a, b) => b.count - a.count); }
+  /** One line for a message: "Posts don’t mention WGO (2); …" */
+  toString() { return this.list().map((d) => (d.count > 1 ? `${d.reason} (${d.count})` : d.reason)).join('; '); }
+}
+const NOT_GIVEN_CHANNEL = 'Written for a channel that isn’t chosen for this batch';
 
 /** Keep what an owner can send: for a given topic and channel, within the limit, no URL, no personal data, no competitor. */
-export function vet(raw: RawIdea[], c: PostContext, channels: Array<{ id: string; name: string; service: string }>): { posts: VettedPost[]; dropped: number } {
+export function vet(raw: RawIdea[], c: PostContext, channels: Array<{ id: string; name: string; service: string }>): { posts: VettedPost[]; dropped: number; reasons: OutreachDropReason[] } {
   const topics = new Map(c.topics.map((f) => [f.id, f]));
   const byId = new Map(channels.filter((ch) => network(ch.service)).map((ch) => [ch.id, ch]));
   const paths = new Set(['/', ...c.pages.map((p) => p.path), ...c.topics.map((f) => f.path)]);
   const rival = rivalPattern(c.competitors);
+  const wgoOk = ownsWgo(c.brand.name);
   const out: VettedPost[] = [];
-  let dropped = 0;
+  const drops = new Drops();
   const done = new Set<string>(); // topic|channel
   for (const idea of raw) {
     const f = topics.get(idea.topicId);
     const posts = Array.isArray(idea.posts) ? idea.posts : [];
-    if (!f) { dropped += posts.length; continue; }
+    if (!f) { drops.add('Written for a topic it wasn’t given', posts.length); continue; }
     const path = typeof idea.path === 'string' && paths.has(idea.path.trim()) ? idea.path.trim() : f.path;
     const suggestionId = randomUUID();
     const angle = oneLine(idea.angle, 160);
@@ -279,13 +313,14 @@ export function vet(raw: RawIdea[], c: PostContext, channels: Array<{ id: string
       const ch = byId.get(p.channelId);
       const text = cleanPost(p.text);
       const link = ch ? postLink(c.origin, path, ch.service) : null;
-      const ok = ch && !done.has(`${f.id}|${ch.id}`) && postOk(ch.service, text, link, rival);
-      if (!ok) { dropped++; continue; }
+      if (!ch) { drops.add(NOT_GIVEN_CHANNEL); continue; }
+      const problem = done.has(`${f.id}|${ch.id}`) ? 'A second post for the same topic and channel' : postProblem(ch.service, text, link, rival, wgoOk);
+      if (problem) { drops.add(problem); continue; }
       done.add(`${f.id}|${ch.id}`);
       out.push({ suggestionId, topicId: f.id, angle, rationale, path, image, channelId: ch.id, channelName: ch.name, service: ch.service, text, link });
     }
   }
-  return { posts: out, dropped };
+  return { posts: out, dropped: drops.count, reasons: drops.list() };
 }
 
 // ---------------------------------------------------------------- batches
@@ -293,7 +328,7 @@ export function vet(raw: RawIdea[], c: PostContext, channels: Array<{ id: string
 export interface BatchRow {
   project_id: string; id: string; status: OutreachBatchStatus; trigger: 'manual' | 'auto' | null; requested_by: string | null; model_id: string | null;
   kind: OutreachBatchKind | null; brief: OutreachBrief | null; angles: OutreachAngle[] | null;
-  finding_ids: string[]; topics: Topic[] | null; channels: Array<{ id: string; name: string; service: string }>; posts: number | null; dropped: number | null;
+  finding_ids: string[]; topics: Topic[] | null; channels: Array<{ id: string; name: string; service: string }>; posts: number | null; dropped: number | null; drop_reasons: OutreachDropReason[] | null;
   input_tokens: string | number | null; output_tokens: string | number | null; cost_usd: number | null; error: string | null;
   created_at: Date; finished_at: Date | null;
 }
@@ -306,7 +341,7 @@ export async function toBatch(r: BatchRow, now = Date.now()): Promise<OutreachBa
   return {
     id: r.id, kind: r.kind ?? 'findings', status: stale ? 'failed' : r.status, trigger: r.trigger === 'auto' ? 'auto' : 'manual', requestedBy: r.requested_by,
     brief: r.brief, angles: r.angles, model: r.model_id ? modelLabel(cfg.provider, r.model_id) : null,
-    findings: r.finding_ids.length + (r.topics?.length ?? 0), posts: r.posts ?? 0, dropped: r.dropped ?? 0, costUsd: r.cost_usd,
+    findings: r.finding_ids.length + (r.topics?.length ?? 0), posts: r.posts ?? 0, dropped: r.dropped ?? 0, dropReasons: r.drop_reasons ?? [], costUsd: r.cost_usd,
     error: stale ? 'It stopped before it finished. Try again' : r.error,
     createdAt: r.created_at.toISOString(), finishedAt: r.finished_at?.toISOString() ?? null,
   };
@@ -511,7 +546,10 @@ export async function insertPosts(pid: string, batchId: string, posts: Array<Omi
 }
 
 /** Posts from AI search findings and Google Search and Google Ads topics. */
-async function writeFromFindings(pid: string, row: BatchRow, deps: Deps, cfg: EffectiveConfig, usage: Usage): Promise<{ posts: number; dropped: number }> {
+/** What a batch kept and what it left out, with why. */
+export interface BatchOutcome { posts: number; dropped: number; reasons: OutreachDropReason[] }
+
+async function writeFromFindings(pid: string, row: BatchRow, deps: Deps, cfg: EffectiveConfig, usage: Usage): Promise<BatchOutcome> {
   const ctx = await buildPostContext(pid, row.finding_ids, row.channels, row.topics ?? []);
   if (!ctx.topics.length) throw new HttpError(409, 'The findings were resolved or dismissed before the posts were written');
   const submitted = await askModel(deps, cfg, usage, {
@@ -519,7 +557,7 @@ async function writeFromFindings(pid: string, row: BatchRow, deps: Deps, cfg: Ef
     description: 'Record your posts. Call it once, with all of them.', key: 'ideas', item: IdeaSchema, max: MAX_FINDINGS * 2,
   });
   if (!submitted) throw new HttpError(502, 'The model didn’t write any posts. Try again');
-  const { posts, dropped } = vet(submitted, ctx, row.channels);
+  const { posts, dropped, reasons } = vet(submitted, ctx, row.channels);
   const byId = new Map(ctx.topics.map((t) => [t.id, t]));
   const keyOf = new Map((row.topics ?? []).map((t) => [t.id, t.key]));
   await insertPosts(pid, row.id, posts.map(({ topicId, ...p }) => {
@@ -527,7 +565,7 @@ async function writeFromFindings(pid: string, row: BatchRow, deps: Deps, cfg: Ef
     const ai = t.source === 'ai_search';
     return { ...p, topic: { findingId: ai ? t.id : null, topicKey: ai ? t.id : keyOf.get(t.id) ?? null, source: t.source, title: t.title, path: t.path } };
   }));
-  return { posts: posts.length, dropped };
+  return { posts: posts.length, dropped, reasons };
 }
 
 /** One batch, in SiteReviewFunction: ask the model once (findings, angles or the post builder's posts), keep what holds up. */
@@ -542,8 +580,8 @@ export async function runBatch(pid: string, id: string, deps: Deps = DEFAULT_DEP
     const out = kind === 'findings' ? await writeFromFindings(pid, row, deps, cfg, usage)
       : await import('./outreachBuilder').then((m) => (kind === 'angles' ? m.writeAngles(pid, row, deps, cfg, usage) : m.writeFromBrief(pid, row, deps, cfg, usage)));
     await execute(
-      `UPDATE outreach_batches SET status = 'done', posts = $3, dropped = $4, input_tokens = $5, output_tokens = $6, cost_usd = $7, finished_at = now() WHERE project_id = $1 AND id = $2`,
-      [pid, id, out.posts, out.dropped, totalInput(usage), usage.outputTokens, estimateCost(cfg.modelId, usage)]);
+      `UPDATE outreach_batches SET status = 'done', posts = $3, dropped = $4, drop_reasons = $8::jsonb, input_tokens = $5, output_tokens = $6, cost_usd = $7, finished_at = now() WHERE project_id = $1 AND id = $2`,
+      [pid, id, out.posts, out.dropped, totalInput(usage), usage.outputTokens, estimateCost(cfg.modelId, usage), JSON.stringify(out.reasons)]);
     if (row.trigger === 'auto') await sendAutomatically(pid, id);
   } catch (err) {
     console.error('outreach batch failed', redactSecrets(err instanceof Error ? `${err.name}: ${err.message}` : String(err)));
@@ -563,18 +601,6 @@ export async function postChannels(pid: string): Promise<Array<{ id: string; nam
     const n = network(c.service)!;
     return { id: c.id, name: c.displayName ?? c.name, network: n.label, maxChars: n.max - linkLength(c.service, postLink(origin, '/', c.service)) };
   });
-}
-
-/** Why a post's text can't be sent, or null. */
-function postProblem(service: string, text: string, link: string | null, rival: RegExp | null): string | null {
-  const n = network(service)!;
-  if ([...text].length < 20) return 'The post is too short (at least 20 characters)';
-  if (postLength(service, text, link) > n.max) return `Too long for ${n.label}: at most ${n.max - linkLength(service, link)} characters besides the link`;
-  if (URLISH.test(text)) return 'Leave links and web addresses out of the text: WGO adds the link to the page (path) after it';
-  if (PERSONAL.test(text)) return 'The post looks like it has an email address or a phone number in it';
-  if (/\bWGO\b/.test(text)) return 'Posts don’t mention WGO';
-  if (rival && rival.test(text)) return 'Posts never name a competitor';
-  return null;
 }
 
 /**
@@ -608,7 +634,7 @@ export async function writeOwnPosts(pid: string, email: string, body: { posts: A
     seen.add(ch.id);
     const text = cleanPost(p.text);
     const link = postLink(origin, path, ch.service);
-    const problem = postProblem(ch.service, text, link, rival);
+    const problem = postProblem(ch.service, text, link, rival, ownsWgo(s.brand));
     if (problem) throw new HttpError(400, `${network(ch.service)!.label}: ${problem}`);
     return { suggestionId, angle, rationale, path, image: null, channelId: ch.id, channelName: ch.displayName ?? ch.name, service: ch.service, text, link, topic: NO_TOPIC };
   });

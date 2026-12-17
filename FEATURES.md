@@ -187,6 +187,8 @@ outdated content, calls to action nobody scrolls to, missing alt text, slow page
   and how often it's clicked, and the ads and search terms that send paid visitors to it. Findings cite those numbers,
   for example a query with 1,900 impressions at position 8 that the title doesn't mention, or an ad promising free
   shipping that leads to a page that never says so.
+- 🧪 It reads your A/B tests too: a decided winner gets a finding to ship it, a variant that hurts errors or speed gets
+  flagged, what lost isn't proposed again, and judgement calls come as an A/B test to run instead of a fix.
 - 🧭 Setup crawls the site once and keeps it for 3 hours, so you can try patterns like `/blog/**` and see which pages
   they leave out before saving.
 - 🛠️ Hand findings to your AI coding assistant with one copied prompt (it reads them over MCP and marks them done), or

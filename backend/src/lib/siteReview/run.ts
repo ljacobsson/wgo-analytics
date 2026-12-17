@@ -16,6 +16,7 @@ import type { FindingDraft } from './checks';
 import { firstMessage, SYSTEM_PROMPT } from './prompt';
 import { reviewTools, stepSummary, type GoogleDeps } from './tools';
 import { aiSearchSide, type AiSearchBrief, type AiSearchDeps } from './aiSearch';
+import { experimentsSide, type ExperimentsSide } from './experiments';
 import { adsContext, googleVisitors, pageQueries, searchContext, searchLine, siteQueries } from './google';
 import { money } from '../googleAds/report';
 import { goalsSummary, pageDetail, pageTraffic, topPaths } from './traffic';
@@ -171,6 +172,19 @@ async function googleSide(pid: string, origin: string, step: Step): Promise<{ de
   };
 }
 
+/** The project's A/B tests and their results; ones that can't be read are left out of the review, like Google's. */
+async function experimentsOf(pid: string, step: Step): Promise<ExperimentsSide | null> {
+  try {
+    const x = await experimentsSide(pid);
+    if (x) step('experiments', `${x.brief.length} A/B test${x.brief.length === 1 ? '' : 's'}: ${x.counts.running} running, ${x.counts.decided} decided, ${x.counts.shipped} shipped`);
+    return x;
+  } catch (err) {
+    console.warn(JSON.stringify({ msg: 'site review: reading experiments failed', project: pid, error: String(err) }));
+    step('experiments', 'The A/B tests couldn’t be read for this review', true);
+    return null;
+  }
+}
+
 /** AI search's side (category ai_visibility); one that fails is left out of the review, like Google's. */
 async function aiSide(pid: string, step: Step): Promise<{ deps: AiSearchDeps; brief: AiSearchBrief } | null> {
   try {
@@ -291,6 +305,7 @@ export async function runReview(pid: string, id: string, deps: Deps = DEFAULT_DE
     const [hasGoals] = await query('SELECT 1 FROM goals WHERE project_id = $1 LIMIT 1', [pid]);
     const google = await googleSide(pid, origin, step);
     const ai = s.categories.includes('ai_visibility') ? await aiSide(pid, step) : null;
+    const experiments = await experimentsOf(pid, step);
     await flush(true);
     if (cancel.signal.aborted) return;
     const agent = new Agent({
@@ -309,6 +324,7 @@ export async function runReview(pid: string, id: string, deps: Deps = DEFAULT_DE
         finish: (text) => { summary = text; },
         google: google.deps,
         ai: ai?.deps,
+        experiments: experiments ? async () => experiments.text : undefined,
       }),
       conversationManager: new NullConversationManager(),
       printer: false,
@@ -328,6 +344,7 @@ export async function runReview(pid: string, id: string, deps: Deps = DEFAULT_DE
       google: google.brief,
       ai: ai?.brief ?? null,
       context: (await contextFor(pid, 'review')).block,
+      experiments: experiments?.brief,
     });
     const first = await agent.invoke(brief, { limits, cancelSignal: signal });
     addUsage(first.metrics?.accumulatedUsage);

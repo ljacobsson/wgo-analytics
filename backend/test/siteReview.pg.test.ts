@@ -611,6 +611,33 @@ d('Site reviews (PostgreSQL)', async () => {
     expect((await import('../src/lib/siteReview/prompt')).SYSTEM_PROMPT).toContain('Never suggest invented facts');
   });
 
+  it('gives the agent the A/B tests on the site and their results', async () => {
+    const F = await import('../src/lib/flags');
+    const x = await F.createFlag(pid, OWNER, { kind: 'experiment', key: 'hero-copy', name: 'Hero copy', status: 'active', pages: ['/'],
+      variants: [{ key: 'control', weight: 50 }, { key: 'b', weight: 50, changes: [{ type: 'text', selector: 'h1', value: 'Delivered tomorrow' }] }] });
+    const review = await call('POST', sr('reviews'), { force: true });
+    let brief = '';
+    await runReview(pid, review.body.id, {
+      model: () => new ScriptedModel([
+        (m) => { brief = JSON.stringify(m[0].content); return { tools: [{ name: 'get_experiments', input: {} }] }; },
+        (m) => {
+          const [exps] = lastResults(m);
+          expect(exps.status).toBe('success');
+          expect(exps.text).toContain('hero-copy');
+          expect(exps.text).toContain('h1: text "Delivered tomorrow"');
+          return { tools: [{ name: 'finish', input: { summary: 'One test running.' } }] };
+        },
+      ]),
+      browser, fetchText,
+    });
+    const done = (await call('GET', sr(`reviews/${review.body.id}`))).body;
+    expect(done.status).toBe('done');
+    expect(done.steps.find((s: { tool: string }) => s.tool === 'experiments').summary).toBe('1 A/B test: 1 running, 0 decided, 0 shipped');
+    expect(brief).toContain('A/B tests on the site (WGO experiments');
+    expect(brief).toContain('- hero-copy \\"Hero copy\\" on /: running since');
+    await F.deleteFlag(pid, x.id);
+  });
+
   it('removes everything when the project is purged', async () => {
     await SR.purgeSiteReviews(pid);
     for (const t of ['site_findings', 'site_reviews', 'site_crawls', 'site_review_settings']) {

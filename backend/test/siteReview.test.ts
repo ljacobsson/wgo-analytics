@@ -47,6 +47,9 @@ describe('page paths', () => {
     expect(isWgoRequest(new URL('https://abc.execute-api.eu-west-1.amazonaws.com/ingest'), 'example.com')).toBe(true);
     expect(isWgoRequest(new URL('https://example.com/ingest'), 'example.com')).toBe(false);
     expect(isWgoRequest(new URL('https://example.com/app.js'), 'example.com')).toBe(false);
+    // flags and experiments too: pages render as the site is, without them
+    expect(isWgoRequest(new URL('https://d1.cloudfront.net/sdk/v1/wgo-flags.js'), 'example.com')).toBe(true);
+    expect(isWgoRequest(new URL('https://d1.cloudfront.net/flags/config?k=wk_1'), 'example.com')).toBe(true);
   });
 });
 

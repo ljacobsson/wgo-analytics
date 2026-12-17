@@ -310,6 +310,12 @@ what visitors actually do. It reports findings you can act on:
   Google Search and from Google Ads did on each page (sessions, bounces, goal conversions). Findings have to cite these
   facts: the query to put in a title, the ad promise a landing page doesn't keep, the paid page visitors leave at once.
   If Google can't be read during a review, the review goes on without it and its steps say why.
+- **Your A/B tests, when you have any:** the agent sees each [experiment](sdk/README.md#feature-flags-and-experiments)'s
+  pages, variants and exact changes, and its results so far. A decided winner that isn't shipped yet becomes a finding
+  to ship it; a winner WGO's script serves to everyone becomes a low finding to build the change into the page itself.
+  A variant that makes a guardrail worse (errors, Web Vitals, bounces) is a finding too. The agent leaves elements
+  that are still being tested alone, doesn't propose again what lost, and suggests an A/B test instead of a fix when a
+  change is a judgement call. Pages are reviewed as they are without WGO's script, which is the control.
 - **Start one by hand or on a schedule** (daily, weekly or monthly, at an hour in your time zone). Each finding has a
   severity and the page's pageviews, so the list starts with what matters. The Report tab lists each review's new
   findings on their own. A later review checks earlier findings again: fixed ones are marked resolved, dismissed ones

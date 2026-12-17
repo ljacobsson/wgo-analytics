@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import type { OutreachAngle, OutreachBatch, OutreachBrief, OutreachGoal, OutreachPageInfo, OutreachPagesResponse } from '../contract';
+import type { OutreachAngle, OutreachBatch, OutreachBrief, OutreachDropReason, OutreachGoal, OutreachPageInfo, OutreachPagesResponse } from '../contract';
 import { getSettings as aiSettings } from './aiSearch/settings';
 import { query } from './db';
 import type { Usage } from './fixAgent/agent';
@@ -9,8 +9,8 @@ import { HttpError } from './http';
 import { chosenChannels, getSettings as outreachSettings, languageName, TONE_RULE, toneBlock, validLanguage } from './outreach';
 import { IMAGE_PROMPT, vetImage, type ImageSpec } from './outreachImages';
 import {
-  askModel, checkLimits, cleanPost, ImageSchema, insertBatch, insertPosts, linkLength, network, NO_TOPIC, oneLine, postLink, postOk, rivalPattern, startInsertedBatch, textChannels, textOk,
-  type BatchRow, type Deps,
+  askModel, checkLimits, cleanPost, Drops, ImageSchema, insertBatch, insertPosts, linkLength, network, NO_TOPIC, oneLine, ownsWgo, postLink, postProblem, rivalPattern, startInsertedBatch,
+  textChannels, textOk, textProblem, wgoBrandNote, type BatchOutcome, type BatchRow, type Deps,
 } from './outreachPosts';
 import { SIGN_IN_PATH } from './siteReview/crawl';
 import { loadSnapshot, siteOrigin } from './siteReviews';
@@ -280,6 +280,7 @@ export function message(c: BuilderContext, kind: 'angles' | 'compose'): string {
     kind === 'angles' ? `Suggest angles for promoting ${c.pages.length === 1 ? 'this page' : `these ${c.pages.length} pages`} of ${c.brand.name}.` : `Write posts for ${c.brand.name}.`,
     `Goal: ${c.goal}`,
     c.language ? `Language: write ${kind === 'angles' ? 'every title, hook and reason' : 'every post, angle and rationale'} in ${c.language}, whatever language the pages or notes are in.` : '',
+    wgoBrandNote(c.brand.name),
     c.angle ? `Angle: ${c.angle.title}${c.angle.hook ? ` (hook: ${c.angle.hook})` : ''}` : kind === 'compose' ? 'No angle was picked: take it from the owner’s notes.' : '',
     notesBlock(c.notes),
     toneBlock(c.tone),
@@ -308,20 +309,22 @@ const ComposeSchema = z.object({
 export type RawAngle = z.infer<typeof AngleSchema>;
 export type RawCompose = z.infer<typeof ComposeSchema>;
 
-export function vetAngles(raw: RawAngle[], c: BuilderContext): { angles: OutreachAngle[]; dropped: number } {
+export function vetAngles(raw: RawAngle[], c: BuilderContext): { angles: OutreachAngle[]; dropped: number; reasons: OutreachDropReason[]; summary: string } {
   const rival = rivalPattern(c.competitors);
   const picked = c.pages.map((p) => p.path);
   const out: OutreachAngle[] = [];
   const seen = new Set<string>();
+  const drops = new Drops();
   for (const a of raw) {
+    if (out.length >= MAX_ANGLES) { drops.add(`More than ${MAX_ANGLES} angles`); continue; }
     const title = oneLine(a.title, 120), hook = oneLine(a.hook, 300), why = oneLine(a.why, 400);
     const paths = (Array.isArray(a.paths) ? a.paths : []).filter((p) => picked.includes(p));
-    if (title.length < 3 || seen.has(title.toLowerCase()) || !textOk(`${title} ${hook}`, rival)) continue;
+    const problem = title.length < 3 ? 'An angle without a title' : seen.has(title.toLowerCase()) ? 'The same angle twice' : textProblem(`${title} ${hook}`, rival);
+    if (problem) { drops.add(problem); continue; }
     seen.add(title.toLowerCase());
     out.push({ id: randomUUID(), title, hook, why, paths: paths.length ? [...new Set(paths)] : picked });
-    if (out.length >= MAX_ANGLES) break;
   }
-  return { angles: out, dropped: raw.length - out.length };
+  return { angles: out, dropped: drops.count, reasons: drops.list(), summary: drops.toString() };
 }
 
 export function vetCompose(raw: RawCompose[], c: BuilderContext, channels: Array<{ id: string; name: string; service: string }>) {
@@ -330,7 +333,8 @@ export function vetCompose(raw: RawCompose[], c: BuilderContext, channels: Array
   const byId = new Map(channels.filter((ch) => network(ch.service)).map((ch) => [ch.id, ch]));
   const posts: Array<{ suggestionId: string; angle: string; rationale: string; path: string; image: ImageSpec | null; channelId: string; channelName: string; service: string; text: string; link: string | null }> = [];
   const done = new Set<string>(); // path|channel
-  let dropped = 0;
+  const wgoOk = ownsWgo(c.brand.name);
+  const drops = new Drops();
   for (const idea of raw) {
     const path = picked.includes(String(idea.path ?? '').trim()) ? String(idea.path).trim() : picked[0];
     const suggestionId = randomUUID();
@@ -341,37 +345,40 @@ export function vetCompose(raw: RawCompose[], c: BuilderContext, channels: Array
       const ch = byId.get(p.channelId);
       const text = cleanPost(p.text);
       const link = ch ? postLink(c.origin, path, ch.service) : null;
-      if (!ch || done.has(`${path}|${ch.id}`) || !postOk(ch.service, text, link, rival)) { dropped++; continue; }
+      if (!ch) { drops.add('Written for a channel that isn’t chosen for this batch'); continue; }
+      const problem = done.has(`${path}|${ch.id}`) ? 'A second post for the same page and channel' : postProblem(ch.service, text, link, rival, wgoOk);
+      if (problem) { drops.add(problem); continue; }
       done.add(`${path}|${ch.id}`);
       posts.push({ suggestionId, angle, rationale, path, image, channelId: ch.id, channelName: ch.name, service: ch.service, text, link });
     }
   }
-  return { posts, dropped };
+  return { posts, dropped: drops.count, reasons: drops.list(), summary: drops.toString() };
 }
 
 // ---------------------------------------------------------------- running (from outreachPosts.runBatch)
 
-export async function writeAngles(pid: string, row: BatchRow, deps: Deps, cfg: EffectiveConfig, usage: Usage): Promise<{ posts: number; dropped: number }> {
+export async function writeAngles(pid: string, row: BatchRow, deps: Deps, cfg: EffectiveConfig, usage: Usage): Promise<BatchOutcome> {
   const ctx = await buildContext(pid, row);
   const raw = await askModel(deps, cfg, usage, {
     name: 'wgo-outreach-angles', system: ANGLES_PROMPT, message: message(ctx, 'angles'), tool: 'submit_angles',
     description: 'Record your angles. Call it once, with all of them.', key: 'angles', item: AngleSchema, max: MAX_ANGLES * 2,
   });
   if (!raw) throw new HttpError(502, 'The model didn’t suggest any angles. Try again');
-  const { angles, dropped } = vetAngles(raw, ctx);
-  if (!angles.length) throw new HttpError(502, 'None of the angles held up (each named a competitor or carried a link). Try again');
+  const { angles, dropped, reasons, summary } = vetAngles(raw, ctx);
+  if (!angles.length) throw new HttpError(502, `None of the ${raw.length} angles held up: ${summary || 'the model sent none'}. Try again`);
   await query('UPDATE outreach_batches SET angles = $3::jsonb WHERE project_id = $1 AND id = $2', [pid, row.id, JSON.stringify(angles)]);
-  return { posts: 0, dropped };
+  return { posts: 0, dropped, reasons };
 }
 
-export async function writeFromBrief(pid: string, row: BatchRow, deps: Deps, cfg: EffectiveConfig, usage: Usage): Promise<{ posts: number; dropped: number }> {
+export async function writeFromBrief(pid: string, row: BatchRow, deps: Deps, cfg: EffectiveConfig, usage: Usage): Promise<BatchOutcome> {
   const ctx = await buildContext(pid, row);
   const raw = await askModel(deps, cfg, usage, {
     name: 'wgo-outreach-compose', system: COMPOSE_PROMPT, message: message(ctx, 'compose'), tool: 'submit_posts',
     description: 'Record your posts. Call it once, with all of them.', key: 'ideas', item: ComposeSchema, max: MAX_PICK * 2,
   });
   if (!raw) throw new HttpError(502, 'The model didn’t write any posts. Try again');
-  const { posts, dropped } = vetCompose(raw, ctx, row.channels);
+  const { posts, dropped, reasons, summary } = vetCompose(raw, ctx, row.channels);
+  if (!posts.length) throw new HttpError(502, dropped ? `None of the ${dropped} post${dropped === 1 ? '' : 's'} the model wrote held up: ${summary}. Try again` : 'The model didn’t write any posts. Try again');
   await insertPosts(pid, row.id, posts.map((p) => ({ ...p, topic: NO_TOPIC })));
-  return { posts: posts.length, dropped };
+  return { posts: posts.length, dropped, reasons };
 }
