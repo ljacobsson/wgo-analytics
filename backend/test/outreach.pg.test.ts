@@ -85,9 +85,10 @@ d('Outreach (PostgreSQL)', async () => {
   it('starts unconnected, with drafts as the default', async () => {
     const r = await call<OutreachSetup>('GET', out());
     expect(r.status).toBe(200);
-    expect(r.body).toMatchObject({ canManage: true, connection: null, settings: { postMode: 'draft', channelIds: [] } });
+    expect(r.body).toMatchObject({ canManage: true, connection: null, settings: { postMode: 'draft', channelIds: [], networks: [] } });
     expect(r.body.keyUrl).toBe('https://publish.buffer.com/settings/api');
-    expect((await call('GET', out('channels'))).status).toBe(409);
+    expect((await call('GET', out('channels'))).body).toEqual([]); // no networks chosen to stand in for channels
+    expect((await call('GET', out('channels'), undefined, { refresh: '1' })).status).toBe(409);
   });
 
   it('refuses a key Buffer doesn’t accept, and saves nothing', async () => {

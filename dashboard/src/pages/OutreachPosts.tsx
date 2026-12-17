@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Camera, Check, ImageOff, ImagePlus, LayoutTemplate, Loader2, PenTool, Send, Sparkles, Upload, X } from 'lucide-react';
-import type { OutreachDropReason, OutreachImageRequest, OutreachPost, OutreachSetup, OutreachTopicSource } from '../api/contract';
-import { useDismissPost, useEditPost, useOutreachImage, useOutreachPosts, useRemoveImage, useRequestImage, useSendPost, useSuggestPosts, useUploadImage } from '../api/outreach';
+import type { BufferChannel, OutreachDropReason, OutreachImageRequest, OutreachPost, OutreachSetup, OutreachTopicSource } from '../api/contract';
+import { useBufferChannels, useDismissPost, useEditPost, useOutreachImage, useOutreachPosts, useRemoveImage, useRequestImage, useSendPost, useSuggestPosts, useUploadImage } from '../api/outreach';
 import { cn, relTime } from '../lib/format';
 import { pageHref, useRoute } from '../lib/router';
 import { useProject } from '../lib/project';
@@ -26,11 +26,15 @@ export const serviceName = (s: string) => SERVICES[s.toLowerCase()] ?? s.charAt(
 const money = (n: number) => (n < 0.01 ? '<$0.01' : `$${n.toFixed(2)}`);
 const chars = (s: string) => [...s].length;
 
-/** Suggested posts: start a batch, then edit, dismiss or send each post to Buffer. */
+/**
+ * Suggested posts: start a batch, then edit, dismiss or send each post to Buffer. Before Buffer is connected, posts are
+ * written for the chosen networks and wait here; a post for a network then goes to the chosen channel on it.
+ */
 export function Posts({ setup, onSettings, onBuilder, onPerformance }: { setup: OutreachSetup; onSettings: () => void; onBuilder: () => void; onPerformance: () => void }) {
   const { project } = useProject();
   const state = useOutreachPosts(project.id);
   const suggest = useSuggestPosts(project.id);
+  const channels = useBufferChannels(project.id, !!setup.connection?.organizationId);
   const toast = useToast();
   const s = state.data;
   const groups = useMemo(() => {
@@ -47,9 +51,11 @@ export function Posts({ setup, onSettings, onBuilder, onPerformance }: { setup: 
   const busy = !!s.latest && (s.latest.status === 'queued' || s.latest.status === 'running');
   const running = busy && s.latest!.kind === 'findings';
   const builderBusy = busy && !running;
-  const blocked = !setup.connection ? 'Connect Buffer in Settings first.'
-    : s.channels === 0 ? 'Choose at least one channel outreach writes for (X, LinkedIn, Bluesky, Threads, Mastodon, Facebook, Instagram or Google Business Profile) in Settings.'
-      : s.findings === 0 ? 'Nothing to write about right now. Every AI search finding, Google Search query and Google Ads campaign worth a post had one in the last 30 days, or none were found yet.' : null;
+  const blocked = s.channels === 0
+    ? (setup.connection
+      ? 'Choose at least one channel outreach writes for (X, LinkedIn, Bluesky, Threads, Mastodon, Facebook, Instagram or Google Business Profile) in Settings.'
+      : 'Connect Buffer in Settings, or pick the networks to write for there: you can write and review posts before Buffer is connected.')
+    : s.findings === 0 ? 'Nothing to write about right now. Every AI search finding, Google Search query and Google Ads campaign worth a post had one in the last 30 days, or none were found yet.' : null;
   const start = () => suggest.mutate(undefined, { onError: (e) => toast({ title: 'Couldn’t start', body: (e as Error).message, tone: 'bad' }) });
 
   return (
@@ -62,8 +68,9 @@ export function Posts({ setup, onSettings, onBuilder, onPerformance }: { setup: 
           </Button>} />
         <div className="space-y-2 px-4 pb-4 text-[12.5px] text-muted">
           {blocked
-            ? <p>{blocked}{(!setup.connection || s.channels === 0) && <> <button className="cursor-pointer text-accent hover:underline" onClick={onSettings}>Open Settings</button></>}</p>
-            : !busy && <p>{setup.settings.auto !== 'off' && <>{setup.settings.auto === 'buffer' ? `Automatic: posts are written and ${setup.settings.postMode === 'queue' ? 'queued' : 'saved as drafts'} in Buffer after each AI search check.` : 'Automatic: posts are written for review after each AI search check.'} </>}{topicsLine(s.sources)}, for {s.channels} channel{s.channels === 1 ? '' : 's'}. One batch costs about {s.estimateUsd != null ? money(s.estimateUsd) : 'a few cents'} with {s.model}.</p>}
+            ? <p>{blocked}{s.channels === 0 && <> <button className="cursor-pointer text-accent hover:underline" onClick={onSettings}>Open Settings</button></>}</p>
+            : !busy && <p>{setup.settings.auto !== 'off' && <>{setup.settings.auto === 'buffer' ? `Automatic: posts are written and ${setup.settings.postMode === 'queue' ? 'queued' : 'saved as drafts'} in Buffer after each AI search check.` : 'Automatic: posts are written for review after each AI search check.'} </>}{topicsLine(s.sources)}, for {s.channels} {setup.connection ? 'channel' : 'network'}{s.channels === 1 ? '' : 's'}. One batch costs about {s.estimateUsd != null ? money(s.estimateUsd) : 'a few cents'} with {s.model}.</p>}
+          {!setup.connection && s.channels > 0 && <p>Buffer isn’t connected yet: posts wait here for review, and you send them once it is. <button className="cursor-pointer text-accent hover:underline" onClick={onSettings}>Connect Buffer</button></p>}
           {running && <p className="flex items-center gap-2"><Loader2 size={13} className="animate-spin" />Writing posts with {s.latest!.model ?? s.model}. This takes a minute or two.</p>}
           {builderBusy && !blocked && <p>The post builder is writing{s.latest!.requestedBy ? ` for ${s.latest!.requestedBy}` : ''}. You can suggest posts when it’s done.</p>}
           {s.latest?.status === 'failed' && <p className="rounded-lg bg-bad/10 px-3 py-2 text-bad">The last batch failed: {s.latest.error}</p>}
@@ -78,11 +85,13 @@ export function Posts({ setup, onSettings, onBuilder, onPerformance }: { setup: 
 
       {groups.length === 0 && !running ? (
         <EmptyState icon={<Send size={18} />} title="No posts waiting" action={<Button onClick={onBuilder}>Open the post builder</Button>}>
-          {setup.settings.postMode === 'draft'
+          {!setup.connection
+            ? 'Suggested posts show up here, and those you write in the post builder. Review and edit them now, and send them once Buffer is connected.'
+            : setup.settings.postMode === 'draft'
             ? 'Suggested posts show up here, and those you write in the post builder. Sending one saves it as a draft in Buffer, where you schedule it.'
             : 'Suggested posts show up here, and those you write in the post builder. Sending one adds it to the channel’s Buffer queue.'}
         </EmptyState>
-      ) : groups.map((g) => <Idea key={g[0].suggestionId} posts={g} setup={setup} />)}
+      ) : groups.map((g) => <Idea key={g[0].suggestionId} posts={g} setup={setup} channels={channels.data ?? []} />)}
 
       {done.length > 0 && <History posts={done} onPerformance={onPerformance} />}
     </div>
@@ -102,7 +111,7 @@ function topicsLine(sources: Record<OutreachTopicSource, number>): string {
   return `${list} to write about`;
 }
 
-function Idea({ posts, setup }: { posts: OutreachPost[]; setup: OutreachSetup }) {
+function Idea({ posts, setup, channels }: { posts: OutreachPost[]; setup: OutreachSetup; channels: BufferChannel[] }) {
   const { project } = useProject();
   const route = useRoute();
   const first = posts[0];
@@ -119,13 +128,16 @@ function Idea({ posts, setup }: { posts: OutreachPost[]; setup: OutreachSetup })
         )}
       </div>
       <div className="divide-y divide-line/60 border-t border-line">
-        {posts.map((p) => <PostEditor key={p.id} p={p} setup={setup} />)}
+        {posts.map((p) => <PostEditor key={p.id} p={p} setup={setup} channels={channels} />)}
       </div>
     </Card>
   );
 }
 
-function PostEditor({ p, setup }: { p: OutreachPost; setup: OutreachSetup }) {
+/** A post written for a network before Buffer was connected: it goes to a chosen channel on that network. */
+const forNetwork = (p: OutreachPost) => p.channelId.startsWith('network:');
+
+function PostEditor({ p, setup, channels }: { p: OutreachPost; setup: OutreachSetup; channels: BufferChannel[] }) {
   const { project } = useProject();
   const toast = useToast();
   const edit = useEditPost(project.id);
@@ -141,12 +153,20 @@ function PostEditor({ p, setup }: { p: OutreachPost; setup: OutreachSetup }) {
   const noPicture = NEEDS_IMAGE.has(p.service.toLowerCase()) && !p.image;
   const owner = setup.canManage;
   const fail = (title: string) => (e: unknown) => toast({ title, body: (e as Error).message, tone: 'bad' });
+  const connected = !!setup.connection;
+  const net = forNetwork(p);
+  // a network's post goes to a chosen channel on it: picked here when there's more than one
+  const targets = net && connected ? channels.filter((c) => c.selected && !c.disconnected && !c.locked && c.service.toLowerCase() === p.service.toLowerCase()) : [];
+  const [target, setTarget] = useState('');
+  const to = targets.find((c) => c.id === target) ?? targets[0];
+  const noTarget = net && connected && !targets.length;
+  const cantSend = !connected || noTarget;
 
   const save = async () => { if (dirty && !over && text.trim()) await edit.mutateAsync({ id: p.id, text: text.trim() }); };
   const doSend = async () => {
     try {
       await save();
-      const r = await send.mutateAsync(p.id);
+      const r = await send.mutateAsync({ id: p.id, channelId: net ? to?.id : undefined });
       toast({ title: r.sentAs === 'draft' ? `Saved as a draft in Buffer (${serviceName(p.service)})` : `Added to the ${serviceName(p.service)} queue in Buffer`, tone: 'good' });
     } catch (e) { fail('Couldn’t send to Buffer')(e); }
   };
@@ -154,7 +174,7 @@ function PostEditor({ p, setup }: { p: OutreachPost; setup: OutreachSetup }) {
   return (
     <div className="px-4 py-3">
       <div className="mb-1.5 flex items-center justify-between gap-3 text-[12.5px]">
-        <span><span className="font-medium">{serviceName(p.service)}</span> <span className="text-muted">{p.channelName}</span></span>
+        <span><span className="font-medium">{serviceName(p.service)}</span> {!net && <span className="text-muted">{p.channelName}</span>}</span>
         <span className={cn('tnum text-[12px]', over ? 'text-bad' : 'text-faint')}>{used} / {p.maxLength}</span>
       </div>
       {owner ? (
@@ -166,8 +186,14 @@ function PostEditor({ p, setup }: { p: OutreachPost; setup: OutreachSetup }) {
       <PostImage p={p} owner={owner} busy={busy} />
       {p.error && <p className="mt-2 rounded-lg bg-bad/10 px-3 py-2 text-[12.5px] text-bad">{p.error}</p>}
       {owner && (
-        <div className="mt-2 flex items-center gap-2">
-          <Button size="sm" variant="primary" disabled={busy || over || !text.trim() || rendering || noPicture} title={rendering ? 'Wait for the image' : noPicture ? `${serviceName(p.service)} needs a picture` : undefined} onClick={() => void doSend()}>
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          {targets.length > 1 && (
+            <select className="field !w-auto !py-1 text-[12.5px]" value={to?.id ?? ''} disabled={busy} aria-label={`${serviceName(p.service)} channel to send to`} onChange={(e) => setTarget(e.target.value)}>
+              {targets.map((c) => <option key={c.id} value={c.id}>{c.displayName ?? c.name}</option>)}
+            </select>
+          )}
+          <Button size="sm" variant="primary" disabled={busy || over || !text.trim() || rendering || noPicture || cantSend}
+            title={!connected ? 'Connect Buffer in Settings to send posts' : noTarget ? `Choose a channel on ${serviceName(p.service)} in Settings` : rendering ? 'Wait for the image' : noPicture ? `${serviceName(p.service)} needs a picture` : undefined} onClick={() => void doSend()}>
             {send.isPending || p.status === 'sending' ? <Loader2 size={13} className="animate-spin" /> : <Send size={13} />}
             {setup.settings.postMode === 'draft' ? 'Save as draft in Buffer' : 'Add to Buffer queue'}
           </Button>
@@ -175,6 +201,8 @@ function PostEditor({ p, setup }: { p: OutreachPost; setup: OutreachSetup }) {
           {p.editedBy && !dirty && <span className="text-[11.5px] text-faint">Edited by {p.editedBy}</span>}
           {over && <span className="text-[11.5px] text-bad">Too long for {serviceName(p.service)}</span>}
           {!over && noPicture && !rendering && <span className="text-[11.5px] text-muted">{serviceName(p.service)} takes no post without a picture: add one first</span>}
+          {!connected && <span className="text-[11.5px] text-muted">Send it once Buffer is connected</span>}
+          {noTarget && <span className="text-[11.5px] text-muted">Choose a channel on {serviceName(p.service)} in Settings to send it</span>}
         </div>
       )}
     </div>

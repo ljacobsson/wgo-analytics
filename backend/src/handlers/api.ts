@@ -576,7 +576,7 @@ async function route(method: string, parts: string[], q: Q, email: string, event
       return OUTP.getPost(pid, id);
     }
     if (what === 'posts' && id && !action && method === 'PATCH') return OUTP.editPost(pid, id, email, jsonBody(event));
-    if (what === 'posts' && id && action === 'send' && method === 'POST') return OUTP.sendPost(pid, id, email);
+    if (what === 'posts' && id && action === 'send' && method === 'POST') return OUTP.sendPost(pid, id, email, jsonBody<{ channelId?: unknown }>(event) ?? {});
     if (what === 'posts' && id && action === 'dismiss' && method === 'POST') return OUTP.dismissPost(pid, id, email);
     if (!what && method === 'PATCH') return OUT.saveSettings(project, email, jsonBody(event));
     if (what === 'buffer' && method === 'PUT') return OUT.connect(project, email, jsonBody(event));

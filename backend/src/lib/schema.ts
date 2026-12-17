@@ -1245,6 +1245,11 @@ export const SCHEMA_STATEMENTS: string[] = [
   `ALTER TABLE buffer_connections ADD COLUMN IF NOT EXISTS channels_at timestamptz`,
   // the tone of voice owners describe for outreach posts (free text; null: none)
   `ALTER TABLE outreach_settings ADD COLUMN IF NOT EXISTS tone text`,
+  // the networks (linkedin, twitter, …) outreach writes drafts for while Buffer isn't connected; a post for one is
+  // matched to a chosen Buffer channel on that network when it's sent
+  `ALTER TABLE outreach_settings ADD COLUMN IF NOT EXISTS networks jsonb`,
+  // where outreach's tone of voice comes from: 'own' (the tone column) or 'context' (the company context's voice files)
+  `ALTER TABLE outreach_settings ADD COLUMN IF NOT EXISTS tone_source text`,
   `ALTER TABLE outreach_posts ADD COLUMN IF NOT EXISTS image jsonb`,
   `ALTER TABLE outreach_posts ADD COLUMN IF NOT EXISTS image_status text`,
   `ALTER TABLE outreach_posts ADD COLUMN IF NOT EXISTS image_error text`,

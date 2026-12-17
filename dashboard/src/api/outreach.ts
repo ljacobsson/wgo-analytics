@@ -10,7 +10,10 @@ const channelsKey = (pid: string) => ['outreach-channels', pid] as const;
 export const useOutreachSetup = (pid: string) =>
   useQuery({ queryKey: setupKey(pid), queryFn: ({ signal }) => api<OutreachSetup>(outBase(pid), { signal }), staleTime: 30_000 });
 
-/** The chosen Buffer organization's channels (the server keeps Buffer's list for an hour; refresh() asks Buffer again). */
+/**
+ * The chosen Buffer organization's channels (the server keeps Buffer's list for an hour; refresh() asks Buffer again).
+ * Before Buffer is connected: the chosen networks, as channels with id "network:<service>".
+ */
 export function useBufferChannels(pid: string, enabled: boolean) {
   const qc = useQueryClient();
   const q = useQuery({
@@ -85,8 +88,9 @@ function usePostMutation<T>(pid: string, fn: (b: T) => Promise<OutreachPost>) {
 }
 export const useEditPost = (pid: string) =>
   usePostMutation(pid, ({ id, ...body }: { id: string; text?: string; alt?: string }) => api<OutreachPost>(`${outBase(pid)}/posts/${id}`, { method: 'PATCH', body }));
+/** channelId: for a post written for a network before Buffer was connected, the chosen channel on it (when there's more than one). */
 export const useSendPost = (pid: string) =>
-  usePostMutation(pid, (id: string) => api<OutreachPost>(`${outBase(pid)}/posts/${id}/send`, { method: 'POST' }));
+  usePostMutation(pid, ({ id, channelId }: { id: string; channelId?: string }) => api<OutreachPost>(`${outBase(pid)}/posts/${id}/send`, { method: 'POST', body: channelId ? { channelId } : {} }));
 export const useDismissPost = (pid: string) =>
   usePostMutation(pid, (id: string) => api<OutreachPost>(`${outBase(pid)}/posts/${id}/dismiss`, { method: 'POST' }));
 

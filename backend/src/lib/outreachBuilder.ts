@@ -6,7 +6,7 @@ import { query } from './db';
 import type { Usage } from './fixAgent/agent';
 import type { EffectiveConfig } from './fixConfig';
 import { HttpError } from './http';
-import { chosenChannels, getSettings as outreachSettings, languageName, TONE_RULE, toneBlock, validLanguage } from './outreach';
+import { chosenChannels, getSettings as outreachSettings, languageName, NO_CHANNEL, TONE_RULE, toneBlock, toneFor, validLanguage } from './outreach';
 import { IMAGE_PROMPT, vetImage, type ImageSpec } from './outreachImages';
 import {
   askModel, checkLimits, cleanPost, Drops, ImageSchema, insertBatch, insertPosts, linkLength, network, NO_TOPIC, oneLine, ownsWgo, postLink, postProblem, rivalPattern, startInsertedBatch,
@@ -156,7 +156,7 @@ async function validBrief(pid: string, body: Record<string, unknown>, needs: 'an
     if (unknown.length) throw new HttpError(400, 'One of those channels isn’t chosen for outreach, or outreach doesn’t write for it');
     usable = usable.filter((c) => asked.includes(c.id));
   }
-  if (!usable.length) throw new HttpError(409, 'Choose at least one channel outreach writes for (X, LinkedIn, Bluesky, Threads, Mastodon, Facebook, Instagram or Google Business Profile) in Settings');
+  if (!usable.length) throw new HttpError(409, NO_CHANNEL);
   let angle: OutreachBrief['angle'] = null;
   if (needs === 'compose') {
     const a = body.angle as { title?: unknown; hook?: unknown } | null | undefined;
@@ -226,7 +226,7 @@ export async function buildContext(pid: string, row: BatchRow, now = Date.now())
   return {
     brand: { name: s.brand || project?.name || 'the business', description: s.description.slice(0, 4000), segments: s.segments.slice(0, 2000), languages: s.languages, markets: s.markets },
     competitors: [...s.competitors.flatMap((c) => [c.name, ...c.aliases]), ...company.competitorNames].filter((n) => n.trim().length >= 3),
-    goal: GOALS[brief.goal], notes: brief.notes, angle: brief.angle ?? null, language: brief.language ? languageName(brief.language) : null, tone: settings.tone, images: settings.images !== 'off',
+    goal: GOALS[brief.goal], notes: brief.notes, angle: brief.angle ?? null, language: brief.language ? languageName(brief.language) : null, tone: toneFor(settings, company), images: settings.images !== 'off',
     pages: brief.paths.map((path) => {
       const p = byPath.get(path);
       const sp = snap?.pages.find((x) => x.path === path);

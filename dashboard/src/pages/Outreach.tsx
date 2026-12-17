@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, ExternalLink, KeyRound, RefreshCw } from 'lucide-react';
-import type { BufferChannel, OutreachAutoMode, OutreachPostMode, OutreachSetup } from '../api/contract';
+import type { BufferChannel, OutreachAutoMode, OutreachPostMode, OutreachSetup, OutreachToneSource } from '../api/contract';
 import { useBufferChannels, useConnectBuffer, useDisconnectBuffer, useOutreachSetup, useSaveOutreachSettings } from '../api/outreach';
 import { languageLabel, LanguageSelect } from './OutreachLanguage';
 import { cn, relTime } from '../lib/format';
@@ -15,17 +15,22 @@ import { NEEDS_IMAGE, Posts, serviceName, TEXT_SERVICES } from './OutreachPosts'
  * Outreach: suggested posts (OutreachPosts.tsx) and the settings: the project's Buffer connection, which social channels
  * outreach may post to, and whether posts are saved as drafts or queued. Buffer posts to the channels; they're
  * connected in Buffer, which has no API for that. How sent posts did is on Performance (OutreachPerformance.tsx).
- * ?tab=posts|performance|builder|settings; without it, Posts once Buffer is connected.
+ * Before Buffer is connected, owners pick the networks posts are written for (Networks): posts are written and reviewed,
+ * and each goes to a chosen channel on its network once Buffer is connected.
+ * ?tab=posts|performance|builder|settings; without it, Posts once Buffer is connected or networks are picked.
  */
 export function OutreachPage() {
   const { project } = useProject();
   const setup = useOutreachSetup(project.id);
   const tabParam = useRoute().params.get('tab');
   const setParams = useSetParams();
+  // the tab without ?tab=, fixed when the page opens: picking networks or connecting Buffer doesn't switch away from Settings
+  const landing = useRef<'posts' | 'settings' | null>(null);
+  if (setup.data && !landing.current) landing.current = setup.data.connection || setup.data.settings.networks.length ? 'posts' : 'settings';
   if (setup.isError) return <ErrorState error={setup.error} retry={() => void setup.refetch()} />;
   if (!setup.data) return <div className="mx-auto max-w-[920px] space-y-4"><Skeleton className="h-40" /><Skeleton className="h-56" /></div>;
   const s = setup.data;
-  const tab = tabParam === 'posts' || tabParam === 'performance' || tabParam === 'builder' || tabParam === 'settings' ? tabParam : s.connection ? 'posts' : 'settings';
+  const tab = tabParam === 'posts' || tabParam === 'performance' || tabParam === 'builder' || tabParam === 'settings' ? tabParam : landing.current!;
   const go = (t: 'posts' | 'performance' | 'builder' | 'settings') => setParams({ tab: t });
   return (
     <div className="mx-auto max-w-[920px] space-y-4">
@@ -40,7 +45,7 @@ export function OutreachPage() {
         : tab === 'performance' ? <Performance onPosts={() => go('posts')} /> : tab === 'builder' ? <Builder setup={s} onPosts={() => go('posts')} /> : (
         <>
           <Connection setup={s} />
-          {s.connection && <Channels setup={s} />}
+          {s.connection ? <Channels setup={s} /> : <Networks setup={s} />}
           <Publishing setup={s} />
           <Language setup={s} />
           <Tone setup={s} />
@@ -264,6 +269,45 @@ function Channels({ setup }: { setup: OutreachSetup }) {
   );
 }
 
+// ---------------------------------------------------------------- networks, before Buffer is connected
+
+const NETWORK_ORDER = ['linkedin', 'twitter', 'bluesky', 'threads', 'mastodon', 'facebook', 'instagram', 'googlebusiness'];
+
+function Networks({ setup }: { setup: OutreachSetup }) {
+  const { project } = useProject();
+  const toast = useToast();
+  const save = useSaveOutreachSettings(project.id);
+  const [pending, setPending] = useState<string | null>(null);
+  const chosen = new Set(setup.settings.networks);
+  const toggle = (n: string, on: boolean) => {
+    setPending(n);
+    save.mutate({ networks: NETWORK_ORDER.filter((x) => (x === n ? on : chosen.has(x))) }, {
+      onError: (e) => toast({ title: 'Couldn’t save the networks', body: (e as Error).message, tone: 'bad' }),
+      onSettled: () => setPending(null),
+    });
+  };
+  return (
+    <Card>
+      <CardHeader title="Networks to write for"
+        sub={setup.canManage
+          ? 'You can write and review posts before Buffer is connected. Tick the networks you’ll post to: posts for them wait on the Posts tab, and once Buffer is connected each one goes to your chosen channel on its network.'
+          : 'Until Buffer is connected, posts are written for these networks and wait for review. Owners choose them.'} />
+      <div className="divide-y divide-line/60 border-t border-line">
+        {NETWORK_ORDER.map((n) => (
+          <label key={n} className={cn('flex flex-wrap items-center gap-x-3 gap-y-0.5 px-4 py-2.5 text-[13px]', setup.canManage && 'cursor-pointer hover:bg-[var(--hl)]')}>
+            <input type="checkbox" className="shrink-0" checked={chosen.has(n)} disabled={!setup.canManage || pending !== null} onChange={(e) => toggle(n, e.target.checked)} />
+            <span className="flex-fill font-medium">{serviceName(n)}</span>
+            {NEEDS_IMAGE.has(n) && <span className="text-[12px] text-muted">Needs a picture with each post, and captions can’t have links</span>}
+          </label>
+        ))}
+      </div>
+      <p className="border-t border-line px-4 py-2.5 text-[12px] text-faint">
+        {chosen.size === 0 ? 'No network chosen yet: outreach has nothing to write for.' : `Posts are written for ${chosen.size} network${chosen.size === 1 ? '' : 's'} until Buffer is connected.`}
+      </p>
+    </Card>
+  );
+}
+
 // ---------------------------------------------------------------- publishing
 
 const MODES: Array<{ value: OutreachPostMode; label: string; sub: string }> = [
@@ -328,6 +372,10 @@ const TONE_EXAMPLES: Array<[string, string]> = [
   ['Playful', 'Playful and upbeat, with a light sense of humour and the odd pun. Talk to people as "you". Emoji are fine, sparingly.'],
 ];
 
+/**
+ * Owners describe the tone here, or (when the company context has a tone of voice file in use, brand/voice.md) take
+ * the company context's: posts then follow that file as it is when they're written. Without the file, the own tone.
+ */
 function Tone({ setup }: { setup: OutreachSetup }) {
   const { project } = useProject();
   const toast = useToast();
@@ -336,33 +384,61 @@ function Tone({ setup }: { setup: OutreachSetup }) {
   const [text, setText] = useState(saved);
   useEffect(() => setText(saved), [saved]);
   const dirty = text.trim() !== saved;
+  const fail = (e: unknown) => toast({ title: 'Couldn’t save', body: (e as Error).message, tone: 'bad' });
   const store = () => save.mutate({ tone: text.trim() || null }, {
     onSuccess: () => toast({ title: text.trim() ? 'Tone of voice saved' : 'Tone of voice removed', tone: 'good' }),
-    onError: (e) => toast({ title: 'Couldn’t save', body: (e as Error).message, tone: 'bad' }),
+    onError: fail,
   });
+  const voice = setup.contextVoice;
+  const source = setup.settings.toneSource;
+  const pick = (v: OutreachToneSource) => v !== source && !save.isPending && save.mutate({ toneSource: v }, {
+    onSuccess: () => toast({ title: v === 'context' ? 'Posts will use the company context’s tone of voice' : 'Posts will use your own tone of voice', tone: 'good' }),
+    onError: fail,
+  });
+  const contextLink = <a className="text-accent hover:underline" href={'#' + pageHref(project.id, 'company-context')}>Company context</a>;
   return (
     <Card>
       <CardHeader title="Tone of voice"
         sub="How your posts should sound: formal or casual, humour, emoji, how you address people, words to use or avoid. Suggested posts, the post builder and drawings all follow it." />
       <div className="space-y-2 px-4 pb-4">
-        {setup.canManage ? (
+        {voice && setup.canManage && (
+          <Segmented value={source} onChange={pick} options={[{ value: 'context', label: 'From the company context' }, { value: 'own', label: 'Write my own' }]} />
+        )}
+        {voice && source === 'context' ? (
           <>
-            <textarea className="field min-h-[84px] resize-y text-[13px] leading-relaxed" value={text} maxLength={MAX_TONE} rows={3} disabled={save.isPending} aria-label="Tone of voice"
-              placeholder="e.g. Warm and helpful, like a friend who knows the subject. Short sentences, no jargon, no exclamation marks."
-              onChange={(e) => setText(e.target.value)} />
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[12px]">
-              <Button size="sm" variant="primary" disabled={!dirty || save.isPending} onClick={store}>Save</Button>
-              {dirty && <Button size="sm" variant="ghost" disabled={save.isPending} onClick={() => setText(saved)}>Discard</Button>}
-              <span className="text-faint">
-                Start from an example:{' '}
-                {TONE_EXAMPLES.map(([label, t], i) => (
-                  <span key={label}>{i > 0 && ', '}<button type="button" className="cursor-pointer text-accent hover:underline" onClick={() => setText(t)}>{label.toLowerCase()}</button></span>
-                ))}
-              </span>
-              <span className="tnum ml-auto text-faint">{text.trim().length} / {MAX_TONE}</span>
-            </div>
+            <p className="max-h-48 overflow-y-auto whitespace-pre-wrap rounded-lg border border-line bg-[var(--hl)] px-3 py-2 text-[12.5px] leading-relaxed text-muted">{voice.excerpt}</p>
+            <p className="text-[12px] text-faint">
+              Posts follow {voice.files.map((f) => f.rel).join(', ')} as it is in the company context when they’re written. Change it on the {contextLink} page.
+            </p>
           </>
-        ) : <p className="whitespace-pre-wrap text-[12.5px] text-muted">{saved || 'No tone of voice set: posts follow the brand description.'}</p>}
+        ) : (
+          <>
+            {source === 'context' && (
+              <p className="flex items-start gap-1.5 text-[12px] text-warn">
+                <AlertTriangle size={13} className="mt-0.5 shrink-0" />
+                <span className="flex-fill">The company context has no tone of voice file in use (brand/voice.md) any more, so posts follow the tone below. Add one on the {contextLink} page.</span>
+              </p>
+            )}
+            {setup.canManage ? (
+              <>
+                <textarea className="field min-h-[84px] resize-y text-[13px] leading-relaxed" value={text} maxLength={MAX_TONE} rows={3} disabled={save.isPending} aria-label="Tone of voice"
+                  placeholder="e.g. Warm and helpful, like a friend who knows the subject. Short sentences, no jargon, no exclamation marks."
+                  onChange={(e) => setText(e.target.value)} />
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[12px]">
+                  <Button size="sm" variant="primary" disabled={!dirty || save.isPending} onClick={store}>Save</Button>
+                  {dirty && <Button size="sm" variant="ghost" disabled={save.isPending} onClick={() => setText(saved)}>Discard</Button>}
+                  <span className="text-faint">
+                    Start from an example:{' '}
+                    {TONE_EXAMPLES.map(([label, t], i) => (
+                      <span key={label}>{i > 0 && ', '}<button type="button" className="cursor-pointer text-accent hover:underline" onClick={() => setText(t)}>{label.toLowerCase()}</button></span>
+                    ))}
+                  </span>
+                  <span className="tnum ml-auto text-faint">{text.trim().length} / {MAX_TONE}</span>
+                </div>
+              </>
+            ) : <p className="whitespace-pre-wrap text-[12.5px] text-muted">{saved || 'No tone of voice set: posts follow the brand description.'}</p>}
+          </>
+        )}
       </div>
     </Card>
   );
@@ -440,6 +516,9 @@ function Automatic({ setup }: { setup: OutreachSetup }) {
           </select>
           <span>post{perWeek === 1 ? '' : 's'} per channel in any 7 days, counting posts sent by hand. Posts over the limit wait on the Posts tab.</span>
         </div>
+      )}
+      {auto === 'buffer' && !setup.connection && (
+        <p className="px-4 pb-4 text-[12px] text-faint">Until Buffer is connected, the posts wait on the Posts tab instead.</p>
       )}
     </Card>
   );

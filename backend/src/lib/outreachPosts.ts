@@ -11,7 +11,7 @@ import { execute, query } from './db';
 import { estimateCost, makeModel, type Usage } from './fixAgent/agent';
 import { effectiveConfig, modelLabel, type EffectiveConfig } from './fixConfig';
 import { HttpError } from './http';
-import { chosenChannels, getSettings as outreachSettings, languageName, TONE_RULE, toneBlock, withProjectBuffer } from './outreach';
+import { chosenChannels, getSettings as outreachSettings, isNetworkChannel, languageName, NO_CHANNEL, TONE_RULE, toneBlock, toneFor, withProjectBuffer } from './outreach';
 import { DRAWING_RULES, IMAGE_PROMPT, imageBytes, renderIdeaImages, setAlt, svgText, vetImage, vetSvg, type ImageSpec } from './outreachImages';
 import { otherTopics, interleave, wordPattern, type Topic } from './outreachTopics';
 import { isUuid } from './projects';
@@ -176,7 +176,7 @@ export async function buildPostContext(pid: string, findingIds: string[], channe
     }),
     origin,
     language: settings.language ? languageName(settings.language) : null,
-    tone: settings.tone,
+    tone: toneFor(settings, company),
     images: settings.images !== 'off',
     context: company.block,
   };
@@ -363,7 +363,7 @@ export const textChannels = (rows: BufferChannelRow[]) => rows.filter((r) => net
 export async function startBatch(pid: string, email: string, now = Date.now()): Promise<OutreachBatch> {
   const { channels } = await chosenChannels(pid);
   const usable = textChannels(channels);
-  if (!usable.length) throw new HttpError(409, 'Choose at least one channel outreach writes for (X, LinkedIn, Bluesky, Threads, Mastodon, Facebook, Instagram or Google Business Profile) in Settings');
+  if (!usable.length) throw new HttpError(409, NO_CHANNEL);
   await checkLimits(pid, 'findings', now);
   const e = await eligible(pid, now);
   if (!e.findingIds.length && !e.topics.length) throw new HttpError(409, NOTHING);
@@ -446,7 +446,10 @@ export async function afterAiSearchCheck(pid: string, deps: Deps = DEFAULT_DEPS,
   }
 }
 
-/** Sends an automatic batch's posts to Buffer, oldest idea first, while each channel is under its weekly limit. */
+/**
+ * Sends an automatic batch's posts to Buffer, oldest idea first, while each channel is under its weekly limit. Posts
+ * written for a network before Buffer was connected wait for an owner.
+ */
 async function sendAutomatically(pid: string, batchId: string, now = Date.now()): Promise<void> {
   const settings = await outreachSettings(pid);
   if (settings.auto !== 'buffer') return;
@@ -454,6 +457,7 @@ async function sendAutomatically(pid: string, batchId: string, now = Date.now())
   const rows = await query<{ id: string; channel_id: string }>(
     `SELECT id, channel_id FROM outreach_posts WHERE project_id = $1 AND batch_id = $2 AND status = 'open' ORDER BY created_at, suggestion_id`, [pid, batchId]);
   for (const r of rows) {
+    if (isNetworkChannel(r.channel_id)) continue; // no Buffer channel yet: stays open for an owner
     if ((sent.get(r.channel_id) ?? 0) >= settings.perWeek) continue; // stays open for an owner
     try {
       await sendPost(pid, r.id, null);
@@ -610,7 +614,7 @@ export async function postChannels(pid: string): Promise<Array<{ id: string; nam
 export async function writeOwnPosts(pid: string, email: string, body: { posts: Array<{ channel: string; text: string }>; path?: string; angle?: string; rationale?: string }, now = Date.now()): Promise<OutreachPost[]> {
   const [{ channels }, origin, s] = await Promise.all([chosenChannels(pid), siteOrigin(pid), aiSettings(pid)]);
   const usable = textChannels(channels);
-  if (!usable.length) throw new HttpError(409, 'Choose at least one channel that takes text posts in Settings (Outreach page)');
+  if (!usable.length) throw new HttpError(409, `${NO_CHANNEL} (Outreach page)`);
   const path = (body.path ?? '/').trim() || '/';
   if (!path.startsWith('/') || path.startsWith('//') || path.length > 500) throw new HttpError(400, 'path is a page of the site, like "/" or "/pricing"');
   if (!body.posts.length) throw new HttpError(400, 'Give at least one post');
@@ -671,7 +675,7 @@ export async function writeDrawing(pid: string, id: string, ask: string, deps: D
   const message = [
     `Draw this for ${s.brand || 'the business'}'s post: ${ask}`,
     settings.language ? `Any words in the drawing are in ${languageName(settings.language)}.` : 'Any words in the drawing are in the post’s language.',
-    toneBlock(settings.tone),
+    toneBlock(toneFor(settings, company)),
     company.block,
     block('brand', { name: s.brand, description: s.description.slice(0, 3000) }),
     block('post', { angle: r.angle, text: r.text, network: network(r.service)?.label ?? r.service }),
@@ -766,14 +770,40 @@ export async function dismissPost(pid: string, id: string, email: string): Promi
   return toPost(await postRow(pid, id));
 }
 
-/** POST …/outreach/posts/{id}/send (owners; email null: automatic outreach): to Buffer, as a draft or into the queue (the post mode). Claimed first, so it's never sent twice. */
-export async function sendPost(pid: string, id: string, email: string | null): Promise<OutreachPost> {
+/**
+ * The Buffer channel a post goes to: its own, or for a post written for a network before Buffer was connected, the
+ * chosen channel on that network (asked: which one, when there's more than one).
+ */
+export function sendChannel(r: Pick<PostRow, 'channel_id' | 'service'>, channels: BufferChannelRow[], asked?: unknown): BufferChannelRow {
+  if (!isNetworkChannel(r.channel_id)) {
+    const ch = channels.find((c) => c.id === r.channel_id);
+    if (!ch) throw new HttpError(409, 'That channel isn’t chosen for outreach any more (Settings)');
+    return ch;
+  }
+  const label = network(r.service)?.label ?? r.service;
+  const same = channels.filter((c) => c.service.toLowerCase() === r.service.toLowerCase());
+  if (typeof asked === 'string' && asked) {
+    const ch = same.find((c) => c.id === asked);
+    if (!ch) throw new HttpError(400, `That isn’t a ${label} channel chosen for outreach`);
+    return ch;
+  }
+  if (!same.length) throw new HttpError(409, `Choose a channel on ${label} in Settings to send this post to`);
+  if (same.length > 1) throw new HttpError(409, `More than one ${label} channel is chosen: pick the one to send it to (${same.map((c) => `${c.id}: ${c.displayName ?? c.name}`).join('; ')})`);
+  return same[0];
+}
+
+/**
+ * POST …/outreach/posts/{id}/send {channelId?} (owners; email null: automatic outreach): to Buffer, as a draft or into
+ * the queue (the post mode). Claimed first, so it's never sent twice. A post written for a network goes to the chosen
+ * channel on it (channelId: which, when there's more than one) and is that channel's from then on.
+ */
+export async function sendPost(pid: string, id: string, email: string | null, body: { channelId?: unknown } = {}): Promise<OutreachPost> {
   const r = await postRow(pid, id);
   if (r.status !== 'open') throw new HttpError(409, `That post was ${r.status} already`);
   const { channels, settings, organizationId } = await chosenChannels(pid);
-  const ch = channels.find((c) => c.id === r.channel_id);
+  if (!organizationId) throw new HttpError(409, 'Connect Buffer to send posts (Outreach page, Settings). Until then they wait here for review');
   if (r.image_status === 'rendering') throw new HttpError(409, 'Its image is still being made: wait a moment, or remove the image');
-  if (!ch) throw new HttpError(409, 'That channel isn’t chosen for outreach any more (Settings)');
+  const ch = sendChannel(r, channels, body.channelId);
   if (ch.isDisconnected || ch.isLocked) throw new HttpError(409, `${ch.displayName ?? ch.name} is ${ch.isDisconnected ? 'disconnected' : 'locked'} in Buffer`);
   if (network(r.service)?.needsImage && !r.image) throw new HttpError(409, `${network(r.service)!.label} takes no posts without a picture: add one (a card, a screenshot, a drawing or your own) first`);
   const claimed = await execute(`UPDATE outreach_posts SET status = 'sending', error = NULL, updated_at = now() WHERE project_id = $1 AND id = $2 AND status = 'open'`, [pid, id]);
@@ -783,11 +813,12 @@ export async function sendPost(pid: string, id: string, email: string | null): P
     const img = await imageBytes(r.image);
     const post = await withProjectBuffer(pid, async (api) => {
       const images = img ? [{ id: (await api.uploadImage({ organizationId, bytes: img.bytes, filename: img.filename, mime: img.mime })).id, altText: img.alt }] : [];
-      return api.createPost({ channelId: r.channel_id, service: r.service, text, draft: settings.postMode === 'draft', images });
+      return api.createPost({ channelId: ch.id, service: r.service, text, draft: settings.postMode === 'draft', images });
     });
     await execute(
-      `UPDATE outreach_posts SET status = 'sent', buffer_post_id = $3, sent_as = $4, sent_by = $5, sent_at = now(), updated_at = now() WHERE project_id = $1 AND id = $2`,
-      [pid, id, post.id, settings.postMode, email]);
+      `UPDATE outreach_posts SET status = 'sent', buffer_post_id = $3, sent_as = $4, sent_by = $5, sent_at = now(), updated_at = now(), channel_id = $6, channel_name = $7
+       WHERE project_id = $1 AND id = $2`,
+      [pid, id, post.id, settings.postMode, email, ch.id, ch.displayName ?? ch.name]);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     await execute(`UPDATE outreach_posts SET status = 'open', error = $3, updated_at = now() WHERE project_id = $1 AND id = $2`, [pid, id, message.slice(0, 500)]);

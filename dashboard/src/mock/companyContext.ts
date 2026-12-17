@@ -137,6 +137,16 @@ function fileOf(rel: string, text: string, root: string): CompanyContextFile {
   };
 }
 
+/** For outreach's settings: the voice files in use, like the backend's voiceFor. */
+export function mockContextVoice(pid: string): { files: Array<{ rel: string; title: string }>; excerpt: string } | null {
+  const s = load(pid);
+  if (!s) return null;
+  const voice = Object.entries(s.files).filter(([rel]) => kindOf(rel) === 'voice').map(([rel, text]) => ({ text, f: fileOf(rel, text, '') })).filter((x) => x.f.used).sort((a, b) => a.f.rel.localeCompare(b.f.rel));
+  if (!voice.length) return null;
+  const text = voice.map((x) => x.text.replace(/^---\n[\s\S]*?\n---\n?/, '').replace(/<!--[\s\S]*?-->/g, '').trim()).join('\n\n');
+  return { files: voice.map((x) => ({ rel: x.f.rel, title: x.f.title })), excerpt: text.length > 1200 ? `${text.slice(0, 1200).trimEnd()}…` : text };
+}
+
 const RECOMMENDED: Array<{ rel: string; kind: CompanyContextKind; why: string }> = [
   { rel: 'company.md', kind: 'company', why: 'Who you are: every piece of content starts from it' },
   { rel: 'positioning.md', kind: 'positioning', why: 'What content should get across, and what sets you apart' },

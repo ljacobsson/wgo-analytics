@@ -1,9 +1,11 @@
 import type { BufferChannel, BufferConnection, OutreachAngle, OutreachBatch, OutreachBrief, OutreachImage, OutreachImageRequest, OutreachPageInfo, OutreachPerformance, OutreachPost, OutreachPostsState, OutreachSettings, OutreachSetup, OutreachTopicSource } from '../api/contract';
+import { mockContextVoice } from './companyContext';
 
 /**
  * Outreach in mock mode: the demo project starts unconnected (?mock_outreach_connected: connected to "Acme Social").
  * Any key of 8+ characters is accepted except one containing "bad", which Buffer refuses. The account has two
- * organizations; the first has four channels, one locked by the Buffer plan and one disconnected.
+ * organizations; the first has four channels, one locked by the Buffer plan and one disconnected. Unconnected, owners
+ * pick networks; posts are written for them ("network:<service>") and sent to the chosen channel on their network.
  */
 const KEY = 'wgo.mock.outreach';
 const DAY = 86400e3;
@@ -30,7 +32,7 @@ const CHANNELS: Record<string, Row[]> = {
   org_labs: [ch('ch_th', 'threads', 'acmelabs', 'Acme Labs', 'Threads Profile')],
 };
 
-const defaults = (): OutreachSettings => ({ postMode: 'draft', channelIds: [], auto: 'off', perWeek: 3, language: null, images: 'auto', tone: null, updatedBy: null, updatedAt: null });
+const defaults = (): OutreachSettings => ({ postMode: 'draft', channelIds: [], networks: [], auto: 'off', perWeek: 3, language: null, images: 'auto', tone: null, toneSource: 'own', updatedBy: null, updatedAt: null });
 
 function load(email: string): State {
   try {
@@ -40,7 +42,7 @@ function load(email: string): State {
   const s: State = { conns: {}, settings: {} };
   if (new URLSearchParams(location.search).has('mock_outreach_connected')) {
     s.conns.prj_demo = conn(email, '9f3c', 'org_acme', new Date(Date.now() - 5 * DAY).toISOString());
-    s.settings.prj_demo = { postMode: 'draft', channelIds: ['ch_li'], auto: 'off', perWeek: 3, language: null, images: 'auto', tone: null, updatedBy: email, updatedAt: new Date(Date.now() - 5 * DAY).toISOString() };
+    s.settings.prj_demo = { postMode: 'draft', channelIds: ['ch_li'], networks: [], auto: 'off', perWeek: 3, language: null, images: 'auto', tone: null, toneSource: 'own', updatedBy: email, updatedAt: new Date(Date.now() - 5 * DAY).toISOString() };
   }
   return s;
 }
@@ -55,12 +57,13 @@ export function outreachApi(method: string, pid: string, rest: string[], url: UR
   const settings = (): OutreachSettings => ({ ...defaults(), ...s.settings[pid] });
   const setup = (): OutreachSetup => ({
     canManage: owner, connection: s.conns[pid] ?? null, settings: settings(),
-    keyUrl: 'https://publish.buffer.com/settings/api', connectUrl: 'https://publish.buffer.com/channels/connect',
+    keyUrl: 'https://publish.buffer.com/settings/api', connectUrl: 'https://publish.buffer.com/channels/connect', contextVoice: mockContextVoice(pid),
   });
   const [what] = rest;
   if (!what && method === 'GET') return setup();
   if (what === 'channels' && method === 'GET') {
     const c = s.conns[pid];
+    if (!c && url.searchParams.get('refresh') !== '1') return chosenRows(null, settings()).map((r) => ({ ...r, selected: true }));
     if (!c) throw new OutreachMockError(409, 'Buffer isn’t connected: a project owner connects it on the Outreach page');
     if (url.searchParams.get('refresh') === '1') { c.checkedAt = c.channelsAt = new Date().toISOString(); save(s); }
     const chosen = new Set(settings().channelIds);
@@ -102,6 +105,15 @@ export function outreachApi(method: string, pid: string, rest: string[], url: UR
       if (t.length > 600) throw new OutreachMockError(400, 'The tone of voice is at most 600 characters');
       next.tone = t || null;
     }
+    if ('toneSource' in b) {
+      if (b.toneSource !== 'own' && b.toneSource !== 'context') throw new OutreachMockError(400, 'toneSource is own or context');
+      next.toneSource = b.toneSource;
+    }
+    if ('networks' in b) {
+      const ns = b.networks as string[];
+      if (!Array.isArray(ns) || ns.some((n) => !LIMITS[n])) throw new OutreachMockError(400, `networks is a list of ${Object.keys(LIMITS).join(', ')}`);
+      next.networks = [...new Set(ns)];
+    }
     if ('images' in b) {
       if (b.images !== 'auto' && b.images !== 'off') throw new OutreachMockError(400, 'images is auto or off');
       next.images = b.images;
@@ -137,6 +149,12 @@ const LIMITS: Record<string, { max: number; fixed?: number; label: string; noLin
   mastodon: { max: 500, fixed: 23, label: 'Mastodon' }, linkedin: { max: 3000, label: 'LinkedIn' }, facebook: { max: 2000, label: 'Facebook' },
   googlebusiness: { max: 1500, label: 'Google Business Profile' }, instagram: { max: 2200, label: 'Instagram', noLink: true, needsImage: true },
 };
+/** The chosen channels outreach writes for; unconnected, the chosen networks stand in for them. */
+const chosenRows = (c: BufferConnection | null, settings: OutreachSettings): Row[] => (c
+  ? (CHANNELS[c.organizationId ?? ''] ?? []).filter((r) => settings.channelIds.includes(r.id) && LIMITS[r.service] && !r.locked && !r.disconnected)
+  : settings.networks.filter((n) => LIMITS[n]).map((n) => ({
+    id: 'network:' + n, name: LIMITS[n].label, displayName: null, service: n, descriptor: null, avatar: null, externalLink: null, disconnected: false, locked: false, queuePaused: false,
+  })));
 const mockLink = (service: string, path: string) => (LIMITS[service]?.noLink ? null : `https://acme.example${path}?utm_source=${service}&utm_medium=social&utm_campaign=wgo-outreach`);
 const linkLen = (service: string, link: string | null) => (link ? 2 + (LIMITS[service]?.fixed ?? link.length) : 0);
 const FINDINGS: Array<{ id: string; source: OutreachTopicSource; title: string; path: string; angle: string; rationale: string; text: Record<string, string> }> = [
@@ -176,7 +194,7 @@ const sourcesLeft = (left: typeof FINDINGS) => ({
 function postsApi(s: State, method: string, pid: string, rest: string[], body: unknown, email: string, owner: boolean, settings: OutreachSettings, c: BufferConnection | null): unknown {
   const batches = (s.batches ??= {});
   const list = ((s.posts ??= {})[pid] ??= []);
-  const chosen = c ? (CHANNELS[c.organizationId ?? ''] ?? []).filter((r) => settings.channelIds.includes(r.id) && LIMITS[r.service] && !r.locked && !r.disconnected) : [];
+  const chosen = chosenRows(c, settings);
   // a batch finishes WRITE_MS after it started
   const b = batches[pid];
   if (b && b.status === 'queued' && Date.now() - Date.parse(b.createdAt) > WRITE_MS) {
@@ -215,8 +233,7 @@ function postsApi(s: State, method: string, pid: string, rest: string[], body: u
     return state;
   }
   if (id === 'suggest' && method === 'POST') {
-    if (!c) throw new OutreachMockError(409, 'Connect Buffer first (Outreach page, Settings)');
-    if (!chosen.length) throw new OutreachMockError(409, 'Choose at least one channel outreach writes for in Settings');
+    if (!chosen.length) throw new OutreachMockError(409, 'Choose at least one channel outreach writes for in Settings, or, before Buffer is connected, the networks to write for');
     if (b && (b.status === 'queued' || b.status === 'running')) throw new OutreachMockError(409, 'Posts are being written already');
     if (!findingsLeft) throw new OutreachMockError(409, 'Nothing to write about right now');
     batches[pid] = { id: 'ob_' + Date.now(), kind: 'findings', brief: null, angles: null, status: 'queued', trigger: 'manual', requestedBy: email, model: 'Claude Sonnet 5.5', findings: findingsLeft, posts: 0, dropped: 0, dropReasons: [], costUsd: null, error: null, createdAt: new Date().toISOString(), finishedAt: null };
@@ -269,6 +286,16 @@ function postsApi(s: State, method: string, pid: string, rest: string[], body: u
     Object.assign(p, { text, editedBy: email });
   } else if (action === 'send' && method === 'POST') {
     if (p.imageStatus === 'rendering') throw new OutreachMockError(409, 'The image is still being made: send the post when it’s done');
+    if (!c) throw new OutreachMockError(409, 'Connect Buffer to send posts (Outreach page, Settings). Until then they wait here for review');
+    if (p.channelId.startsWith('network:')) {
+      const same = chosen.filter((r) => r.service === p.service);
+      const asked = (body as { channelId?: string } | null)?.channelId;
+      const to = asked ? same.find((r) => r.id === asked) : same.length === 1 ? same[0] : undefined;
+      if (asked && !to) throw new OutreachMockError(400, `That isn’t a ${LIMITS[p.service]?.label ?? p.service} channel chosen for outreach`);
+      if (!same.length) throw new OutreachMockError(409, `Choose a channel on ${LIMITS[p.service]?.label ?? p.service} in Settings to send this post to`);
+      if (!to) throw new OutreachMockError(409, `More than one ${LIMITS[p.service]?.label ?? p.service} channel is chosen: pick the one to send it to`);
+      Object.assign(p, { channelId: to.id, channelName: to.displayName ?? to.name });
+    }
     if (!settings.channelIds.includes(p.channelId)) throw new OutreachMockError(409, 'That channel isn’t chosen for outreach any more (Settings)');
     if (LIMITS[p.service]?.needsImage && !p.image) throw new OutreachMockError(409, `${LIMITS[p.service].label} takes no posts without a picture: add one (a card, a screenshot, a drawing or your own) first`);
     Object.assign(p, { status: 'sent', bufferPostId: 'bp_' + Date.now(), sentAs: settings.postMode, sentBy: email, sentAt: new Date().toISOString(), error: null });
@@ -311,9 +338,8 @@ function PAGES(): OutreachPageInfo[] {
 
 function startBuilt(s: State, pid: string, kind: 'angles' | 'compose', body: unknown, email: string, settings: OutreachSettings, c: BufferConnection | null): OutreachBatch {
   const b = (body ?? {}) as Partial<OutreachBrief>;
-  if (!c) throw new OutreachMockError(409, 'Connect Buffer first (Outreach page, Settings)');
   if (!Array.isArray(b.paths) || !b.paths.length || b.paths.length > 5) throw new OutreachMockError(400, 'Pick 1 to 5 pages');
-  const chosen = (CHANNELS[c.organizationId ?? ''] ?? []).filter((r) => settings.channelIds.includes(r.id) && LIMITS[r.service] && !r.locked && !r.disconnected);
+  const chosen = chosenRows(c, settings);
   const ids = b.channelIds?.length ? chosen.filter((r) => b.channelIds!.includes(r.id)).map((r) => r.id) : chosen.map((r) => r.id);
   if (!ids.length) throw new OutreachMockError(409, 'Choose at least one channel outreach writes for in Settings');
   if (kind === 'compose' && !b.angle && !b.notes?.trim()) throw new OutreachMockError(400, 'Pick an angle, or write notes for the posts');
@@ -350,7 +376,7 @@ function builtBatch(s: State, pid: string, id: string): OutreachBatch {
       const images = s.settings[pid]?.images !== 'off';
       let n = 0;
       for (const chId of brief.channelIds) {
-        const r = Object.values(CHANNELS).flat().find((x) => x.id === chId)!;
+        const r = Object.values(CHANNELS).flat().find((x) => x.id === chId) ?? chosenRows(null, { ...defaults(), networks: [chId.slice('network:'.length)] })[0];
         const hook = brief.angle?.hook ?? brief.notes.split('\n')[0];
         const text = r.service === 'twitter'
           ? `${hook} Our ${name} make it easy.`.slice(0, 230)

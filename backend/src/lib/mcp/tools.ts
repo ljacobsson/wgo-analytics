@@ -1298,7 +1298,7 @@ export function buildMcpServer(email: string, origin?: string, ingestOrigin?: st
   projectTool(
     'list_outreach_posts',
     'Outreach posts',
-    `The project's outreach: whether Buffer is connected, the language posts are written in (a language tag; null: automatic, the pages' and the brand's market's), the tone of voice owners set for them (null: none), the post mode (draft: Buffer saves drafts someone schedules there; queue: posts go out on the social account), automatic outreach (off; review: posts are written after each AI search check and wait; buffer: they're also sent, at most perWeek per channel), the posts waiting for review and those sent or dismissed in the last 30 days (newest first; \`from\` is the topic a post was written from: an AI search finding, a Google Search or Google Ads topic, or null for the post builder and posts written with an assistant; \`image\` is the picture sent with it: a card drawn in the site's style, a screenshot of the page, a drawing, or an upload (source: the URL it came from), and imageStatus says when one is still being made or failed), the chosen channels a post can go to (id, network, name, and maxChars: what fits besides the link), the latest batch, and how many topics a new batch can write about per source. With batchId: that batch (status, and its angles when it suggested angles). ${OUTREACH_UNTRUSTED}`,
+    `The project's outreach: whether Buffer is connected (before it is, posts are written for the networks owners picked, channel ids "network:linkedin" and so on, and wait for review until it is), the language posts are written in (a language tag; null: automatic, the pages' and the brand's market's), the tone of voice owners set for them (null: none), the post mode (draft: Buffer saves drafts someone schedules there; queue: posts go out on the social account), automatic outreach (off; review: posts are written after each AI search check and wait; buffer: they're also sent, at most perWeek per channel), the posts waiting for review and those sent or dismissed in the last 30 days (newest first; \`from\` is the topic a post was written from: an AI search finding, a Google Search or Google Ads topic, or null for the post builder and posts written with an assistant; \`image\` is the picture sent with it: a card drawn in the site's style, a screenshot of the page, a drawing, or an upload (source: the URL it came from), and imageStatus says when one is still being made or failed), the chosen channels a post can go to (id, network, name, and maxChars: what fits besides the link), the latest batch, and how many topics a new batch can write about per source. With batchId: that batch (status, and its angles when it suggested angles). ${OUTREACH_UNTRUSTED}`,
     {
       batchId: z.string().uuid().optional().describe('A batch id (from suggest_outreach_posts)'),
       status: z.enum(['open', 'sent', 'dismissed']).optional().describe('Only posts with this status'),
@@ -1306,9 +1306,9 @@ export function buildMcpServer(email: string, origin?: string, ingestOrigin?: st
     async (pid, a) => {
       if (a.batchId) return OUTP.getBatch(pid, a.batchId);
       const [setup, st, channels] = await Promise.all([OUT.setup(await P.getProject(email, pid)), OUTP.getState(pid), OUTP.postChannels(pid).catch(() => [])]);
-      const { postMode, auto, perWeek, language, tone } = setup.settings;
+      const { postMode, auto, perWeek, language, tone, networks } = setup.settings;
       return {
-        connected: !!setup.connection, postMode, auto, perWeek, language, tone, channels, topics: st.findings, topicsBySource: st.sources,
+        connected: !!setup.connection, ...(setup.connection ? {} : { networks }), postMode, auto, perWeek, language, tone, channels, topics: st.findings, topicsBySource: st.sources,
         model: st.model, estimateUsd: st.estimateUsd, latest: st.latest,
         posts: st.posts.filter((p) => !a.status || p.status === a.status || (a.status === 'open' && p.status === 'sending')).map(toPost),
       };
@@ -1440,9 +1440,10 @@ url and none are done at once; card, screenshot and drawing are made in the back
   projectTool(
     'send_outreach_post',
     'Send an outreach post to Buffer',
-    'Sends a post waiting for review to Buffer, with its link after the text (project owners only). With the post mode draft, Buffer saves a draft someone schedules there; with queue, Buffer posts it on the social account at its next queue slot: that is publishing, so it is refused unless confirm is true. Only send a post the user has seen and asked you to send, and pass confirm: true only when they agreed to publish it.',
+    'Sends a post waiting for review to Buffer, with its link after the text (project owners only; Buffer has to be connected). A post written for a network before Buffer was connected goes to the chosen channel on that network. With the post mode draft, Buffer saves a draft someone schedules there; with queue, Buffer posts it on the social account at its next queue slot: that is publishing, so it is refused unless confirm is true. Only send a post the user has seen and asked you to send, and pass confirm: true only when they agreed to publish it.',
     {
       postId: z.string().uuid().describe('Post id from list_outreach_posts'),
+      channelId: z.string().max(200).optional().describe('For a post written for a network before Buffer was connected (channel id "network:…"): the chosen Buffer channel on that network to send it to, when there is more than one (ids in list_outreach_posts channels)'),
       confirm: z.boolean().default(false).describe('true: the user agreed that the post goes out on the social account (needed when the post mode is queue)'),
     },
     async (pid, a) => {
@@ -1451,7 +1452,7 @@ url and none are done at once; card, screenshot and drawing are made in the back
       if (settings.postMode === 'queue' && !a.confirm) {
         throw new HttpError(409, 'This project publishes to the Buffer queue, so the post would go out on the social account. Show the user the post, and call again with confirm: true once they agree');
       }
-      return toPost(await OUTP.sendPost(pid, a.postId, email));
+      return toPost(await OUTP.sendPost(pid, a.postId, email, { channelId: a.channelId }));
     },
     { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
   );

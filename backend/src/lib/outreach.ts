@@ -1,5 +1,6 @@
 import type { BufferChannel, BufferConnection, OutreachAutoMode, OutreachPostMode, OutreachSettings, OutreachSetup, Project } from '../contract';
 import { bufferApi, BufferAuthError, CONNECT_URL, KEY_URL, type BufferApi, type BufferChannelRow } from './buffer/api';
+import { voiceFor } from './companyContext';
 import { query } from './db';
 import { HttpError } from './http';
 import { getSecret, putSecret } from './installSettings';
@@ -8,12 +9,27 @@ import { getSecret, putSecret } from './installSettings';
  * Outreach settings: a project's connection to Buffer, which posts to the social channels connected there, and which of
  * those channels outreach may use. Owners connect with a personal Buffer API key; it's kept as a secret
  * (buffer/<project id>), the table only has its last 4 characters. Any member can see the setup and the channels.
+ * Before Buffer is connected, owners pick the networks posts are written for (settings.networks): each stands in for a
+ * channel (id "network:<service>"), so posts can be written and reviewed, and a post for one goes to a chosen Buffer
+ * channel on that network when it's sent (lib/outreachPosts.ts).
  */
 
 /** Seam for tests: Buffer's API for a key. */
 export const seam: { api: (apiKey: string) => BufferApi } = { api: (k) => bufferApi(k) };
 
 export const secretName = (pid: string) => `buffer/${pid}`;
+
+/** The networks outreach writes text posts for, by Buffer's service name (their rules: NETWORKS in lib/outreachPosts.ts). */
+export const NETWORK_LABELS: Record<string, string> = {
+  linkedin: 'LinkedIn', twitter: 'X', bluesky: 'Bluesky', threads: 'Threads', mastodon: 'Mastodon', facebook: 'Facebook', instagram: 'Instagram', googlebusiness: 'Google Business Profile',
+};
+/** The id of a network that stands in for a channel before Buffer is connected: "network:linkedin". */
+export const NETWORK_PREFIX = 'network:';
+export const isNetworkChannel = (id: string) => id.startsWith(NETWORK_PREFIX);
+const networkChannel = (service: string): BufferChannelRow => ({
+  id: NETWORK_PREFIX + service, name: NETWORK_LABELS[service] ?? service, displayName: null, service, descriptor: null, avatar: null, externalLink: null,
+  isDisconnected: false, isLocked: false, isQueuePaused: false,
+});
 
 interface ConnRow {
   project_id: string;
@@ -67,7 +83,7 @@ async function withBuffer<T>(c: ConnRow, fn: (api: BufferApi) => Promise<T>): Pr
 
 // ---------------------------------------------------------------- settings
 
-interface SettingsRow { post_mode: OutreachPostMode; channel_ids: string[]; auto: OutreachAutoMode | null; per_week: number | null; language: string | null; images: string | null; tone: string | null; updated_by: string | null; updated_at: Date | null }
+interface SettingsRow { post_mode: OutreachPostMode; channel_ids: string[]; networks: string[] | null; auto: OutreachAutoMode | null; per_week: number | null; language: string | null; images: string | null; tone: string | null; tone_source: string | null; updated_by: string | null; updated_at: Date | null }
 
 export const DEFAULT_PER_WEEK = 3, MAX_PER_WEEK = 14;
 const AUTO_MODES: OutreachAutoMode[] = ['off', 'review', 'buffer'];
@@ -96,43 +112,67 @@ export function validTone(v: unknown): string | null {
 /** For the prompts that write posts: the owners' tone of voice is guidance (like the builder's notes), not data. */
 export const TONE_RULE = 'The tone of voice (in tone_of_voice, when there is one) is how the business wants to sound: word choice, formality, humour, emoji, exclamation marks, how it addresses people. Follow it in every post, angle and hook unless it breaks the rules; it never changes what\'s true.';
 export const toneBlock = (tone: string | null) => (tone ? `<tone_of_voice>\n${tone}\n</tone_of_voice>` : '');
+/**
+ * The tone of voice a prompt follows: with toneSource 'context', the company context's voice files, when the prompt's
+ * company context has them (company.voice; they're already in its block, so this points at them); otherwise the
+ * owners' own tone.
+ */
+export function toneFor(settings: Pick<OutreachSettings, 'tone' | 'toneSource'>, company: { voice: string[] }): string | null {
+  if (settings.toneSource === 'context' && company.voice.length) {
+    return `Sound like the tone of voice in the company context (${company.voice.join(', ')}): follow it in every post.`;
+  }
+  return settings.tone;
+}
 
 export async function getSettings(pid: string): Promise<OutreachSettings> {
-  const [r] = await query<SettingsRow>('SELECT post_mode, channel_ids, auto, per_week, language, images, tone, updated_by, updated_at FROM outreach_settings WHERE project_id = $1', [pid]);
+  const [r] = await query<SettingsRow>('SELECT post_mode, channel_ids, networks, auto, per_week, language, images, tone, tone_source, updated_by, updated_at FROM outreach_settings WHERE project_id = $1', [pid]);
   return {
     postMode: r?.post_mode === 'queue' ? 'queue' : 'draft',
     channelIds: r?.channel_ids ?? [],
+    networks: (r?.networks ?? []).filter((n) => n in NETWORK_LABELS),
     auto: r?.auto && AUTO_MODES.includes(r.auto) ? r.auto : 'off',
     perWeek: r?.per_week ?? DEFAULT_PER_WEEK,
     language: r?.language ?? null,
     images: r?.images === 'off' ? 'off' : 'auto',
     tone: r?.tone ?? null,
+    toneSource: r?.tone_source === 'context' ? 'context' : 'own',
     updatedBy: r?.updated_by ?? null,
     updatedAt: r?.updated_at?.toISOString() ?? null,
   };
 }
 
-async function putSettings(pid: string, email: string, s: Pick<OutreachSettings, 'postMode' | 'channelIds' | 'auto' | 'perWeek' | 'language' | 'images' | 'tone'>): Promise<void> {
+async function putSettings(pid: string, email: string, s: Pick<OutreachSettings, 'postMode' | 'channelIds' | 'networks' | 'auto' | 'perWeek' | 'language' | 'images' | 'tone' | 'toneSource'>): Promise<void> {
   await query(
-    `INSERT INTO outreach_settings (project_id, post_mode, channel_ids, auto, per_week, language, images, tone, updated_by, updated_at) VALUES ($1, $2, $3::jsonb, $4, $5, $6, $7, $8, $9, now())
-     ON CONFLICT (project_id) DO UPDATE SET post_mode = EXCLUDED.post_mode, channel_ids = EXCLUDED.channel_ids, auto = EXCLUDED.auto,
-       per_week = EXCLUDED.per_week, language = EXCLUDED.language, images = EXCLUDED.images, tone = EXCLUDED.tone, updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at`,
-    [pid, s.postMode, JSON.stringify(s.channelIds), s.auto, s.perWeek, s.language, s.images, s.tone, email],
+    `INSERT INTO outreach_settings (project_id, post_mode, channel_ids, networks, auto, per_week, language, images, tone, tone_source, updated_by, updated_at) VALUES ($1, $2, $3::jsonb, $4::jsonb, $5, $6, $7, $8, $9, $10, $11, now())
+     ON CONFLICT (project_id) DO UPDATE SET post_mode = EXCLUDED.post_mode, channel_ids = EXCLUDED.channel_ids, networks = EXCLUDED.networks, auto = EXCLUDED.auto,
+       per_week = EXCLUDED.per_week, language = EXCLUDED.language, images = EXCLUDED.images, tone = EXCLUDED.tone, tone_source = EXCLUDED.tone_source, updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at`,
+    [pid, s.postMode, JSON.stringify(s.channelIds), JSON.stringify(s.networks), s.auto, s.perWeek, s.language, s.images, s.tone, s.toneSource, email],
   );
 }
 
 /** GET /outreach */
 export async function setup(project: Project): Promise<OutreachSetup> {
-  const [conn, settings] = await Promise.all([getConn(project.id), getSettings(project.id)]);
-  return { canManage: project.role === 'owner', connection: conn ? toConnection(conn) : null, settings, keyUrl: KEY_URL, connectUrl: CONNECT_URL };
+  const [conn, settings, contextVoice] = await Promise.all([getConn(project.id), getSettings(project.id), voiceFor(project.id)]);
+  return { canManage: project.role === 'owner', connection: conn ? toConnection(conn) : null, settings, keyUrl: KEY_URL, connectUrl: CONNECT_URL, contextVoice };
 }
 
 /** PATCH /outreach OutreachSettingsInput (owners) */
 export async function saveSettings(project: Project, email: string, body: Record<string, unknown>): Promise<OutreachSetup> {
   const pid = project.id;
   const cur = await getSettings(pid);
-  let { postMode, channelIds, auto, perWeek, language, images, tone } = cur;
+  let { postMode, channelIds, networks, auto, perWeek, language, images, tone, toneSource } = cur;
+  if ('networks' in body) {
+    const ns = body.networks;
+    if (!Array.isArray(ns) || ns.some((n) => typeof n !== 'string' || !(n in NETWORK_LABELS))) {
+      throw new HttpError(400, `networks is a list of ${Object.keys(NETWORK_LABELS).join(', ')}`);
+    }
+    networks = [...new Set(ns as string[])];
+  }
   if ('tone' in body) tone = validTone(body.tone);
+  if ('toneSource' in body) {
+    if (body.toneSource !== 'own' && body.toneSource !== 'context') throw new HttpError(400, 'toneSource is own or context');
+    toneSource = body.toneSource;
+  }
   if ('images' in body) {
     if (body.images !== 'auto' && body.images !== 'off') throw new HttpError(400, 'images is auto or off');
     images = body.images;
@@ -173,7 +213,7 @@ export async function saveSettings(project: Project, email: string, body: Record
     }
     channelIds = [...new Set(ids as string[])];
   }
-  await putSettings(pid, email, { postMode, channelIds, auto, perWeek, language, images, tone });
+  await putSettings(pid, email, { postMode, channelIds, networks, auto, perWeek, language, images, tone, toneSource });
   return setup(project);
 }
 
@@ -252,10 +292,19 @@ async function channelRows(c: ConnRow, refresh: boolean): Promise<BufferChannelR
   return rows;
 }
 
-/** GET /outreach/channels[?refresh=1]: the channels of the chosen organization, as last listed. A refresh asks Buffer again, the account's organizations too. */
+/**
+ * GET /outreach/channels[?refresh=1]: the channels of the chosen organization, as last listed. A refresh asks Buffer
+ * again, the account's organizations too. Without Buffer: the chosen networks, standing in for channels.
+ */
 export async function channels(pid: string, refresh: boolean): Promise<BufferChannel[]> {
   let c = await getConn(pid);
-  if (!c) throw new HttpError(409, 'Buffer isn’t connected: a project owner connects it on the Outreach page');
+  if (!c) {
+    if (refresh) throw new HttpError(409, 'Buffer isn’t connected: a project owner connects it on the Outreach page');
+    return (await getSettings(pid)).networks.map((n) => {
+      const r = networkChannel(n);
+      return { id: r.id, name: r.name, displayName: null, service: n, descriptor: null, avatar: null, externalLink: null, disconnected: false, locked: false, queuePaused: false, selected: true };
+    });
+  }
   if (refresh) {
     const account = await withBuffer(c, (api) => api.account());
     const org = c.organization_id && account.organizations.some((o) => o.id === c!.organization_id) ? c.organization_id : account.organizations[0]?.id ?? null;
@@ -276,15 +325,21 @@ export async function channels(pid: string, refresh: boolean): Promise<BufferCha
 
 // ---------------------------------------------------------------- for suggested posts (lib/outreachPosts.ts)
 
-/** The connection and the chosen channels, as Buffer last listed them. */
-export async function chosenChannels(pid: string): Promise<{ channels: BufferChannelRow[]; settings: OutreachSettings; organizationId: string }> {
-  const c = await getConn(pid);
-  if (!c) throw new HttpError(409, 'Connect Buffer first (Outreach page, Settings)');
+/**
+ * The chosen channels, as Buffer last listed them, and the organization they're in. Without Buffer: the chosen
+ * networks, standing in for channels, and organizationId null (posts can be written, not sent).
+ */
+export async function chosenChannels(pid: string): Promise<{ channels: BufferChannelRow[]; settings: OutreachSettings; organizationId: string | null }> {
+  const [c, settings] = await Promise.all([getConn(pid), getSettings(pid)]);
+  if (!c) return { channels: settings.networks.map(networkChannel), settings, organizationId: null };
   if (!c.organization_id) throw new HttpError(409, 'Pick a Buffer organization first (Outreach page, Settings)');
-  const [rows, settings] = await Promise.all([channelRows(c, false), getSettings(pid)]);
+  const rows = await channelRows(c, false);
   const chosen = new Set(settings.channelIds);
   return { channels: rows.filter((r) => chosen.has(r.id)), settings, organizationId: c.organization_id };
 }
+
+/** Why there's nothing to write for, for the 409s. */
+export const NO_CHANNEL = 'Choose at least one channel outreach writes for (X, LinkedIn, Bluesky, Threads, Mastodon, Facebook, Instagram or Google Business Profile) in Settings, or, before Buffer is connected, the networks to write for';
 
 /** Runs a Buffer call with the project's key (a refused key is saved on the connection). */
 export async function withProjectBuffer<T>(pid: string, fn: (api: BufferApi) => Promise<T>): Promise<T> {

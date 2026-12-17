@@ -388,9 +388,10 @@ export interface PromptContext {
   block: string; // '' when there's none
   files: string[]; // the files in it
   competitorNames: string[]; // competitor files' titles: never in content
+  voice: string[]; // the tone of voice files in it (brand/voice.md)
   style: ReturnType<typeof F.brandStyle>;
 }
-const NONE: PromptContext = { block: '', files: [], competitorNames: [], style: null };
+const NONE: PromptContext = { block: '', files: [], competitorNames: [], voice: [], style: null };
 
 /** The company context a prompt gets, for its purpose and focus; NONE when the project has none or it can't be read. */
 export async function contextFor(pid: string, purpose: F.Purpose, focus: F.Focus = {}, now = Date.now()): Promise<PromptContext> {
@@ -398,10 +399,29 @@ export async function contextFor(pid: string, purpose: F.Purpose, focus: F.Focus
     const row = await sync(pid, false, now);
     if (!row?.docs?.length) return NONE;
     const sel = F.select(row.docs, purpose, focus, now);
-    return { block: F.render(sel), files: sel.docs.map((d) => d.rel), competitorNames: sel.competitorNames, style: F.brandStyle(row.docs, now) };
+    return {
+      block: F.render(sel), files: sel.docs.map((d) => d.rel), competitorNames: sel.competitorNames,
+      voice: sel.docs.filter((d) => d.kind === 'voice').map((d) => d.rel), style: F.brandStyle(row.docs, now),
+    };
   } catch (err) {
     console.warn('company context', pid, (err as Error).message);
     return NONE;
+  }
+}
+
+const VOICE_EXCERPT = 1200;
+/** The tone of voice files in use (brand/voice.md), for outreach's settings; null when the project has none. */
+export async function voiceFor(pid: string, now = Date.now()): Promise<{ files: Array<{ rel: string; title: string }>; excerpt: string } | null> {
+  try {
+    const row = await sync(pid, false, now);
+    const day = F.today(now);
+    const docs = (row?.docs ?? []).filter((d) => d.kind === 'voice' && F.usable(d, day)).sort((a, b) => a.rel.localeCompare(b.rel));
+    if (!docs.length) return null;
+    const text = docs.map((d) => d.body.trim()).join('\n\n');
+    return { files: docs.map((d) => ({ rel: d.rel, title: d.title })), excerpt: text.length > VOICE_EXCERPT ? `${text.slice(0, VOICE_EXCERPT).trimEnd()}…` : text };
+  } catch (err) {
+    console.warn('company context voice', pid, (err as Error).message);
+    return null;
   }
 }
 

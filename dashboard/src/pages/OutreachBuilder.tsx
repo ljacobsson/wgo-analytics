@@ -33,7 +33,8 @@ export function Builder({ setup, onPosts }: { setup: OutreachSetup; onPosts: () 
   const { project } = useProject();
   const toast = useToast();
   const pages = useOutreachPages(project.id);
-  const channels = useBufferChannels(project.id, !!setup.connection?.organizationId);
+  // before Buffer is connected, the chosen networks stand in for channels
+  const channels = useBufferChannels(project.id, !setup.connection || !!setup.connection.organizationId);
   const usable = (channels.data ?? []).filter((c) => c.selected && TEXT_SERVICES.has(c.service.toLowerCase()) && !c.locked && !c.disconnected);
   const [picked, setPicked] = useState<string[]>([]);
   const [filter, setFilter] = useState('');
@@ -77,7 +78,9 @@ export function Builder({ setup, onPosts }: { setup: OutreachSetup; onPosts: () 
     { onSuccess: (b) => setComposeId(b.id), onError: fail('Couldn’t write posts') },
   );
 
-  if (!setup.connection) return <Card className="p-5 text-[13px] text-muted">Connect Buffer in Settings first: the builder writes posts for the channels you choose there.</Card>;
+  if (!setup.connection && !setup.settings.networks.length) {
+    return <Card className="p-5 text-[13px] text-muted">Connect Buffer in Settings first, or pick the networks to write for there: the builder writes posts for the channels (or networks) you choose.</Card>;
+  }
 
   return (
     <div className="space-y-4">
@@ -153,13 +156,13 @@ export function Builder({ setup, onPosts }: { setup: OutreachSetup; onPosts: () 
           <div>
             <p className="mb-1 text-[11.5px] font-medium text-muted">Channels</p>
             {channels.isPending ? <SkeletonRows n={1} h="h-6" />
-              : usable.length === 0 ? <p className="text-[12.5px] text-muted">No channel outreach writes for is chosen. Pick channels in Settings.</p>
+              : usable.length === 0 ? <p className="text-[12.5px] text-muted">{setup.connection ? 'No channel outreach writes for is chosen. Pick channels in Settings.' : 'No network outreach writes for is chosen. Pick networks in Settings.'}</p>
                 : (
                   <div className="flex flex-wrap gap-x-5 gap-y-1.5 text-[13px]">
                     {usable.map((c) => (
                       <label key={c.id} className="flex cursor-pointer items-center gap-2">
                         <input type="checkbox" checked={!skip.includes(c.id)} onChange={(e) => setSkip((s) => (e.target.checked ? s.filter((x) => x !== c.id) : [...s, c.id]))} />
-                        <span>{serviceName(c.service)} <span className="text-muted">{c.displayName ?? c.name}</span></span>
+                        <span>{serviceName(c.service)} {!c.id.startsWith('network:') && <span className="text-muted">{c.displayName ?? c.name}</span>}</span>
                       </label>
                     ))}
                   </div>

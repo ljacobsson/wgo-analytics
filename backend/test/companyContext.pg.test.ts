@@ -254,6 +254,34 @@ d('Company context (PostgreSQL)', async () => {
     expect(OUTP.SYSTEM_PROMPT).toContain('The company context (in company_context, when there is one) is written by the business itself');
   });
 
+  it('outreach can take its tone of voice from the company context’s voice file', async () => {
+    const out = `/api/projects/${pid}/outreach`;
+    const topic = { id: 'search:rising_query:/pro', source: 'google_search' as const, kind: 'rising_query', key: 'search:rising_query:/pro', title: 'pro plan', suggestion: 'More people search for it', path: '/pro', questions: [] };
+    git.files.set('brand/voice.md', '# Tone of voice\n\nDry, friendly Swedish understatement. Never an exclamation mark.');
+    git.n++;
+    await stale();
+    const own = await call('PATCH', out, { tone: 'Loud and proud.' });
+    expect(own.body.settings).toMatchObject({ tone: 'Loud and proud.', toneSource: 'own' });
+    expect(own.body.contextVoice).toEqual({ files: [{ rel: 'brand/voice.md', title: 'Tone of voice' }], excerpt: expect.stringContaining('Dry, friendly Swedish understatement') });
+    expect(OUTP.firstMessage(await OUTP.buildPostContext(pid, [], [], [topic as never]))).toContain('<tone_of_voice>\nLoud and proud.\n</tone_of_voice>');
+
+    expect((await call('PATCH', out, { toneSource: 'context' }, undefined, MEMBER)).status).toBe(403);
+    expect((await call('PATCH', out, { toneSource: 'voice.md' })).status).toBe(400);
+    expect((await call('PATCH', out, { toneSource: 'context' })).body.settings).toMatchObject({ tone: 'Loud and proud.', toneSource: 'context' }); // the own tone is kept
+    const msg = OUTP.firstMessage(await OUTP.buildPostContext(pid, [], [], [topic as never]));
+    expect(msg).toContain('<tone_of_voice>\nSound like the tone of voice in the company context (brand/voice.md)');
+    expect(msg).toContain('Dry, friendly Swedish understatement'); // in company_context
+    expect(msg).not.toContain('Loud and proud.');
+
+    // without a voice file in use, the own tone again
+    git.files.delete('brand/voice.md');
+    git.n++;
+    await stale();
+    expect((await call('GET', out)).body.contextVoice).toBeNull();
+    expect(OUTP.firstMessage(await OUTP.buildPostContext(pid, [], [], [topic as never]))).toContain('<tone_of_voice>\nLoud and proud.\n</tone_of_voice>');
+    expect((await call('PATCH', out, { toneSource: 'own', tone: null })).body.settings).toMatchObject({ tone: null, toneSource: 'own' });
+  });
+
   it('MCP: lists the files, gives the bundle for a piece of content, reads and writes a file', async () => {
     const list = await callTool('get_company_context', { projectId: pid }, MEMBER);
     expect(list.json).toMatchObject({ repo: 'acme/Brand', branch: 'main', writeMode: 'commit' });

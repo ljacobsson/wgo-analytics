@@ -3855,14 +3855,17 @@ export interface BufferConnection {
 // automatic outreach, after each AI search check: off; review (write posts, they wait for an owner); buffer (write
 // posts and send each to Buffer, as a draft or into the queue per postMode, up to perWeek per channel)
 export type OutreachAutoMode = 'off' | 'review' | 'buffer';
+export type OutreachToneSource = 'own' | 'context';
 export interface OutreachSettings {
   postMode: OutreachPostMode;
   channelIds: string[]; // the Buffer channels outreach may post to
+  networks: string[]; // while Buffer isn't connected: the networks (linkedin, twitter, …) posts are written for, as drafts to review; each is sent to a chosen Buffer channel on its network once Buffer is connected
   auto: OutreachAutoMode;
   perWeek: number; // automatic posts per channel in any 7 days (1 to 14; default 3)
   language: string | null; // the language posts are written in, a language tag ("sv", "en-GB"); null: automatic, the pages' and the brand's market's
   images: OutreachImagesMode; // auto: the model gives each idea an image (a card or a screenshot of the page); off: text only
   tone: string | null; // the tone of voice every post is written in (owners describe it, at most 600 characters); null: none
+  toneSource: OutreachToneSource; // own: the tone above; context: the company context's voice files (brand/voice.md), when it has one (otherwise the tone above)
   updatedBy: string | null;
   updatedAt: string | null;
 }
@@ -3872,6 +3875,11 @@ export interface OutreachSetup {
   settings: OutreachSettings;
   keyUrl: string; // where to make a Buffer API key
   connectUrl: string; // where to connect a social channel in Buffer
+  contextVoice: OutreachContextVoice | null; // the company context's tone of voice, when it has one in use
+}
+export interface OutreachContextVoice {
+  files: Array<{ rel: string; title: string }>; // its voice files (brand/voice.md), as the prompts get them
+  excerpt: string; // the start of their text, for the settings
 }
 export interface BufferChannel {
   id: string;
@@ -3887,9 +3895,9 @@ export interface BufferChannel {
   selected: boolean; // outreach may post to it
 }
 export type OutreachImagesMode = 'auto' | 'off';
-export interface OutreachSettingsInput { organizationId?: string; channelIds?: string[]; postMode?: OutreachPostMode; auto?: OutreachAutoMode; perWeek?: number; language?: string | null; images?: OutreachImagesMode; tone?: string | null }
+export interface OutreachSettingsInput { organizationId?: string; channelIds?: string[]; networks?: string[]; postMode?: OutreachPostMode; auto?: OutreachAutoMode; perWeek?: number; language?: string | null; images?: OutreachImagesMode; tone?: string | null; toneSource?: OutreachToneSource }
 // GET    /api/projects/{pid}/outreach                      -> OutreachSetup   (any member)
-// GET    /api/projects/{pid}/outreach/channels[?refresh=1] -> BufferChannel[] (any member; 409 when not connected; Buffer is asked at most hourly, or on refresh)
+// GET    /api/projects/{pid}/outreach/channels[?refresh=1] -> BufferChannel[] (any member; Buffer is asked at most hourly, or on refresh. Without Buffer: the chosen networks, as channels with id "network:<service>")
 // PUT    /api/projects/{pid}/outreach/buffer  {apiKey}     -> OutreachSetup   (owner; 400 when Buffer refuses the key)
 // DELETE /api/projects/{pid}/outreach/buffer               -> OutreachSetup   (owner; the settings stay)
 // PATCH  /api/projects/{pid}/outreach  OutreachSettingsInput -> OutreachSetup (owner; another organization clears the channels)
@@ -3931,7 +3939,7 @@ export interface OutreachPost {
   finding: { id: string; title: string; path: string; source: OutreachTopicSource } | null; // what it was written from (id: the AI search finding's, or the topic's key; null: the post builder)
   angle: string; // the idea, one line
   rationale: string; // why this idea, for whoever reviews it
-  channelId: string;
+  channelId: string; // a Buffer channel, or "network:<service>" for a post written before Buffer was connected (it goes to a chosen channel on that network when it's sent)
   channelName: string;
   service: string;
   text: string; // without the link
@@ -4004,9 +4012,9 @@ export interface OutreachPerformance {
 }
 // GET  /api/projects/{pid}/outreach/performance          -> OutreachPerformance (any member)
 // GET  /api/projects/{pid}/outreach/posts                -> OutreachPostsState (any member)
-// POST /api/projects/{pid}/outreach/posts/suggest        -> OutreachBatch      (any member; 409 without Buffer, channels or topics, or while one runs; 429 over 10 a day)
+// POST /api/projects/{pid}/outreach/posts/suggest        -> OutreachBatch      (any member; 409 without channels (or networks, before Buffer is connected) or topics, or while one runs; 429 over 10 a day)
 // PATCH /api/projects/{pid}/outreach/posts/{id} {text}   -> OutreachPost       (owner; open posts)
-// POST /api/projects/{pid}/outreach/posts/{id}/send      -> OutreachPost       (owner; 409 when the channel isn't chosen any more)
+// POST /api/projects/{pid}/outreach/posts/{id}/send {channelId?} -> OutreachPost (owner; 409 without Buffer, or when the channel isn't chosen any more; channelId: for a "network:" post, which chosen channel on its network, when there's more than one)
 // POST /api/projects/{pid}/outreach/posts/{id}/dismiss   -> OutreachPost       (owner)
 
 // The post builder (lib/outreachBuilder.ts): the site's pages with their recent numbers; an owner or member picks up to
