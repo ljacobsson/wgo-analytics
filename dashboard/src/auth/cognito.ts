@@ -45,7 +45,8 @@ async function call<T>(op: string, body: unknown): Promise<T> {
 // ---------- token storage ----------
 // "Keep me signed in" keeps the tokens in localStorage (survives browser restarts, shared by all tabs);
 // otherwise they live in sessionStorage and the session ends when the tab is closed.
-interface Tokens { idToken: string; accessToken: string; refreshToken: string; email: string }
+// provider 'google': signed in through managed login ("Continue with Google"); signing out also ends that session
+interface Tokens { idToken: string; accessToken: string; refreshToken: string; email: string; provider?: 'google' }
 const KEY = 'wgo.tokens';
 let tokens: Tokens | null = load();
 const listeners = new Set<() => void>();
@@ -53,8 +54,10 @@ function read(store: Storage): Tokens | null {
   try { return JSON.parse(store.getItem(KEY) ?? 'null'); } catch { return null; }
 }
 function load(): Tokens | null { return read(localStorage) ?? read(sessionStorage); }
+let oauthError: string | null = null;
 function save(t: Tokens | null, persist = !!read(localStorage) || !read(sessionStorage)) {
   tokens = t;
+  if (t) oauthError = null;
   localStorage.removeItem(KEY); sessionStorage.removeItem(KEY);
   if (t) (persist ? localStorage : sessionStorage).setItem(KEY, JSON.stringify(t));
   changed();
@@ -115,11 +118,75 @@ export async function confirmForgotPassword(email: string, code: string, passwor
 /**
  * Signs out this browser only: revokes this session's refresh token (and the access tokens issued from it).
  * GlobalSignOut would also end the user's sessions in every other browser and device.
+ * After Google sign-in it also ends the managed login session, or "Continue with Google" would sign straight back in.
  */
 export async function signOut() {
   const t = tokens;
   save(null);
   if (t?.refreshToken) { try { await call('RevokeToken', { ClientId: getConfig().userPoolClientId, Token: t.refreshToken }); } catch { /* already revoked */ } }
+  const cfg = getConfig();
+  if (t?.provider === 'google' && cfg.authDomain) {
+    location.assign(`${cfg.authDomain}/logout?${new URLSearchParams({ client_id: cfg.userPoolClientId, logout_uri: redirectUri() })}`);
+  }
+}
+
+// ---------- "Continue with Google" ----------
+// Managed login with identity_provider=Google skips Cognito's own page and goes straight to Google, which sends the
+// user back to the dashboard's root with a code. The code becomes tokens at the token endpoint (authorization code
+// with PKCE: the dashboard client has no secret). The tokens are then used like password sign-in's: same refresh, same
+// RevokeToken. The redirect URI must be one of the client's CallbackURLs (the custom domain's root).
+
+const OAUTH_KEY = 'wgo.oauth'; // sessionStorage while the browser is at Google: { state, verifier, remember, hash }
+interface PendingOAuth { state: string; verifier: string; remember: boolean; hash: string }
+const redirectUri = () => `${location.origin}/`;
+const b64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+
+export async function signInWithGoogle(remember = true) {
+  const cfg = getConfig();
+  const verifier = b64url(crypto.getRandomValues(new Uint8Array(32)));
+  const state = b64url(crypto.getRandomValues(new Uint8Array(16)));
+  const challenge = b64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
+  // the deep link the user was on (#/p/…), opened once signed in
+  sessionStorage.setItem(OAUTH_KEY, JSON.stringify({ state, verifier, remember, hash: location.hash } satisfies PendingOAuth));
+  const q = new URLSearchParams({
+    identity_provider: 'Google', response_type: 'code', client_id: cfg.userPoolClientId, redirect_uri: redirectUri(),
+    scope: 'openid email profile', state, code_challenge: challenge, code_challenge_method: 'S256',
+  });
+  location.assign(`${cfg.authDomain}/oauth2/authorize?${q}`);
+}
+
+/** Why the Google sign-in that brought the user back failed, for the sign-in page (cleared by the next sign-in). */
+export const googleSignInError = (): string | null => oauthError;
+
+/** On page load: finishes a Google sign-in this tab started, when the URL has its code (or its error). */
+export async function completeGoogleSignIn(): Promise<void> {
+  const q = new URLSearchParams(location.search);
+  if (!q.has('code') && !q.has('error')) return;
+  let pending: PendingOAuth | null = null;
+  try { pending = JSON.parse(sessionStorage.getItem(OAUTH_KEY) ?? 'null'); } catch { /* treated as not ours */ }
+  if (!pending || q.get('state') !== pending.state) return; // not a sign-in this tab started: leave the URL alone
+  sessionStorage.removeItem(OAUTH_KEY);
+  history.replaceState(null, '', location.pathname + pending.hash);
+  if (q.has('error')) {
+    // the pre sign-up trigger's reason (email allowlist, unverified Google email) comes back as the description
+    const desc = (q.get('error_description') ?? '').replace(/^PreSignUp failed with error /, '').trim();
+    oauthError = desc || (q.get('error') === 'access_denied' ? 'Google sign-in was cancelled.' : 'Google sign-in did not work. Please try again.');
+    return;
+  }
+  const cfg = getConfig();
+  try {
+    const res = await fetch(`${cfg.authDomain}/oauth2/token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ grant_type: 'authorization_code', client_id: cfg.userPoolClientId, code: q.get('code')!, redirect_uri: redirectUri(), code_verifier: pending.verifier }),
+    });
+    const j = await res.json() as { id_token?: string; access_token?: string; refresh_token?: string; error?: string };
+    if (!res.ok || !j.id_token || !j.access_token) throw new Error(j.error ?? String(res.status));
+    save({ idToken: j.id_token, accessToken: j.access_token, refreshToken: j.refresh_token ?? '', email: jwtEmail(j.id_token), provider: 'google' }, pending.remember);
+  } catch (e) {
+    console.warn('Google sign-in: token exchange failed', e);
+    oauthError = 'Could not finish signing in with Google. Please try again.';
+  }
 }
 
 let refreshing: Promise<boolean> | null = null;

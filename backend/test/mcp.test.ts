@@ -317,6 +317,7 @@ describe('Cognito MCP auth custom resource', () => {
         Id: 'eu-west-1_abc', Name: 'wgo-users', Arn: 'arn:…', EstimatedNumberOfUsers: 3, UsernameAttributes: ['email'], Domain: 'wgo-x',
         Policies: { PasswordPolicy: { MinimumLength: 8 } }, AutoVerifiedAttributes: ['email'], UserPoolTier: 'ESSENTIALS',
         AdminCreateUserConfig: { AllowAdminCreateUserOnly: false }, LambdaConfig: { PreSignUp: 'arn:fn' }, MfaConfiguration: 'OFF',
+        UserAttributeUpdateSettings: { AttributesRequireVerificationBeforeUpdate: ['email'] },
       },
       dcrConfig(true, [SCOPE]),
     );
@@ -324,7 +325,19 @@ describe('Cognito MCP auth custom resource', () => {
       UserPoolId: 'eu-west-1_abc', PoolName: 'wgo-users', DcrConfiguration: dcrConfig(true, [SCOPE]),
       Policies: { PasswordPolicy: { MinimumLength: 8 } }, AutoVerifiedAttributes: ['email'], UserPoolTier: 'ESSENTIALS',
       AdminCreateUserConfig: { AllowAdminCreateUserOnly: false }, LambdaConfig: { PreSignUp: 'arn:fn' }, MfaConfiguration: 'OFF',
+      // UpdateUserPool resets what it isn't sent: dropping this would let users switch to an unverified email again
+      UserAttributeUpdateSettings: { AttributesRequireVerificationBeforeUpdate: ['email'] },
     });
+  });
+
+  it('is re-run when the user pool changes, and the pool verifies email changes before applying them', async () => {
+    const { readFileSync } = await import('node:fs');
+    const template = readFileSync(new URL('../template.yaml', import.meta.url), 'utf8');
+    const pool = /\n {2}UserPool:\n([\s\S]*?)\n\n/.exec(template)![1];
+    expect(pool).toMatch(/AutoVerifiedAttributes: \[email\]/); // required by AttributesRequireVerificationBeforeUpdate
+    expect(pool).toMatch(/UserAttributeUpdateSettings:\s+AttributesRequireVerificationBeforeUpdate: \[email\]/);
+    // McpAuth re-applies the pool's settings after CloudFormation updates it (see PoolConfigVersion in the template)
+    expect(/\n {2}McpAuth:\n[\s\S]*?PoolConfigVersion: '(\d+)'/.exec(template)![1]).toBe('3');
   });
 });
 

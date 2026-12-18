@@ -28,4 +28,16 @@ describe('email allowlist', () => {
     await expect(preSignUp(ev('me@gmail.com', 'PreSignUp_AdminCreateUser'))).resolves.toBeTruthy();
     delete process.env.ALLOWED_EMAIL_DOMAINS;
   });
+
+  it('pre sign-up trigger takes Google accounts only with a verified email, and applies the allowlist to them', async () => {
+    const ev = (email: string, email_verified?: string) =>
+      ({ triggerSource: 'PreSignUp_ExternalProvider', request: { userAttributes: { email, ...(email_verified !== undefined && { email_verified }) } }, response: {} }) as never;
+    await expect(preSignUp(ev('me@gmail.com', 'true'))).resolves.toBeTruthy();
+    await expect(preSignUp(ev('me@gmail.com', 'false'))).rejects.toThrow(/^Google has not verified/);
+    await expect(preSignUp(ev('me@gmail.com'))).rejects.toThrow(/^Google has not verified/);
+    process.env.ALLOWED_EMAIL_DOMAINS = 'example.org';
+    await expect(preSignUp(ev('me@example.org', 'true'))).resolves.toBeTruthy();
+    await expect(preSignUp(ev('me@gmail.com', 'true'))).rejects.toThrow(/^Only @example\.org/);
+    delete process.env.ALLOWED_EMAIL_DOMAINS;
+  });
 });

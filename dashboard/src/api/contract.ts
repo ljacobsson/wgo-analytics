@@ -24,6 +24,10 @@ export interface RuntimeConfig {
   allowedEmailDomains?: string[];
   /** False when self sign-up is off (AllowSelfSignup=false) and accounts are created in Cognito; the sign-in page then hides "Create account". Absent = on. */
   selfSignup?: boolean;
+  /** True when the sign-in page offers "Continue with Google" (GoogleSignInClientId). Absent = off. */
+  googleSignIn?: boolean;
+  /** Cognito managed login (the CognitoDomain stack output, e.g. https://wgo-1a2b3c4d.auth.eu-west-1.amazoncognito.com): Google sign-in goes through it. */
+  authDomain?: string;
   /** When this install was deployed (ISO time), and the git commit it was built from with that commit's date; empty when not deployed from a git checkout. */
   deployedAt?: string;
   commit?: string;

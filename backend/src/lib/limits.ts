@@ -245,7 +245,7 @@ async function warn(wid: string, name: string, n: number, limit: number, pct: nu
     to: owners.map((o) => o.email),
     subject: pct >= 100 ? `${name}: WGO stopped collecting data for this month` : `${name} has used ${pct}% of this month’s volume on WGO`,
     text: [
-      `The workspace "${name}" has taken in ${fmt(n)} events, recordings, spans, logs and metric points this month, of the ${fmt(limit)} it can.`,
+      `The workspace "${name}" has taken in ${fmt(n)} ingestion items (events, recordings, spans, logs and metric points) this month, of the ${fmt(limit)} it can.`,
       '',
       pct >= 100
         ? `Collection is paused for all of its projects until ${next.toISOString().slice(0, 10)}, or until its limit is raised. Its dashboards keep what was collected.`

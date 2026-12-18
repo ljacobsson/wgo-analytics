@@ -175,7 +175,7 @@ export function Docs() {
 
             <H3>Restricting who can sign in</H3>
             <P>With <C>ALLOWED_EMAIL_DOMAINS=example.com</C>, a Cognito pre-sign-up trigger rejects other domains, and the API, WebSocket and invites enforce it too. That also covers accounts created before the allowlist was set. <C>*.example.com</C> matches subdomains. With <C>ALLOW_SELF_SIGNUP=false</C>, create users yourself; Cognito emails them a temporary password:</P>
-            <Code lang="sh" title="Terminal" code="aws cognito-idp admin-create-user --user-pool-id <UserPoolId output> --username alice@example.com" />
+            <Code lang="sh" title="Terminal" code={"aws cognito-idp admin-create-user --user-pool-id <UserPoolId output> --username alice@example.com \\\n  --user-attributes Name=email,Value=alice@example.com Name=email_verified,Value=true"} />
 
             <H3>Email delivery</H3>
             <P>Cognito sends verification and invitation emails with its built-in sender, which has a low daily quota. For a larger team, configure the user pool to send through Amazon SES.</P>

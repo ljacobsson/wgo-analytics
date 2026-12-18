@@ -539,6 +539,7 @@ change them later by re-running the deploy.
 | `CERTIFICATE_ARN` | created for you | ACM certificate in **us-east-1**; only needed when your DNS is not in Route 53 |
 | `ALLOWED_EMAIL_DOMAINS` | anyone | Comma-separated, e.g. `example.com,*.example.org`; only these emails can sign up and use the dashboard |
 | `ALLOW_SELF_SIGNUP` | `true` | `false` = only users you create in Cognito can sign in |
+| `GOOGLE_SIGNIN_CLIENT_ID` | none | Adds "Continue with Google" to the sign-in page; see [Google sign-in](#google-sign-in). Needs `CUSTOM_DOMAIN` |
 | `ADMIN_EMAILS` | owners of the first project | Comma-separated emails that can see the Costs page and manage budgets (which can stop every project collecting data) |
 | `DELETION_PROTECTION` | `false` | DSQL cluster deletion protection; turn on for production |
 | `MAX_RETENTION_DAYS` | `400` | Longest raw-data retention a project owner can choose (the default is 90 days); see [Cost awareness](#cost-awareness) |
@@ -565,8 +566,27 @@ before the allowlist was set. `*.example.com` matches subdomains. With `ALLOW_SE
 yourself:
 
 ```bash
-aws cognito-idp admin-create-user --user-pool-id <UserPoolId output> --username alice@example.com
+aws cognito-idp admin-create-user --user-pool-id <UserPoolId output> --username alice@example.com \
+  --user-attributes Name=email,Value=alice@example.com Name=email_verified,Value=true
 ```
+
+<a id="google-sign-in"></a>**Google sign-in.** "Continue with Google" on the sign-in and sign-up pages, next to email and
+password. It needs `CUSTOM_DOMAIN`, because Google sends users back to the dashboard there.
+1. In Google Cloud (APIs & Services), set up the OAuth consent screen with the scopes `openid`, `email` and
+   `profile`. Then create an OAuth client ID of type **Web application**:
+   - **Authorized JavaScript origins:** the `CognitoDomain` stack output, e.g.
+     `https://wgo-1a2b3c4d.auth.eu-west-1.amazoncognito.com`.
+   - **Authorized redirect URIs:** the same address followed by `/oauth2/idpresponse`.
+2. Store the client secret in the stack's region:
+   ```bash
+   aws secretsmanager create-secret --name <stack name>/google-sign-in --secret-string '<client secret>'
+   ```
+3. Set `GOOGLE_SIGNIN_CLIENT_ID=<client ID>` and deploy.
+
+Someone who signs in with Google has the same WGO account as someone who signs in with a password at the same email
+address, because WGO identifies users by email. Accounts whose email Google hasn't verified are turned away.
+`ALLOWED_EMAIL_DOMAINS` applies to Google sign-in too. CloudFormation reads the secret only when it updates the identity provider.
+After you rotate only the secret, also paste it into the Google provider in the Cognito console.
 
 Cognito emails them a temporary password. Users created this way still need an allowed domain to use the
 dashboard.

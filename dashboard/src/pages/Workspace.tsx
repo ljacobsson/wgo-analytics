@@ -1,13 +1,12 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { ArrowLeft, Check, CreditCard, KeyRound, LogOut, Moon, PauseCircle, Sun, Trash2, UserPlus, Users, X } from 'lucide-react';
-import type { AiProviderId, FixEffort, Workspace, WorkspaceFeature, WorkspaceInvite, WorkspaceRole } from '../api/contract';
-import { AI_PROVIDERS, FIX_EFFORTS, WORKSPACE_FEATURES } from '../api/contract';
+import { ArrowLeft, KeyRound, LogOut, Moon, PauseCircle, Sun, Trash2, UserPlus, Users } from 'lucide-react';
+import type { AiProviderId, FixEffort, Workspace, WorkspaceInvite, WorkspaceRole } from '../api/contract';
+import { AI_PROVIDERS, FIX_EFFORTS } from '../api/contract';
 import {
-  useAnswerInvite, useBillingLink, useCreateWorkspace, useDeleteWorkspace, useDeleteWorkspaceKey, useInviteToWorkspace, useRemoveWorkspaceMember,
+  useAnswerInvite, useCreateWorkspace, useDeleteWorkspace, useDeleteWorkspaceKey, useInviteToWorkspace, useRemoveWorkspaceMember,
   useRenameWorkspace, useRevokeInvite, useSaveWorkspaceKey, useSaveWorkspaceModel, useSetMemberRole, useWorkspaceAi, useWorkspaceMembers,
 } from '../api/workspaces';
 import { useFeatures, useMe } from '../api/hooks';
-import { getConfig } from '../api/config';
 import { signOut } from '../auth/cognito';
 import { cn, fmtNum, relTime } from '../lib/format';
 import { navigate } from '../lib/router';
@@ -15,6 +14,7 @@ import { useTheme } from '../shell/Shell';
 import { Button, Card, CardHeader, Dialog, EmptyState, ErrorState, Field, Segmented, Skeleton, useToast } from '../ui/kit';
 import { LogoLockup } from '../ui/Logo';
 import { AiSearchAdmin } from './aiSearch/Providers';
+import { WorkspaceUsage } from './Usage';
 
 /*
  * Workspaces mode (RuntimeConfig.workspaces): a workspace holds projects and the people who see them. These pages are
@@ -26,9 +26,6 @@ const ROLE_NOTE: Record<WorkspaceRole, string> = {
   owner: 'Everything, including billing, roles and deleting the workspace',
   admin: 'Projects, members and AI keys',
   member: 'Sees every project in the workspace',
-};
-const FEATURE_LABEL: Record<WorkspaceFeature, string> = {
-  fixAgent: 'GitHub Agent', siteReview: 'Site reviews', aiSearch: 'AI search', googleAds: 'Google Ads', outreach: 'Outreach', recordings: 'Session recordings',
 };
 /** When an invite expires: "in 14 days", "tomorrow", "today". */
 const expiry = (at: string) => {
@@ -142,7 +139,7 @@ export function WorkspacePage({ wid, tab, email }: { wid: string; tab?: string; 
       {t === 'general' && <General w={w} />}
       {t === 'members' && <Members w={w} email={email} />}
       {t === 'ai' && <AiTab w={w} />}
-      {t === 'usage' && <Usage w={w} />}
+      {t === 'usage' && <WorkspaceUsage w={w} />}
     </Frame>
   );
 }
@@ -151,7 +148,7 @@ export function WorkspacePage({ wid, tab, email }: { wid: string; tab?: string; 
 export function PausedNote({ w, compact }: { w: Workspace; compact?: boolean }) {
   if (!w.pausedReason) return null;
   const why = w.pausedReason === 'limit'
-    ? `${w.name} used this month’s ${fmtNum(w.limits.monthlySignals ?? 0)} signals, so its projects stopped collecting data. It starts again next month${w.billing?.manageable ? ', or when the plan includes more' : ''}.`
+    ? `${w.name} used this month’s ${fmtNum(w.limits.monthlySignals ?? 0)} ingestion items, so its projects stopped collecting data. It starts again next month${w.billing?.manageable ? ', or when the plan includes more' : ''}.`
     : `Data collection is paused for every project in ${w.name} (${w.pausedReason}).`;
   return (
     <div className={cn('flex flex-wrap items-center gap-2 rounded-xl border border-bad/30 bg-bad/10 px-4 py-2.5 text-[13px]', compact ? 'mb-4' : 'mb-5')}>
@@ -400,77 +397,5 @@ function ModelCard({ w, admin }: { w: Workspace; admin: boolean }) {
           onClick={() => save.mutate({ modelId, effort }, { onSuccess: () => toast({ title: 'Model saved', tone: 'good' }), onError: (er) => toast({ title: 'Couldn’t save the model', body: (er as Error).message, tone: 'bad' }) })}>Save</Button>}
       </div>
     </Card>
-  );
-}
-
-// ---------------------------------------------------------------- usage, limits and the plan
-
-function Meter({ label, used, limit, note }: { label: string; used: number; limit: number | null; note?: string }) {
-  const share = limit ? Math.min(1, used / limit) : 0;
-  return (
-    <div className="space-y-1.5">
-      <div className="flex items-baseline justify-between gap-3 text-[12.5px]">
-        <span className="text-muted">{label}</span>
-        <span className="tnum"><span className="font-medium text-fg">{fmtNum(used)}</span> <span className="text-faint">{limit === null ? 'no limit' : `of ${fmtNum(limit)}`}</span></span>
-      </div>
-      {limit !== null && <div className="h-1.5 overflow-hidden rounded-full bg-[var(--hl)]">
-        <div className={cn('h-full rounded-full', share >= 1 ? 'bg-bad' : share >= 0.8 ? 'bg-warn' : 'bg-accent')} style={{ width: `${share * 100}%` }} />
-      </div>}
-      {note && <div className="text-[11.5px] text-faint">{note}</div>}
-    </div>
-  );
-}
-
-function Usage({ w }: { w: Workspace }) {
-  const link = useBillingLink(w.id);
-  const toast = useToast();
-  const billingUrl = (() => { try { return getConfig().billingUrl; } catch { return undefined; } })();
-  const install = useFeatures();
-  const openBilling = () => link.mutate(undefined, {
-    onSuccess: ({ url }) => { window.location.href = url; },
-    onError: (er) => toast({ title: 'Couldn’t open billing', body: (er as Error).message, tone: 'bad' }),
-  });
-  const month = new Date(`${w.usage.month}-01T00:00:00Z`).toLocaleDateString(undefined, { month: 'long', year: 'numeric', timeZone: 'UTC' });
-  const installOn = (f: WorkspaceFeature) => f === 'outreach' || f === 'recordings' || install[f];
-  return (
-    <div className="space-y-4">
-      {(w.billing || billingUrl) && (
-        <Card>
-          <CardHeader title="Plan" sub={w.billing?.plan ? `${w.name} is on the ${w.billing.plan} plan.` : 'The plan sets what the workspace includes each month.'}
-            right={billingUrl && w.role === 'owner' ? <Button variant="primary" disabled={link.isPending} onClick={openBilling}><CreditCard size={14} />{link.isPending ? 'Opening…' : 'Plan and billing'}</Button> : undefined} />
-          {(w.billing?.status || (billingUrl && w.role !== 'owner')) && (
-            <div className="space-y-1 px-4 pb-4 text-[12.5px]">
-              {w.billing?.status && <p className="text-warn">{w.billing.status}</p>}
-              {billingUrl && w.role !== 'owner' && <p className="text-faint">Owners change the plan.</p>}
-            </div>
-          )}
-        </Card>
-      )}
-      <Card>
-        <CardHeader title="Usage" sub={`${month}, counted ${w.usage.checkedAt ? relTime(w.usage.checkedAt) : 'soon'}`} />
-        <div className="grid gap-5 px-4 pb-4 sm:grid-cols-3">
-          <Meter label="Signals this month" used={w.usage.signals} limit={w.limits.monthlySignals}
-            note="Events, recordings, spans, logs and metric points. Collection pauses at the limit until next month." />
-          <Meter label="Projects" used={w.usage.projects} limit={w.limits.projects} />
-          <Meter label="Seats" used={w.usage.seats} limit={w.limits.seats} note="Members and open invites" />
-        </div>
-      </Card>
-      <Card>
-        <CardHeader title="What’s included" />
-        <div className="grid gap-2 px-4 pb-4 text-[13px] sm:grid-cols-2">
-          <div className="text-muted">Raw data kept for up to <span className="text-fg">{w.limits.retentionDays === null ? 'the longest retention there is' : `${w.limits.retentionDays} days`}</span></div>
-          <div />
-          {WORKSPACE_FEATURES.map((f) => {
-            const on = w.features[f];
-            return (
-              <div key={f} className={cn('flex items-center gap-2', on ? 'text-fg' : 'text-faint')}>
-                {on ? <Check size={14} className="text-good" /> : <X size={14} />}{FEATURE_LABEL[f]}
-                {!on && !installOn(f) && <span className="text-[11.5px]">(not on for this WGO)</span>}
-              </div>
-            );
-          })}
-        </div>
-      </Card>
-    </div>
   );
 }

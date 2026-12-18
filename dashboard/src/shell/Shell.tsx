@@ -219,7 +219,7 @@ export function Shell({ page, children }: { page: string; children: ReactNode })
     window.addEventListener('keydown', h); return () => window.removeEventListener('keydown', h);
   }, [project.id, paramsKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const title = page === 'report' ? 'Website Experience Report' : page === 'settings' ? 'Settings' : page === 'get-started' ? 'Get started' : page === 'widget' ? 'Mobile widget' : page === 'kiosks' ? 'Kiosks' : page === 'costs' ? 'Costs' : page === 'fix-agent' ? 'GitHub Agent' : page === 'pull-requests' ? 'Pull requests' : page === 'agent-activity' ? 'Agent activity' : page === 'mcp' ? 'AI assistants (MCP)' : page === 'workspaces' ? 'Workspaces' : PAGES.find((p) => p.id === page)?.label ?? '';
+  const title = page === 'report' ? 'Website Experience Report' : page === 'settings' ? 'Settings' : page === 'get-started' ? 'Get started' : page === 'widget' ? 'Mobile widget' : page === 'kiosks' ? 'Kiosks' : page === 'costs' ? 'Costs' : page === 'usage' ? 'Usage' : page === 'fix-agent' ? 'GitHub Agent' : page === 'pull-requests' ? 'Pull requests' : page === 'agent-activity' ? 'Agent activity' : page === 'mcp' ? 'AI assistants (MCP)' : page === 'workspaces' ? 'Workspaces' : PAGES.find((p) => p.id === page)?.label ?? '';
   // Pages outside PAGES that sit in the "Connect" section, after Triggers.
   const connectExtras: [string, string][] = [['mcp', 'AI assistants (MCP)'], ['kiosks', 'Kiosks'], ['widget', 'Mobile widget']];
   // The GitHub Agent's pages, in their own section before Connect: what it did, its pull requests, its configuration
@@ -338,6 +338,7 @@ export function Shell({ page, children }: { page: string; children: ReactNode })
           </nav>
           {!demo && <div className="space-y-1 border-t border-line pt-3">
             {guideHandled && navItem('get-started', 'Get started')}
+            {workspace && navItem('usage', 'Usage')}
             {me.data?.admin && navItem('costs', 'Costs')}
             {me.data?.admin && workspacesMode() && navItem('workspaces', 'Workspaces')}
             {navItem('settings', 'Settings')}

@@ -178,6 +178,12 @@ if [ "$FRONTEND_ONLY" = false ]; then
   [ -n "${WORKSPACES:-}" ] && overrides+=("Workspaces=$WORKSPACES")
   [ -n "${EMAIL_FROM:-}" ] && overrides+=("EmailFrom=$EMAIL_FROM")
   [ -n "${BILLING_URL:-}" ] && overrides+=("BillingUrl=$BILLING_URL")
+  if [ -n "${GOOGLE_SIGNIN_CLIENT_ID:-}" ]; then
+    [ -n "$CUSTOM_DOMAIN" ] || die "GOOGLE_SIGNIN_CLIENT_ID needs CUSTOM_DOMAIN: Google sends users back to the dashboard on it."
+    aws secretsmanager describe-secret --region "$AWS_REGION" --secret-id "$STACK_NAME/google-sign-in" >/dev/null 2>&1 \
+      || die "GOOGLE_SIGNIN_CLIENT_ID is set but the secret $STACK_NAME/google-sign-in is missing. Create it with the OAuth client's secret: aws secretsmanager create-secret --region $AWS_REGION --name $STACK_NAME/google-sign-in --secret-string '<client secret>'"
+    overrides+=("GoogleSignInClientId=$GOOGLE_SIGNIN_CLIENT_ID")
+  fi
   # these moved to the dashboard; say so instead of ignoring them quietly
   for v in MCP_ENABLED FIX_AGENT FIX_AGENT_MODEL_ID SLACK_CLIENT_ID SLACK_CLIENT_SECRET; do
     [ -n "${!v:-}" ] && echo "  note: $v in deploy.env is no longer used. Admins set it in the dashboard (AI assistants, GitHub Agent and Triggers pages)." >&2
@@ -217,6 +223,11 @@ DISTRIBUTION="$(out DistributionId)"
 USER_POOL_ID="$(out UserPoolId)"
 USER_POOL_CLIENT_ID="$(out UserPoolClientId)"
 MCP_URL="$(out McpUrl)"
+# "Continue with Google" on the sign-in page (GOOGLE_SIGNIN_CLIENT_ID): managed login's address for the redirect
+GOOGLE_SIGNIN="$(out GoogleSignIn)"
+[ "$GOOGLE_SIGNIN" = "true" ] || GOOGLE_SIGNIN=false
+AUTH_DOMAIN="$(out CognitoDomain)"
+[ "$AUTH_DOMAIN" = "None" ] && AUTH_DOMAIN=""
 # the allowlist the stack actually runs with (also right for --frontend-only)
 DEPLOYED_ALLOWLIST="$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" --region "$AWS_REGION" \
   --query "Stacks[0].Parameters[?ParameterKey=='AllowedEmailDomains'].ParameterValue" --output text 2>/dev/null || true)"
@@ -273,6 +284,8 @@ cat > dist/config.json <<JSON
   "userPoolClientId": "$USER_POOL_CLIENT_ID",
   "allowedEmailDomains": [$ALLOWLIST_JSON],
   "selfSignup": $SELF_SIGNUP,
+  "googleSignIn": $GOOGLE_SIGNIN,
+  "authDomain": "$AUTH_DOMAIN",
   "deployedAt": "$DEPLOYED_AT",
   "commit": "$DEPLOY_COMMIT",
   "commitDate": "$DEPLOY_COMMIT_DATE",

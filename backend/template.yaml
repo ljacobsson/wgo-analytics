@@ -33,6 +33,10 @@ Parameters:
     Type: String
     Default: ''
     Description: Optional comma-separated email domains allowed to sign up and use the dashboard (e.g. example.com,*.example.org). Empty = anyone.
+  GoogleSignInClientId:
+    Type: String
+    Default: ''
+    Description: 'Optional "Continue with Google" on the sign-in page: the client ID of a Google OAuth web client whose redirect URI is the CognitoDomain output + /oauth2/idpresponse. Its client secret goes in the Secrets Manager secret <stack name>/google-sign-in (plain text). Requires CustomDomain. Empty = email and password only.'
   AdminEmails:
     Type: String
     Default: ''
@@ -134,6 +138,8 @@ Conditions:
   HasCustomDomain: !Not [!Equals [!Ref CustomDomain, '']]
   HasHostedZone: !And [!Condition HasCustomDomain, !Not [!Equals [!Ref HostedZoneId, '']]]
   HasEmailAllowlist: !Not [!Equals [!Ref AllowedEmailDomains, '']]
+  HasGoogleSignIn: !Not [!Equals [!Ref GoogleSignInClientId, '']]
+  HasPreSignUp: !Or [!Condition HasEmailAllowlist, !Condition HasGoogleSignIn]
   IsInstantDemo: !Equals [!Ref InstantDemo, 'true']
   WorkspacesOn: !Equals [!Ref Workspaces, 'true']
 
@@ -143,6 +149,13 @@ Rules:
     Assertions:
       - Assert: !Not [!Equals [!Ref CertificateArn, '']]
         AssertDescription: CustomDomain requires CertificateArn (an ACM certificate in us-east-1). scripts/deploy.sh creates it when the domain's hosted zone is in Route 53.
+  # Google returns the user to the dashboard, and the dashboard client can't name the CloudFront domain (the
+  # distribution depends on the API, whose authorizer depends on the client)
+  GoogleSignInNeedsCustomDomain:
+    RuleCondition: !Not [!Equals [!Ref GoogleSignInClientId, '']]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref CustomDomain, '']]
+        AssertDescription: GoogleSignInClientId requires CustomDomain (Google sends users back to the dashboard on it).
   WorkspacesNeedAdmins:
     RuleCondition: !Equals [!Ref Workspaces, 'true']
     Assertions:
@@ -340,6 +353,11 @@ Resources:
       UserPoolTier: ESSENTIALS
       UsernameAttributes: [email]
       AutoVerifiedAttributes: [email]
+      # WGO knows users by their email address. Without this, UpdateUserAttributes (the user's own access token)
+      # switches the email at once, unverified, and the next ID token carries an address the user doesn't own.
+      # With it, the new address only takes effect once the user enters the code sent to it.
+      UserAttributeUpdateSettings:
+        AttributesRequireVerificationBeforeUpdate: [email]
       AdminCreateUserConfig:
         AllowAdminCreateUserOnly: !If [SignupDisabled, true, false]
       AccountRecoverySetting:
@@ -355,16 +373,17 @@ Resources:
       Schema:
         - { Name: email, AttributeDataType: String, Required: true, Mutable: true }
       LambdaConfig:
-        PreSignUp: !If [HasEmailAllowlist, !GetAtt PreSignUpFunction.Arn, !Ref AWS::NoValue]
+        PreSignUp: !If [HasPreSignUp, !GetAtt PreSignUpFunction.Arn, !Ref AWS::NoValue]
       VerificationMessageTemplate:
         DefaultEmailOption: CONFIRM_WITH_CODE
         EmailSubject: Your WGO verification code
         EmailMessage: 'Welcome to WGO! Your verification code is {####}'
 
-  # Rejects sign-ups outside AllowedEmailDomains (only deployed when the allowlist is set)
+  # Rejects sign-ups outside AllowedEmailDomains, and Google accounts without a verified email (only deployed with
+  # the allowlist or Google sign-in)
   PreSignUpFunction:
     Type: AWS::Serverless::Function
-    Condition: HasEmailAllowlist
+    Condition: HasPreSignUp
     Properties:
       CodeUri: ./
       Handler: presignup.handler
@@ -380,7 +399,7 @@ Resources:
 
   PreSignUpPermission:
     Type: AWS::Lambda::Permission
-    Condition: HasEmailAllowlist
+    Condition: HasPreSignUp
     Properties:
       Action: lambda:InvokeFunction
       FunctionName: !Ref PreSignUpFunction
@@ -400,6 +419,32 @@ Resources:
       RefreshTokenValidity: 30
       TokenValidityUnits: { IdToken: hours, AccessToken: hours, RefreshToken: days }
       EnableTokenRevocation: true
+      # "Continue with Google": the dashboard sends the user to managed login with identity_provider=Google and
+      # swaps the code it gets back for tokens (PKCE, no client secret). Email and password sign-in stays as is.
+      AllowedOAuthFlowsUserPoolClient: !If [HasGoogleSignIn, true, !Ref AWS::NoValue]
+      AllowedOAuthFlows: !If [HasGoogleSignIn, [code], !Ref AWS::NoValue]
+      AllowedOAuthScopes: !If [HasGoogleSignIn, [openid, email, profile], !Ref AWS::NoValue]
+      CallbackURLs: !If [HasGoogleSignIn, [!Sub 'https://${CustomDomain}/'], !Ref AWS::NoValue]
+      LogoutURLs: !If [HasGoogleSignIn, [!Sub 'https://${CustomDomain}/'], !Ref AWS::NoValue]
+      SupportedIdentityProviders: !If [HasGoogleSignIn, [COGNITO, !Ref GoogleIdentityProvider], !Ref AWS::NoValue]
+
+  # Google as a sign-in option. A Google user is a separate Cognito user (username google_<id>) with the email Google
+  # gives; WGO knows users by email, so it is the same WGO account as a password user with that address. The
+  # pre sign-up trigger turns away emails Google hasn't verified.
+  GoogleIdentityProvider:
+    Type: AWS::Cognito::UserPoolIdentityProvider
+    Condition: HasGoogleSignIn
+    Properties:
+      UserPoolId: !Ref UserPool
+      ProviderName: Google
+      ProviderType: Google
+      ProviderDetails:
+        client_id: !Ref GoogleSignInClientId
+        client_secret: !Sub '{{resolve:secretsmanager:${AWS::StackName}/google-sign-in}}'
+        authorize_scopes: openid email profile
+      AttributeMapping:
+        email: email
+        email_verified: email_verified
 
   # ---------------------------------------------------------------- MCP auth (Cognito)
   # MCP clients use OAuth 2.1 against Cognito: they register themselves (dynamic client registration), the
@@ -468,9 +513,10 @@ Resources:
         - !Sub
           - 'https://${Host}/mcp/read'
           - Host: !If [HasCustomDomain, !Ref CustomDomain, !GetAtt WebDistribution.DomainName]
-      PoolConfigVersion: '1'
+      PoolConfigVersion: '3'
       AllowSelfSignup: !Ref AllowSelfSignup
       AllowedEmailDomains: !Ref AllowedEmailDomains
+      GoogleSignIn: !If [HasGoogleSignIn, 'true', 'false'] # adds or removes the pool's pre sign-up trigger
 
   # ---------------------------------------------------------------- HTTP API (dashboard API)
   HttpApi:
@@ -2486,6 +2532,9 @@ Outputs:
     Value: !Sub
       - 'https://wgo-${Id}.auth.${AWS::Region}.amazoncognito.com'
       - Id: !Select [0, !Split ['-', !Select [2, !Split ['/', !Ref AWS::StackId]]]]
+  GoogleSignIn:
+    Description: Whether the sign-in page offers "Continue with Google" (GoogleSignInClientId)
+    Value: !If [HasGoogleSignIn, 'true', 'false']
   UserPoolId:
     Value: !Ref UserPool
   UserPoolClientId:

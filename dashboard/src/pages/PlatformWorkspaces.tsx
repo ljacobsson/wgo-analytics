@@ -15,7 +15,7 @@ const FEATURE_LABEL: Record<WorkspaceFeature, string> = {
   fixAgent: 'GitHub Agent', siteReview: 'Site reviews', aiSearch: 'AI search', googleAds: 'Google Ads', outreach: 'Outreach', recordings: 'Session recordings',
 };
 const NUMBERS: Array<[keyof Omit<WorkspaceLimits, 'features'>, string]> = [
-  ['monthlySignals', 'Signals per month'], ['projects', 'Projects'], ['seats', 'Seats'], ['retentionDays', 'Longest retention (days)'],
+  ['monthlySignals', 'Ingestion items per month'], ['projects', 'Projects'], ['seats', 'Seats'], ['retentionDays', 'Longest retention (days)'],
 ];
 
 interface Draft { nums: Record<string, string>; features: Record<WorkspaceFeature, boolean> }
@@ -148,7 +148,7 @@ function WorkspaceLimitsEditor({ w }: { w: PlatformWorkspace }) {
       <section className="space-y-2 border-t border-line pt-4">
         <div className="text-[13px] font-medium">Collection</div>
         <p className="text-[12.5px] text-muted">
-          {w.pausedReason === 'limit' ? 'Paused: it used this month’s signals. It resumes next month or when its limit is raised.'
+          {w.pausedReason === 'limit' ? 'Paused: it used this month’s ingestion items. It resumes next month or when its limit is raised.'
             : manualPause ? `Paused by the platform (${w.pausedReason}).` : 'Collecting.'}
         </p>
         {manualPause

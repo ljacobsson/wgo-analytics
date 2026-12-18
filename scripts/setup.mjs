@@ -502,7 +502,8 @@ async function stepAccess(n, total) {
   });
   if (!cfg.selfSignup)
     log.info('After the deploy, add people with:', [
-      'aws cognito-idp admin-create-user --user-pool-id <UserPoolId stack output> --username alice@example.com',
+      'aws cognito-idp admin-create-user --user-pool-id <UserPoolId stack output> --username alice@example.com \\',
+      '  --user-attributes Name=email,Value=alice@example.com Name=email_verified,Value=true',
       'Cognito emails them a temporary password.',
     ]);
 
