@@ -38,6 +38,8 @@ export interface RuntimeConfig {
   workspaces?: boolean;
   /** Workspaces mode: an external page for a workspace's plan and billing (BillingUrl); "Plan & billing" opens it with a hand-off token. */
   billingUrl?: string;
+  /** Workspaces mode: the terms of service that creating a workspace requires agreeing to (TermsUrl). Absent = none. */
+  termsUrl?: string;
   /** Where AI assistants connect over MCP (the McpUrl stack output, e.g. https://wgo.example.com/mcp). Whether MCP is on is Me.features.mcp. */
   mcpUrl?: string;
   /**
@@ -241,7 +243,7 @@ export interface WorkspaceInvite {
 }
 export interface WorkspaceMembers { members: WorkspaceMember[]; invites: WorkspaceInvite[] }
 // GET    /api/workspaces                                  -> Workspace[]
-// POST   /api/workspaces              {name}              -> Workspace        (the caller becomes its owner)
+// POST   /api/workspaces              {name, acceptTerms?} -> Workspace       (the caller becomes its owner; acceptTerms: true is required when RuntimeConfig.termsUrl is set)
 // GET    /api/workspaces/{wid}                            -> Workspace
 // PATCH  /api/workspaces/{wid}        {name}              -> Workspace        (owner or admin)
 // DELETE /api/workspaces/{wid}                            -> {ok: true}       (owner; deletes every project in it)
@@ -269,6 +271,7 @@ export interface PlatformWorkspace {
   usage: WorkspaceUsage;
   pausedReason: string | null;
   billing: WorkspaceBilling | null;
+  terms: { url: string; acceptedAt: string } | null; // the terms (TermsUrl) createdBy agreed to on creating it; null: none asked for
 }
 export interface PlatformWorkspacePatch {
   limits?: Partial<WorkspaceLimits> | null; // merged into its own limits (null: back to the defaults)

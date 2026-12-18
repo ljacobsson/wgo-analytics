@@ -13,6 +13,7 @@ export class WorkspaceMockError extends Error {
 
 export const mockWorkspacesOn = () => new URLSearchParams(location.search).has('mock_workspaces');
 export const MOCK_BILLING_URL = 'https://billing.example.com/plan';
+export const MOCK_TERMS_URL = 'https://example.com/terms/';
 
 interface MockWs { id: string; name: string; createdAt: string; limits: WorkspaceLimits | null; signals: number; pausedReason: string | null; billing: { plan: string | null; status: string | null } | null; createdBy: string }
 interface State {
@@ -136,6 +137,7 @@ export function workspacesApi(method: string, parts: string[], body: unknown, em
   if (!wid && method === 'POST') {
     const name = String(b.name ?? '').trim();
     if (!name) throw new WorkspaceMockError(400, 'Workspace name must be 1-100 characters');
+    if (b.acceptTerms !== true) throw new WorkspaceMockError(400, 'Agree to the terms of service to create a workspace');
     const w: MockWs = { id: 'ws_' + Math.random().toString(36).slice(2, 10), name, createdAt: iso(Date.now()), createdBy: email, limits: null, signals: 0, pausedReason: null, billing: null };
     s.workspaces.push(w); s.members[w.id] = [{ email, role: 'owner', createdAt: w.createdAt }];
     return done(view(s, w, email, projects));
@@ -210,7 +212,7 @@ export function platformApi(method: string, parts: string[], body: unknown, emai
   const pv = (w: MockWs): PlatformWorkspace => {
     const v = view(s, w, email, projects);
     const ms = s.members[w.id] ?? [];
-    return { id: w.id, name: w.name, createdAt: w.createdAt, createdBy: w.createdBy, owners: ms.filter((m) => m.role === 'owner').map((m) => m.email), members: ms.length, limits: w.limits, effectiveLimits: v.limits, usage: v.usage, pausedReason: w.pausedReason, billing: v.billing };
+    return { id: w.id, name: w.name, createdAt: w.createdAt, createdBy: w.createdBy, owners: ms.filter((m) => m.role === 'owner').map((m) => m.email), members: ms.length, limits: w.limits, effectiveLimits: v.limits, usage: v.usage, pausedReason: w.pausedReason, billing: v.billing, terms: null };
   };
   if (!parts[2]) return s.workspaces.map(pv);
   const w = s.workspaces.find((x) => x.id === parts[2]);

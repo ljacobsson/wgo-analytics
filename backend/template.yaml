@@ -54,6 +54,10 @@ Parameters:
     Type: String
     Default: ''
     Description: Optional page for a workspace's plan and billing (Workspaces mode). "Plan & billing" in the dashboard opens it with ?t=<hand-off token>, which the page resolves through the platform API.
+  TermsUrl:
+    Type: String
+    Default: ''
+    Description: Optional terms of service (Workspaces mode), e.g. https://example.com/terms/. Creating a workspace then requires agreeing to them, and the workspace records who agreed, when and to which URL. Empty = no terms.
   MaxRetentionDays:
     Type: Number
     Default: 400
@@ -194,6 +198,7 @@ Globals:
         EVENTS_SOURCE: !If [WorkspacesOn, !Ref AWS::StackName, '']
         EMAIL_FROM: !Ref EmailFrom
         BILLING_URL: !Ref BillingUrl
+        TERMS_URL: !Ref TermsUrl
         NODE_OPTIONS: --enable-source-maps
 
 Resources:
@@ -2100,7 +2105,7 @@ Resources:
       SchemaVersion: !Ref SchemaVersion
       # turning Workspaces on re-runs the migration, which moves existing projects into workspaces
       Workspaces: !Ref Workspaces
-      SchemaHash: '2026-12-17-4' # bump when src/lib/schema.ts changes
+      SchemaHash: '2026-12-18-1' # bump when src/lib/schema.ts changes
 
   # ---------------------------------------------------------------- dashboard + SDK hosting
   WebBucket:

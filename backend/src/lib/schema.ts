@@ -1392,6 +1392,9 @@ export const SCHEMA_STATEMENTS: string[] = [
   `CREATE INDEX ASYNC IF NOT EXISTS workspace_invites_email_idx ON workspace_invites (email)`,
   `CREATE INDEX ASYNC IF NOT EXISTS workspace_invites_workspace_idx ON workspace_invites (workspace_id)`,
   `ALTER TABLE projects ADD COLUMN IF NOT EXISTS workspace_id uuid`,
+  // the terms of service (TermsUrl) its creator (created_by) agreed to, and when; null when the install asks for none
+  `ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS terms_url text`,
+  `ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS terms_accepted_at timestamptz`,
   `CREATE INDEX ASYNC IF NOT EXISTS projects_workspace_idx ON projects (workspace_id)`,
 
   // Competitor watch (lib/competitors/): when competitors are checked, and the most the model may cost a month

@@ -23,6 +23,7 @@
 #   WORKSPACES             false (default) | true: Workspaces mode, for running WGO for many teams (docs/workspaces.md; needs ADMIN_EMAILS)
 #   EMAIL_FROM             optional SES-verified sender for invites and limit warnings, e.g. wgo@example.com
 #   BILLING_URL            optional page for a workspace's plan and billing (Workspaces mode)
+#   TERMS_URL              optional terms of service that creating a workspace requires agreeing to (Workspaces mode)
 #
 # MCP, the GitHub Agent and the install's Slack app are turned on by admins in the dashboard, not here.
 #   PARAMS                 extra raw `sam deploy --parameter-overrides`
@@ -178,6 +179,7 @@ if [ "$FRONTEND_ONLY" = false ]; then
   [ -n "${WORKSPACES:-}" ] && overrides+=("Workspaces=$WORKSPACES")
   [ -n "${EMAIL_FROM:-}" ] && overrides+=("EmailFrom=$EMAIL_FROM")
   [ -n "${BILLING_URL:-}" ] && overrides+=("BillingUrl=$BILLING_URL")
+  [ -n "${TERMS_URL:-}" ] && overrides+=("TermsUrl=$TERMS_URL")
   if [ -n "${GOOGLE_SIGNIN_CLIENT_ID:-}" ]; then
     [ -n "$CUSTOM_DOMAIN" ] || die "GOOGLE_SIGNIN_CLIENT_ID needs CUSTOM_DOMAIN: Google sends users back to the dashboard on it."
     aws secretsmanager describe-secret --region "$AWS_REGION" --secret-id "$STACK_NAME/google-sign-in" >/dev/null 2>&1 \
@@ -248,6 +250,7 @@ stack_param() {
 WORKSPACES_ON="$(stack_param Workspaces)"
 [ "$WORKSPACES_ON" = "true" ] || WORKSPACES_ON=false
 DEPLOYED_BILLING_URL="$(stack_param BillingUrl)"
+DEPLOYED_TERMS_URL="$(stack_param TermsUrl)"
 # what is being deployed, so the dashboard can tell when main on GitHub has moved on (UPDATE_CHECK=false turns that off)
 DEPLOYED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 DEPLOY_COMMIT="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || true)"
@@ -292,7 +295,8 @@ cat > dist/config.json <<JSON
   "updateCheck": $UPDATE_CHECK,
   "mcpUrl": "$MCP_CONFIG_URL",
   "workspaces": $WORKSPACES_ON,
-  "billingUrl": "$DEPLOYED_BILLING_URL"
+  "billingUrl": "$DEPLOYED_BILLING_URL",
+  "termsUrl": "$DEPLOYED_TERMS_URL"
 }
 JSON
 # check before uploading anything, so a broken checkout can't leave a half-uploaded site

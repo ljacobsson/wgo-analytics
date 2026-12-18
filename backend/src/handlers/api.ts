@@ -90,7 +90,10 @@ async function route(method: string, parts: string[], q: Q, email: string, event
   if (resource === 'workspaces') {
     const wid = pid, [target] = rest;
     if (!wid && method === 'GET') return WS.listWorkspaces(email);
-    if (!wid && method === 'POST') return WS.createWorkspace(email, WS.workspaceName(jsonBody<{ name?: unknown }>(event).name));
+    if (!wid && method === 'POST') {
+      const body = jsonBody<{ name?: unknown; acceptTerms?: unknown }>(event);
+      return WS.createWorkspace(email, WS.workspaceName(body.name), body.acceptTerms === true);
+    }
     if (wid && !sub && method === 'GET') return WS.getWorkspace(email, wid);
     if (wid && !sub && method === 'PATCH') return WS.renameWorkspace(email, wid, WS.workspaceName(jsonBody<{ name?: unknown }>(event).name));
     if (wid && !sub && method === 'DELETE') { await WS.deleteWorkspace(email, wid); return { ok: true }; }

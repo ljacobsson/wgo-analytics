@@ -44,7 +44,7 @@ const putWorkspace = (m: Me | undefined, w: Workspace): Me | undefined =>
 export function useCreateWorkspace() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (name: string) => api<Workspace>('/api/workspaces', { method: 'POST', body: { name } }),
+    mutationFn: ({ name, acceptTerms }: { name: string; acceptTerms?: boolean }) => api<Workspace>('/api/workspaces', { method: 'POST', body: { name, acceptTerms } }),
     onSuccess: (w) => qc.setQueryData<Me>(keys.me, (m) => putWorkspace(m, w)),
   });
 }

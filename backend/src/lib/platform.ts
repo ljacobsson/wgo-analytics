@@ -23,6 +23,7 @@ function requireOn(): void {
 interface Row {
   id: string; name: string; created_at: Date; created_by: string; limits: WorkspaceLimits | null;
   usage: Parameters<typeof usageOf>[1]; paused_reason: string | null; billing: Partial<WorkspaceBilling> | null;
+  terms_url: string | null; terms_accepted_at: Date | null;
 }
 
 const billingOf = (b: Partial<WorkspaceBilling> | null): WorkspaceBilling | null =>
@@ -42,11 +43,12 @@ async function toPlatform(rows: Row[]): Promise<PlatformWorkspace[]> {
       owners: mine.filter((m) => m.role === 'owner').map((m) => m.email), members: mine.length,
       limits: r.limits, effectiveLimits: r.limits ?? defaults, usage: await usageOf(r.id, r.usage),
       pausedReason: r.paused_reason, billing: billingOf(r.billing),
+      terms: r.terms_url && r.terms_accepted_at ? { url: r.terms_url, acceptedAt: r.terms_accepted_at.toISOString() } : null,
     };
   }));
 }
 
-const COLS = 'id, name, created_at, created_by, limits, usage, paused_reason, billing';
+const COLS = 'id, name, created_at, created_by, limits, usage, paused_reason, billing, terms_url, terms_accepted_at';
 
 export async function listPlatformWorkspaces(): Promise<PlatformWorkspace[]> {
   requireOn();

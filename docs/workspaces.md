@@ -37,6 +37,7 @@ WORKSPACES=true ADMIN_EMAILS=ops@example.com EMAIL_FROM=wgo@example.com ./script
 | `AdminEmails` | `ADMIN_EMAILS` | The platform's admins. Required when the mode is on |
 | `EmailFrom` | `EMAIL_FROM` | Optional. The SES sender for invites and limit warnings |
 | `BillingUrl` | `BILLING_URL` | Optional. The page that "Plan and billing" opens for workspace owners |
+| `TermsUrl` | `TERMS_URL` | Optional. Terms of service that creating a workspace requires agreeing to (see [Terms of service](#terms-of-service)) |
 
 **Switching an existing install.** The schema migration runs again and moves each existing project into a
 workspace:
@@ -137,3 +138,15 @@ through the platform API. A typical setup:
    `billing.status` the owners should see.
 5. **Deleted workspaces.** Listen for `Workspace Deleted` and cancel the workspace's subscription.
 6. **The free plan.** Push your free plan's limits with `PUT /platform/defaults`, so new workspaces start on it.
+
+## Terms of service
+
+To have people agree to your terms when they create a workspace, deploy with `TermsUrl` set to the terms' address.
+- **Creating a workspace.** The welcome page then has an "I agree to the terms of service" checkbox that links to it.
+  `POST /api/workspaces` refuses to create a workspace without `acceptTerms: true`. This covers every way of signing
+  up, including "Continue with Google", because a new account can't add projects until it has a workspace.
+- **The record.** The workspace stores the URL and when its creator (`createdBy`) agreed. The platform API returns it
+  as `terms: {url, acceptedAt}` on each workspace, or `null` when no terms were asked for.
+- **Joining.** People who join a workspace through an invite are not asked: the workspace's creator agreed for it.
+- **Changes.** Workspaces created before `TermsUrl` was set, or before the URL changed, keep their old record. WGO
+  doesn't ask again. If your new terms need new agreement, collect it yourself, for example at checkout.

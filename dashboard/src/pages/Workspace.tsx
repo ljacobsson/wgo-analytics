@@ -6,6 +6,7 @@ import {
   useAnswerInvite, useCreateWorkspace, useDeleteWorkspace, useDeleteWorkspaceKey, useInviteToWorkspace, useRemoveWorkspaceMember,
   useRenameWorkspace, useRevokeInvite, useSaveWorkspaceKey, useSaveWorkspaceModel, useSetMemberRole, useWorkspaceAi, useWorkspaceMembers,
 } from '../api/workspaces';
+import { getConfig } from '../api/config';
 import { useFeatures, useMe } from '../api/hooks';
 import { signOut } from '../auth/cognito';
 import { cn, fmtNum, relTime } from '../lib/format';
@@ -85,13 +86,18 @@ export function InvitesCard({ invites }: { invites: WorkspaceInvite[] }) {
   );
 }
 
-/** Someone without a workspace: join one they're invited to, or create their own. */
+const termsUrl = () => { try { return getConfig().termsUrl || undefined; } catch { return undefined; } };
+
+/** Someone without a workspace: join one they're invited to, or create their own (agreeing to the terms, if any). */
 export function WelcomePage({ email }: { email: string }) {
   const me = useMe();
   const invites = me.data?.invites ?? [];
   const another = !!me.data?.workspaces?.length;
   const create = useCreateWorkspace();
   const [name, setName] = useState(() => `${email.split('@')[0]}’s workspace`);
+  const terms = termsUrl();
+  const [agreed, setAgreed] = useState(false);
+  const ready = !!name.trim() && (!terms || agreed);
   return (
     <Frame email={email} back={another ? <a href="#/projects" className="flex items-center gap-1.5 text-[12.5px] text-muted hover:text-fg"><ArrowLeft size={14} />All projects</a> : undefined}>
       <div className="mx-auto max-w-[640px] space-y-6 py-8">
@@ -104,9 +110,17 @@ export function WelcomePage({ email }: { email: string }) {
         <InvitesCard invites={invites} />
         <Card>
           <CardHeader title="Create a workspace" sub="You become its owner." />
-          <form className="flex gap-3 px-4 pb-4" onSubmit={(e) => { e.preventDefault(); if (name.trim()) create.mutate(name.trim(), { onSuccess: () => navigate('/new', true) }); }}>
-            <input className="field" value={name} onChange={(e) => setName(e.target.value)} placeholder="Acme" maxLength={100} />
-            <Button variant="primary" disabled={!name.trim() || create.isPending}>{create.isPending ? 'Creating…' : 'Create workspace'}</Button>
+          <form className="space-y-3 px-4 pb-4" onSubmit={(e) => { e.preventDefault(); if (ready) create.mutate({ name: name.trim(), acceptTerms: !!terms && agreed }, { onSuccess: () => navigate('/new', true) }); }}>
+            <div className="flex gap-3">
+              <input className="field" value={name} onChange={(e) => setName(e.target.value)} placeholder="Acme" maxLength={100} />
+              <Button variant="primary" disabled={!ready || create.isPending}>{create.isPending ? 'Creating…' : 'Create workspace'}</Button>
+            </div>
+            {terms && (
+              <label className="flex items-start gap-2.5 text-[13px] text-muted">
+                <input type="checkbox" className="mt-0.5" checked={agreed} onChange={(e) => setAgreed(e.target.checked)} />
+                <span>I agree to the <a className="text-accent hover:underline" href={terms} target="_blank" rel="noreferrer">terms of service</a>, for myself or for the company I create this workspace for.</span>
+              </label>
+            )}
           </form>
           {create.isError && <p className="px-4 pb-4 text-[13px] text-bad">{(create.error as Error).message}</p>}
         </Card>

@@ -164,6 +164,31 @@ d('workspaces (PostgreSQL)', async () => {
     expect((await call('POST', '/api/projects', OWNER, { name: 'y' })).body.error).toMatch(/Pick the workspace/);
   });
 
+  it('asks a new workspace\'s creator to agree to the terms (TERMS_URL), and keeps the record', async () => {
+    const who = 'terms@example.com';
+    const { getPlatformWorkspace } = await import('../src/lib/platform');
+    // no terms asked for: nothing recorded
+    const plain = await call('POST', '/api/workspaces', who, { name: 'No terms' });
+    expect((await getPlatformWorkspace(plain.body.id)).terms).toBeNull();
+    process.env.TERMS_URL = 'https://example.com/terms/';
+    try {
+      for (const acceptTerms of [undefined, false, 'yes']) {
+        const r = await call('POST', '/api/workspaces', who, { name: 'Refused', acceptTerms });
+        expect(r.status).toBe(400);
+        expect(r.body.error).toMatch(/Agree to the terms/);
+      }
+      const before = Date.now();
+      const r = await call('POST', '/api/workspaces', who, { name: 'Agreed', acceptTerms: true });
+      expect(r.status).toBe(200);
+      const pw = await getPlatformWorkspace(r.body.id);
+      expect(pw).toMatchObject({ createdBy: who, terms: { url: 'https://example.com/terms/' } });
+      expect(Date.parse(pw.terms!.acceptedAt)).toBeGreaterThanOrEqual(before - 1000);
+      expect((await WS.listWorkspaces(who)).map((w) => w.name)).toEqual(['No terms', 'Agreed']);
+    } finally {
+      delete process.env.TERMS_URL;
+    }
+  });
+
   it('has no admins without ADMIN_EMAILS (the oldest project is a customer\'s)', async () => {
     expect(await isAdmin(OWNER)).toBe(false);
     process.env.ADMIN_EMAILS = 'ops@example.com';

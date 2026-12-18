@@ -74,12 +74,18 @@ export async function getWorkspace(email: string, wid: string): Promise<Workspac
   return (await toWorkspaces([{ ...r, role }]))[0];
 }
 
-/** A new workspace with the caller as its owner. */
-export async function createWorkspace(email: string, name: string): Promise<Workspace> {
+/**
+ * A new workspace with the caller as its owner. With TERMS_URL set (TermsUrl), the caller must agree to those terms
+ * (`acceptTerms`); the workspace keeps which terms and when, so there is a record of it.
+ */
+export async function createWorkspace(email: string, name: string, acceptTerms = false): Promise<Workspace> {
   requireOn();
+  const terms = process.env.TERMS_URL || null;
+  if (terms && !acceptTerms) throw new HttpError(400, 'Agree to the terms of service to create a workspace');
   const id = randomUUID();
   // DSQL: separate statements; each runs in its own implicit transaction
-  await query('INSERT INTO workspaces (id, name, created_by) VALUES ($1, $2, $3)', [id, name, email]);
+  await query('INSERT INTO workspaces (id, name, created_by, terms_url, terms_accepted_at) VALUES ($1, $2, $3, $4, $5)',
+    [id, name, email, terms, terms ? new Date() : null]);
   await query(`INSERT INTO workspace_members (workspace_id, email, role) VALUES ($1, $2, 'owner')`, [id, email]);
   await emitPlatformEvent({ type: 'Workspace Created', detail: { workspaceId: id, name, owner: email } });
   return getWorkspace(email, id);
