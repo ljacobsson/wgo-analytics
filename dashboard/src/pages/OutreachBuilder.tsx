@@ -28,6 +28,18 @@ function Change({ cur, prev }: { cur: number; prev: number }) {
 }
 const rising = (p: OutreachPageInfo) => (p.viewsPrev ? (p.views - p.viewsPrev) / p.viewsPrev : p.views ? 1 : 0);
 
+/** "/new-page" or "https://site/new-page" → "/new-page"; null when it isn't a path on the site. */
+function typedPath(text: string, origin: string | null): string | null {
+  const t = text.trim();
+  if (t.startsWith('/')) return t.length > 1 && t.length <= 500 && !/\s/.test(t) ? t : null;
+  if (!/^https?:\/\//i.test(t)) return null;
+  try {
+    const u = new URL(t);
+    if (origin && u.host !== new URL(origin).host) return null;
+    return u.pathname + u.search;
+  } catch { return null; }
+}
+
 /** The post builder: pick pages, a goal and notes; get angles; write posts for one. */
 export function Builder({ setup, onPosts }: { setup: OutreachSetup; onPosts: () => void }) {
   const { project } = useProject();
@@ -62,6 +74,10 @@ export function Builder({ setup, onPosts }: { setup: OutreachSetup; onPosts: () 
     return [...l].sort((a, b) => by(b) - by(a));
   }, [pages.data, filter, sort]);
   const shown = showAll || filter ? list : list.slice(0, 15);
+  // a page the list doesn't have yet (new, no visits, not crawled): typed as a path or a URL on the site
+  const known = useMemo(() => new Set((pages.data?.pages ?? []).map((p) => p.path)), [pages.data]);
+  const typed = typedPath(filter, pages.data?.origin ?? null);
+  const extra = [...picked.filter((p) => !known.has(p)), ...(typed && !known.has(typed) && !picked.includes(typed) ? [typed] : [])];
 
   const channelIds = usable.map((c) => c.id).filter((id) => !skip.includes(id));
   const brief = { paths: picked, goal, notes: notes.trim(), channelIds, language };
@@ -90,13 +106,30 @@ export function Builder({ setup, onPosts }: { setup: OutreachSetup; onPosts: () 
             <div className="flex items-center gap-2">
               <div className="relative">
                 <Search size={13} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-faint" />
-                <input className="field !w-52 !py-1 pl-7 text-[12.5px]" placeholder="Find a page" value={filter} onChange={(e) => setFilter(e.target.value)} />
+                <input className="field !w-52 !py-1 pl-7 text-[12.5px]" placeholder="Find a page, or type /path" value={filter} onChange={(e) => setFilter(e.target.value)} />
               </div>
               <Segmented value={sort} onChange={setSort} options={[{ value: 'views', label: 'Most viewed' }, { value: 'rising', label: 'Rising' }, { value: 'search', label: 'Search' }]} />
             </div>)} />
+        {pages.data && extra.length > 0 && (
+          <div className="divide-y divide-line/60 border-t border-line">
+            {extra.map((path) => {
+              const on = picked.includes(path);
+              const full = !on && picked.length >= MAX_PICK;
+              return (
+                <label key={path} className={cn('flex items-center gap-x-4 px-4 py-2 text-[12.5px]', full ? 'opacity-50' : 'cursor-pointer hover:bg-[var(--hl)]', on && 'bg-accent/8')}>
+                  <input type="checkbox" checked={on} disabled={full} onChange={() => toggle(path)} className="w-6 shrink-0" />
+                  <span className="min-w-0">
+                    <span className="block truncate font-medium text-[13px]">{path}</span>
+                    <span className="block text-[11.5px] text-faint">No visits, search data or crawl for it yet: say what the page is about in the notes.</span>
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+        )}
         {pages.isError ? <div className="px-4 pb-4"><ErrorState error={pages.error} retry={() => void pages.refetch()} /></div>
           : !pages.data ? <SkeletonRows n={6} h="h-12" />
-            : list.length === 0 ? <p className="px-4 pb-4 text-[12.5px] text-muted">{filter ? 'No page matches.' : 'No pages yet: they show up once the site has traffic, Search Console data or a site crawl.'}</p>
+            : list.length === 0 ? (extra.length ? null : <p className="px-4 pb-4 text-[12.5px] text-muted">{filter ? 'No page matches. Type a path that starts with /, or the page’s URL, to use a new page.' : 'No pages yet: they show up once the site has traffic, Search Console data or a site crawl. Type a path that starts with / to use a page anyway.'}</p>)
               : (
                 <>
                   <div className="grid grid-cols-[24px_minmax(0,1fr)_120px_110px_170px] items-center gap-x-4 border-y border-line px-4 py-1.5 text-[11.5px] text-faint">
