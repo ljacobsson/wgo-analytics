@@ -32,6 +32,9 @@ import * as TOPO from '../topology';
 import * as LLM from '../llm';
 import { HttpError } from '../http';
 import * as P from '../projects';
+import { workspacesOn } from '../tenancy';
+import { workspacesWhere } from '../workspaceAccess';
+import { FULL_ACCESS, type McpAccess } from './access';
 import { BEHAVIOR_ACTIONS, findRecordings } from '../recordingSearch';
 import * as U from '../uptime';
 import * as LH from '../lighthouse';
@@ -643,11 +646,15 @@ export function installInfo(project: Project, ingestOrigin: string, origin?: str
   };
 }
 
+/** A project this assistant wasn't approved for: the same 404 as a project the person isn't a member of. */
+const notApproved = () => new HttpError(404, 'Project not found (or not in a workspace this assistant may use: approve it again to add workspaces)');
+
 /**
  * A fresh server for one request, acting as `email`. `origin`: the dashboard's, for links to its pages.
- * `ingestOrigin`: where the SDK is served and data is sent, for install snippets.
+ * `ingestOrigin`: where the SDK is served and data is sent, for install snippets. `access`: what the person approved
+ * this assistant for (consent page), on top of their own membership.
  */
-export function buildMcpServer(email: string, origin?: string, ingestOrigin?: string): McpServer {
+export function buildMcpServer(email: string, origin?: string, ingestOrigin?: string, access: McpAccess = FULL_ACCESS): McpServer {
   const server = new McpServer({ name: 'wgo', title: 'WGO analytics', version: '1.0.0' }, { instructions: INSTRUCTIONS });
 
   /** Registers a tool (read-only unless `hints` say otherwise) whose handler runs after the project membership check. */
@@ -663,6 +670,7 @@ export function buildMcpServer(email: string, origin?: string, ingestOrigin?: st
     server.registerTool(name, { title, description, inputSchema, annotations: { title, ...hints } }, (async (args: { projectId: string }) => {
       try {
         const project = await P.getProject(email, args.projectId); // 404 unless the user is a member
+        if (!(await access.project(project.id))) throw notApproved();
         console.log(JSON.stringify({ msg: 'mcp tool', tool: name, projectId: project.id })); // which tools clients call (no arguments: they can hold user text)
         return ok(await run(project.id, args as unknown as z.infer<z.ZodObject<S>>));
       } catch (err) {
@@ -681,8 +689,14 @@ export function buildMcpServer(email: string, origin?: string, ingestOrigin?: st
     },
     async () => {
       try {
-        const projects = await P.listProjects(email);
-        return ok({ email, projects: projects.map(({ id, name, role, writeKey, createdAt }) => ({ id, name, role, writeKey, createdAt })) });
+        const all = await P.listProjects(email);
+        const allowed = await Promise.all(all.map((p) => access.project(p.id)));
+        const projects = all.filter((_, i) => allowed[i]);
+        const hidden = all.length - projects.length;
+        return ok({
+          email, projects: projects.map(({ id, name, role, writeKey, createdAt }) => ({ id, name, role, writeKey, createdAt })),
+          ...(hidden ? { note: `${hidden} more project${hidden === 1 ? ' is' : 's are'} in workspaces this assistant wasn't approved for, or that have MCP turned off` } : {}),
+        });
       } catch (err) {
         return fail(err);
       }
@@ -709,7 +723,16 @@ export function buildMcpServer(email: string, origin?: string, ingestOrigin?: st
       try {
         const trimmed = name.trim();
         if (!trimmed) throw new HttpError(400, 'Project name must be 1-100 characters');
-        return ok(install(await P.createProject(email, trimmed, workspaceId)));
+        let wid: string | null = workspaceId ?? null;
+        if (workspacesOn() && !wid) {
+          // the one workspace you administer that this assistant may use (P.createProject's rule, within the approval)
+          const mine = await workspacesWhere(email, 'admin');
+          const usable = (await Promise.all(mine.map(async (w) => ((await access.workspace(w)) ? w : null)))).filter((w): w is string => !!w);
+          if (usable.length !== 1) throw new HttpError(400, usable.length ? 'Pick the workspace for the new project' : 'This assistant may not create projects in any workspace you administer');
+          wid = usable[0];
+        }
+        if (!(await access.workspace(workspacesOn() ? wid : null))) throw new HttpError(403, 'This assistant wasn\'t approved for that workspace, or MCP is turned off for it');
+        return ok(install(await P.createProject(email, trimmed, wid ?? undefined)));
       } catch (err) {
         return fail(err);
       }

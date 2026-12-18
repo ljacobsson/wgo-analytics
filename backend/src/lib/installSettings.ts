@@ -1,5 +1,6 @@
 import { CreateSecretCommand, DeleteSecretCommand, GetSecretValueCommand, PutSecretValueCommand, ResourceNotFoundException, SecretsManagerClient } from '@aws-sdk/client-secrets-manager';
 import { query } from './db';
+import { workspacesOn } from './tenancy';
 
 /**
  * Settings for the whole install that admins change in the dashboard instead of at deploy time (install_settings, one
@@ -9,7 +10,8 @@ import { query } from './db';
  */
 
 export type SettingKey = 'fix_agent' | 'site_review' | 'mcp' | 'slack_app' | 'google_app' | 'ai_search' | 'workspace_defaults';
-export interface McpSetting { enabled: boolean; userPoolId?: string; scopes?: string[] }
+// chosen: an admin set `enabled` (the switch on the MCP page); otherwise it is the default, which a deploy may change
+export interface McpSetting { enabled: boolean; userPoolId?: string; scopes?: string[]; chosen?: boolean }
 export interface SlackAppSetting { clientId: string }
 
 const TTL_MS = 30_000;
@@ -40,12 +42,20 @@ export const forgetSettings = () => cache.clear();
 // ---------------------------------------------------------------- switches
 
 /**
+ * The AI switches (GitHub Agent, Site reviews, AI search) are off by default because they run on the install's own
+ * Bedrock or API keys. In Workspaces mode each workspace pays with its own keys and its limits decide what it may
+ * use, so they are on until an admin turns them off.
+ */
+const aiDefault = (): boolean => workspacesOn();
+
+/**
  * Whether the GitHub Agent is on. Installs that used it before it had a switch (a GitHub App, or a project with it
  * on) count as on until an admin decides.
  */
 export async function fixAgentOn(): Promise<boolean> {
   const s = await getSetting<{ enabled: boolean }>('fix_agent');
   if (s) return s.enabled === true;
+  if (aiDefault()) return true;
   const hit = cache.get('fix_agent:legacy');
   if (hit && hit.exp > Date.now()) return hit.value as boolean;
   const [used] = await query(`SELECT 1 FROM github_app WHERE id = 'app' AND app_id IS NOT NULL UNION ALL SELECT 1 FROM fix_settings WHERE enabled LIMIT 1`);
@@ -53,14 +63,19 @@ export async function fixAgentOn(): Promise<boolean> {
   return !!used;
 }
 
-/** Whether Site reviews are on (off until an admin turns them on; they run on the GitHub Agent's model settings). */
+/**
+ * Whether Site reviews are on (they run on the GitHub Agent's model settings). Off until an admin turns them on, except
+ * in Workspaces mode (aiDefault).
+ */
 export async function siteReviewOn(): Promise<boolean> {
-  return (await getSetting<{ enabled: boolean }>('site_review'))?.enabled === true;
+  const s = await getSetting<{ enabled: boolean }>('site_review');
+  return s ? s.enabled === true : aiDefault();
 }
 
-/** Whether AI search monitoring is on (off until an admin turns it on on the AI search page). */
+/** Whether AI search monitoring is on. Off until an admin turns it on on the AI search page, except in Workspaces mode. */
 export async function aiSearchOn(): Promise<boolean> {
-  return (await getSetting<{ enabled: boolean }>('ai_search'))?.enabled === true;
+  const s = await getSetting<{ enabled: boolean }>('ai_search');
+  return s ? s.enabled === true : aiDefault();
 }
 
 /** Whether MCP is on (the McpAuth custom resource writes the setting on every deploy, so it exists once deployed). */
@@ -73,11 +88,12 @@ export async function mcpOn(): Promise<boolean> {
 let sm: SecretsManagerClient | undefined;
 const secretId = (name: string) => (process.env.SECRET_PREFIX ? `${process.env.SECRET_PREFIX}/${name}` : null);
 
-export async function getSecret(name: string): Promise<string | null> {
+/** `fresh`: skip the 5-minute cache (a secret that was just replaced). */
+export async function getSecret(name: string, fresh = false): Promise<string | null> {
   const id = secretId(name);
   if (!id) return (await getSetting<{ v: string }>(`secret:${name}`))?.v ?? null;
   const hit = cache.get(`secret:${name}`);
-  if (hit && hit.exp > Date.now()) return hit.value as string | null;
+  if (!fresh && hit && hit.exp > Date.now()) return hit.value as string | null;
   sm ??= new SecretsManagerClient({});
   let v: string | null = null;
   try {

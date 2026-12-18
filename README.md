@@ -550,8 +550,8 @@ change them later by re-running the deploy.
 | `UPDATE_CHECK` | `true` | The dashboard checks GitHub every few hours and shows a dismissable note with the update command when `main` has commits newer than your install. The request goes from the signed-in user's browser to `api.github.com`; `false` turns it off |
 | `PARAMS` | none | Extra raw `sam deploy --parameter-overrides` |
 
-MCP, the GitHub Agent, AI search and one Slack app for every project aren't deploy settings: admins turn them on in the
-dashboard, on the AI assistants (MCP), GitHub Agent, AI search (**Setup** tab) and Triggers pages. The stack name must be at most 42 characters
+MCP, the GitHub Agent, AI search and one Slack app for every project aren't deploy settings: admins turn them on (MCP:
+off) in the dashboard, on the AI assistants (MCP), GitHub Agent, AI search (**Setup** tab) and Triggers pages. The stack name must be at most 42 characters
 (the GitHub Agent's function is named after it).
 
 **Custom domain.** With `CUSTOM_DOMAIN=wgo.example.com`:
@@ -854,10 +854,10 @@ WGO is a remote [MCP](https://modelcontextprotocol.io) server:
 claude mcp add --transport http wgo https://wgo.example.com/mcp
 ```
 
-An admin turns it on first, with the switch on the dashboard's **AI assistants (MCP)** page (new installs start
-with it off; installs from before the switch keep what they had). There is no key to copy. The client registers
-itself, opens a browser, and you sign in with your WGO account.
-It then sees exactly the projects you're a member of. The tools are:
+It's on unless an admin turned it off with the switch on the dashboard's **AI assistants (MCP)** page. There is no
+key to copy. The client registers itself and opens a browser. WGO shows which assistant it is and where the sign-in
+goes back to, you approve it, and you sign in with your WGO account. It then sees the projects you're a member of
+(in [Workspaces mode](docs/workspaces.md), only in the workspaces you approved it for). The tools are:
 - **Setup:** `create_project` creates a project you own and returns its script tag with the new write key filled in, so an assistant can add it to your site's `<head>` in one go. `get_install_snippet` returns the same for an existing project.
 - **Source maps:** `upload_sourcemaps` hands out upload URLs for a build's source maps, so stacks show the original code.
 - **Product analytics:** `list_projects`, `get_overview`, `top_clicks`, `top_pages`, `goal_conversions`, `goal_funnel`, `get_retention`, `user_flows`, `list_frustration`, `list_errors`, `list_failed_requests`, `explain_change`, `list_releases`, `breakdown`, `get_ai_traffic`, `web_vitals`, `visitor_locations`, `search_events`, `find_recordings`
@@ -881,21 +881,21 @@ The tools that change anything only do what the caller could also do in the dash
 
 Use the dashboard's host (the `McpUrl` stack output). The raw API Gateway URL has no OAuth resource of its own.
 
-**How auth works.** Authorization uses Cognito's MCP auth features:
-- **Discovery.** `/mcp` answers unauthenticated calls with a `401` pointing at `/.well-known/oauth-protected-resource/mcp` (RFC 9728). That document names the authorization server, and `/.well-known/oauth-authorization-server` describes Cognito's endpoints.
-- **Registration.** The client registers through Cognito's open [dynamic client registration](https://docs.aws.amazon.com/cognito/latest/developerguide/cognito-user-pools-dynamic-client-registration.html) (`/oauth2/register`).
-- **Sign-in.** The user signs in on Cognito managed login with PKCE.
+**How auth works.** Cognito issues the tokens. WGO sits in front of it where Cognito has no safeguards of its own:
+- **Discovery.** `/mcp` answers unauthenticated calls with a `401` pointing at `/.well-known/oauth-protected-resource/mcp` (RFC 9728). That document names the authorization server, and `/.well-known/oauth-authorization-server` describes its endpoints.
+- **Registration.** The client registers at `/mcp/register` (RFC 7591). Cognito's open [dynamic client registration](https://docs.aws.amazon.com/cognito/latest/developerguide/cognito-user-pools-dynamic-client-registration.html) is off. WGO registers the client with Cognito, using an initial access token that only it can get, from a private *registrar* app client (its secret is in Secrets Manager as `<stack>/mcp-registrar`). Before that, WGO checks the redirect URIs: `https`, `http` only on localhost, or an app's own scheme. It also allows 20 registrations per IP address and 300 in total per hour. After registration, the new client may only sign in through the OAuth flow.
+- **Consent.** The authorization endpoint is `/mcp/authorize`, which opens the dashboard's consent page. It names the client and the host the sign-in goes back to, and says that it acts as you. In Workspaces mode you also pick the workspaces it may use. Only after you approve it does the browser go on to Cognito managed login (with PKCE). If you approved it before, the page continues straight away.
 - **Binding.** The client asks for a token bound to the MCP URL with an RFC 8707 resource indicator. A Cognito resource server whose identifier is the MCP URL gives that token `aud` = the MCP URL and the scope `<MCP URL>/read`. The MCP function rejects tokens for any other audience or without that scope, then looks up the user's email in Cognito. The email allowlist applies here too.
+- **Approval on every request.** The token's user must have approved the token's client. Otherwise `/mcp` answers `401 invalid_token`, and the client signs in again through the consent page. A phishing link straight to Cognito's sign-in for a client you never approved therefore gets its sender nothing.
 
 This needs the Cognito Essentials tier (set on the pool) and a managed login domain (created by the stack).
 
-**Open registration.** Anyone who can reach the user pool can register an OAuth client and send your users to
-its sign-in link. That is how MCP clients connect without setup, but it's also a phishing surface: a malicious
-client that tricks a signed-in user gets read access to that user's projects. That's why MCP is off until an admin
-turns it on with the switch on the **AI assistants (MCP)** page, which also turns registration off again. Only the
-small MCP auth function may change the user pool; the API just asks it to. Cognito's guidance is to attach an AWS WAF rate-based rule to the user pool for `/oauth2/register`.
-Registered clients are not cleaned up automatically. List them with
-`aws cognito-idp list-user-pool-clients` and delete the stale ones.
+**Turning it off and disconnecting.**
+- **For the whole install:** the switch on the **AI assistants (MCP)** page turns registration off and cuts every assistant off at once.
+- **For one workspace** (Workspaces mode): its owners and admins have their own switch, and its plan can leave `mcp` out.
+- **For one assistant:** **Connected apps**, on the same page, lists the assistants you approved, and you can disconnect each one there. Workspace owners and admins can also remove anyone's access to their workspace. Revoking takes effect within a minute. When nobody's approval of a client is left, WGO deletes the client from the user pool, which also ends its refresh tokens.
+
+Every day, registered clients that nobody approved are deleted: after a day, or after two weeks for clients registered before WGO did the registering. Approving an assistant is still a decision people make, so the consent page tells them to approve only an assistant they're connecting themselves, right then. Only the small MCP auth function may change the user pool; the API and the MCP server ask it to.
 
 ### Command line (`wgo`)
 

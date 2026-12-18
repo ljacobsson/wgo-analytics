@@ -1602,4 +1602,38 @@ export const SCHEMA_STATEMENTS: string[] = [
      last_seen timestamptz NOT NULL,
      PRIMARY KEY (project_id, name)
    )`,
+  // MCP (lib/mcpGrants.ts). The OAuth clients AI assistants registered in the Cognito user pool through /mcp/register
+  // (source 'wgo': name and redirect URIs from the registration) or before WGO did the registering (source 'legacy':
+  // filled in when first seen; created_at is then when WGO first saw it). Unapproved ones are deleted after a while.
+  `CREATE TABLE IF NOT EXISTS mcp_clients (
+     client_id text PRIMARY KEY,
+     name text,
+     redirect_uris jsonb,
+     source text NOT NULL,
+     created_at timestamptz NOT NULL DEFAULT now()
+   )`,
+  // a person's approval of one assistant (consent page): which workspaces it may read (Workspaces mode) or all their
+  // projects (all_projects). MCP requests without one get 401, which sends the assistant through the consent page.
+  `CREATE TABLE IF NOT EXISTS mcp_grants (
+     client_id text NOT NULL,
+     email text NOT NULL,
+     workspace_ids jsonb NOT NULL,
+     all_projects boolean NOT NULL,
+     client_name text,
+     redirect_uri text NOT NULL,
+     created_at timestamptz NOT NULL DEFAULT now(),
+     updated_at timestamptz NOT NULL DEFAULT now(),
+     last_used_at timestamptz,
+     PRIMARY KEY (client_id, email)
+   )`,
+  `CREATE INDEX ASYNC IF NOT EXISTS mcp_grants_email_idx ON mcp_grants (email)`,
+  // registrations per source IP ('*': all of them) per hour, to rate-limit /mcp/register
+  `CREATE TABLE IF NOT EXISTS mcp_registrations (
+     ip text NOT NULL,
+     hour timestamptz NOT NULL,
+     n int NOT NULL,
+     PRIMARY KEY (ip, hour)
+   )`,
+  // a workspace's MCP switch (owners and admins): null or true = on, false = off
+  `ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS mcp_enabled boolean`,
 ];

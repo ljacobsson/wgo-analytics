@@ -12,7 +12,7 @@ import { Button, Card, CardHeader, Drawer, EmptyState, ErrorState, Field, Skelet
  */
 
 const FEATURE_LABEL: Record<WorkspaceFeature, string> = {
-  fixAgent: 'GitHub Agent', siteReview: 'Site reviews', aiSearch: 'AI search', googleAds: 'Google Ads', outreach: 'Outreach', recordings: 'Session recordings',
+  fixAgent: 'GitHub Agent', siteReview: 'Site reviews', aiSearch: 'AI search', googleAds: 'Google Ads', outreach: 'Outreach', recordings: 'Session recordings', mcp: 'AI assistants (MCP)',
 };
 const NUMBERS: Array<[keyof Omit<WorkspaceLimits, 'features'>, string]> = [
   ['monthlySignals', 'Ingestion items per month'], ['projects', 'Projects'], ['seats', 'Seats'], ['retentionDays', 'Longest retention (days)'],

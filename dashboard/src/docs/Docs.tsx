@@ -157,7 +157,6 @@ export function Docs() {
               [<C>ALLOWED_EMAIL_DOMAINS</C>, 'anyone', <>Comma-separated, e.g. <C>example.com,*.example.org</C>. Only these emails can sign up and use the dashboard</>],
               [<C>ALLOW_SELF_SIGNUP</C>, <C>true</C>, <><C>false</C>: only users you create in Cognito can sign in</>],
               [<C>DELETION_PROTECTION</C>, <C>false</C>, 'DSQL cluster deletion protection. Turn it on for production'],
-              [<C>MCP_ENABLED</C>, <C>true</C>, <>The <Doc to="mcp">MCP server</Doc> at <C>/mcp</C>, with Cognito MCP auth (open client registration)</>],
               [<C>MAX_RETENTION_DAYS</C>, <C>400</C>, <>Longest raw-data retention a project owner can choose (the default is 90 days). See <Doc to="cost">Cost awareness</Doc></>],
               [<C>WRITE_BUFFER_SECONDS</C>, <C>30</C>, 'How long incoming data is collected before it is written as one Parquet file (1–300). Shorter means fresher charts, longer means fewer files. The Live page and triggers don\'t wait for it'],
               [<C>CLUSTER_METRICS_PROJECT_ID</C>, 'none', <>Project that receives hourly Aurora DSQL storage and DPU numbers, as metrics and as a <C>wgo.cluster</C> event you can create triggers on</>],
@@ -316,18 +315,19 @@ sam delete --stack-name wgo-certificate --region us-east-1   # only if a certifi
           <Section id="mcp" title="AI assistants (MCP)">
             <P>WGO is a remote <Ext href="https://modelcontextprotocol.io">MCP</Ext> server. Connect Claude, VS Code, Cursor or any other MCP client and ask about traffic, errors, traces and metrics in plain language.</P>
             <Code lang="sh" title="Claude Code" code={`claude mcp add --transport http wgo ${HOST}/mcp`} />
-            <P>There is no key to copy. The client registers itself, opens a browser, and you sign in with your WGO account. It then sees exactly the projects you're a member of, and can do what you could do there in the dashboard: read everything, create projects, name click targets, define goals, surveys, alerts and dashboards, and start the agents and audits. Owner-only actions stay owner-only, and tools that cost model tokens or API credits are only started when you ask. Use the dashboard's host (the <C>McpUrl</C> stack output): the raw API Gateway URL has no OAuth resource of its own.</P>
+            <P>There is no key to copy. The client registers itself and opens a browser. WGO shows which assistant it is and where the sign-in goes back to, you approve it (in Workspaces mode, for the workspaces you pick), and you sign in with your WGO account. It then sees exactly the projects you're a member of there, and can do what you could do there in the dashboard: read everything, create projects, name click targets, define goals, surveys, alerts and dashboards, and start the agents and audits. Owner-only actions stay owner-only, and tools that cost model tokens or API credits are only started when you ask. Use the dashboard's host (the <C>McpUrl</C> stack output): the raw API Gateway URL has no OAuth resource of its own.</P>
             <Table rows={MCP_TOOLS.map((g) => [g.group, <span className="font-mono text-[12.5px]">{g.tools.map(([name]) => name).join(', ')}</span>])} />
             <H3>How sign-in works</H3>
             <List items={[
-              <><B>Discovery.</B> <C>/mcp</C> answers unauthenticated calls with a <C>401</C> pointing at its protected-resource metadata (RFC 9728), which names Cognito as the authorization server.</>,
-              <><B>Registration.</B> The client registers through Cognito's open dynamic client registration.</>,
-              <><B>Sign-in.</B> You sign in on Cognito managed login with PKCE.</>,
+              <><B>Discovery.</B> <C>/mcp</C> answers unauthenticated calls with a <C>401</C> pointing at its protected-resource metadata (RFC 9728).</>,
+              <><B>Registration.</B> The client registers at <C>/mcp/register</C>. Cognito's open registration is off: WGO registers the client with a token only it can get, after checking where the sign-in may go back to (https, http only on localhost, or an app's own scheme) and how many clients registered lately.</>,
+              <><B>Consent.</B> The sign-in starts on WGO's consent page, which names the assistant and the host it sends the sign-in to. Only after you approve it do you sign in on Cognito managed login, with PKCE.</>,
               <><B>Binding.</B> The token is bound to the MCP URL with an RFC 8707 resource indicator. The MCP function rejects tokens for any other audience, and the email allowlist applies here too.</>,
+              <><B>Every request.</B> The token's user must have approved its client. A sign-in link that skips the consent page gets its sender nothing: <C>/mcp</C> answers <C>401</C> and the assistant has to go through the consent page.</>,
             ]} />
-            <Callout tone="warn" title="Open client registration">
-              Anyone who can reach the user pool can register an OAuth client and send your users to its sign-in link. That is how MCP clients connect without setup,
-              but it is also a phishing surface. Set <C>MCP_ENABLED=false</C> if you don't need MCP, and consider an AWS WAF rate-based rule on <C>/oauth2/register</C>.
+            <Callout title="Turning it off">
+              Admins turn MCP off for the whole install on the <B>AI assistants (MCP)</B> page. In Workspaces mode each workspace's owners and admins have their own switch, and a plan can leave <C>mcp</C> out.
+              Under <B>Connected apps</B> on the same page you disconnect the assistants you approved; workspace owners and admins can also remove anyone's access to their workspace.
             </Callout>
           </Section>
 

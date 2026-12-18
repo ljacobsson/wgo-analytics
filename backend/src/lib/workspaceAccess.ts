@@ -49,3 +49,18 @@ export async function workspaceOfProject(pid: string): Promise<string | null> {
   if (ofProject.size > 2000) ofProject.delete(ofProject.keys().next().value!);
   return wid;
 }
+
+const mcpSwitch = new Map<string, { on: boolean; exp: number }>();
+
+/** A workspace's own MCP switch (workspaces.mcp_enabled; null means on), cached for a minute per container. */
+export async function workspaceMcpOn(wid: string): Promise<boolean> {
+  const hit = mcpSwitch.get(wid);
+  if (hit && hit.exp > Date.now()) return hit.on;
+  const [r] = isUuid(wid) ? await query<{ mcp_enabled: boolean | null }>('SELECT mcp_enabled FROM workspaces WHERE id = $1', [wid]) : [];
+  const on = !!r && r.mcp_enabled !== false;
+  mcpSwitch.set(wid, { on, exp: Date.now() + 60_000 });
+  if (mcpSwitch.size > 2000) mcpSwitch.delete(mcpSwitch.keys().next().value!);
+  return on;
+}
+
+export const forgetWorkspaceMcp = (wid?: string) => { if (wid) mcpSwitch.delete(wid); else mcpSwitch.clear(); };

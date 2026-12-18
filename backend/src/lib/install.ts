@@ -46,7 +46,7 @@ export async function setMcp(email: string, enabled: unknown, apiDomain: string,
     }
   } else {
     const cur = await getSetting<McpSetting>('mcp');
-    await setSetting('mcp', { ...(cur ?? {}), enabled }, email);
+    await setSetting('mcp', { ...(cur ?? {}), enabled, chosen: true }, email);
   }
   return getInstall(email, apiDomain, dashboard);
 }

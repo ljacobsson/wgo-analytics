@@ -19,6 +19,14 @@ When Workspaces mode is on:
     the Claude model the workspace picks.
   - AI search uses the workspace's Anthropic, OpenAI and Gemini keys, with the workspace's own monthly budgets.
   - Amazon Bedrock is not used, and the stack's functions get no Bedrock permissions.
+  - So the install's switches for the GitHub Agent, site reviews and AI search are on by default here (a self-hosted
+    install starts with them off). A platform admin can still turn one off for everyone on its page; the workspace's
+    limits decide the rest.
+- **AI assistants (MCP).** Each workspace has its own MCP switch, on by default; its owners and admins turn it off
+  on the AI assistants page. Each person approves each assistant on WGO's consent page and picks the workspaces it
+  may use. An assistant reaches a workspace's projects only while the install's switch and the workspace's switch
+  are on and its plan includes `mcp`. Workspace owners and admins see who approved which assistant for the
+  workspace, and can remove that access.
 - **Limits.** A workspace can have limits: signals per month, projects, seats, the longest raw-data retention, and
   which features it may use. When its signals reach the limit, its projects stop collecting until the next month.
   WGO enforces the limits. Something outside WGO decides what they are (see [Billing](#billing)).
@@ -59,7 +67,7 @@ Each limit is a whole number, or `null` for no limit:
   "projects": 3,
   "seats": 5,
   "retentionDays": 30,
-  "features": { "fixAgent": true, "siteReview": true, "aiSearch": true, "googleAds": false, "outreach": true, "recordings": true }
+  "features": { "fixAgent": true, "siteReview": true, "aiSearch": true, "googleAds": false, "outreach": true, "recordings": true, "mcp": true }
 }
 ```
 
@@ -73,7 +81,8 @@ Each limit is a whole number, or `null` for no limit:
 - **`retentionDays`.** This caps the retention each project can pick. Lowering it shortens the projects that keep
   data longer.
 - **`features`.** `false` turns a feature off for the workspace's projects. A missing feature is allowed. A feature
-  must also be on for the install.
+  must also be on for the install (the AI features are, unless a platform admin turned them off). `mcp` is AI assistants (MCP): without it, no assistant reaches the workspace's
+  projects, whoever approved it.
 
 A workspace has either its own limits or the **default limits**. Platform admins set the default limits on the
 Workspaces page, or through `PUT /platform/defaults`. With no defaults, nothing is limited.

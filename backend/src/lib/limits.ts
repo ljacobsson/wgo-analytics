@@ -7,6 +7,7 @@ import { getSetting, setSetting } from './installSettings';
 import { getJobState, setJobState } from './jobState';
 import { emitPlatformEvent } from './platformEvents';
 import { DEFAULT_RETENTION_DAYS } from './retention';
+import { signalsCountedUntil } from './rollups';
 import { workspacesOn } from './tenancy';
 import { workspaceOfProject } from './workspaceAccess';
 
@@ -27,7 +28,7 @@ const SWEEP_MS = 15 * 60_000;
 const TTL_MS = 60_000;
 
 const FEATURE_LABELS: Record<WorkspaceFeature, string> = {
-  fixAgent: 'The GitHub Agent', siteReview: 'Site reviews', aiSearch: 'AI search', googleAds: 'Google Ads', outreach: 'Outreach', recordings: 'Session recordings',
+  fixAgent: 'The GitHub Agent', siteReview: 'Site reviews', aiSearch: 'AI search', googleAds: 'Google Ads', outreach: 'Outreach', recordings: 'Session recordings', mcp: 'AI assistants (MCP)',
 };
 
 // ---------------------------------------------------------------- what applies
@@ -98,6 +99,7 @@ export function featuresOf(limits: WorkspaceLimits, install: InstallFeatures): R
     googleAds: install.googleAds && allowed('googleAds'),
     outreach: allowed('outreach'),
     recordings: allowed('recordings'),
+    mcp: install.mcp && allowed('mcp'),
   };
 }
 
@@ -154,7 +156,7 @@ export async function workspacePausedReason(pid: string): Promise<string | null>
 
 // ---------------------------------------------------------------- usage
 
-interface StoredUsage { month: string; signals: number; warned: number[]; checkedAt: string }
+interface StoredUsage { month: string; signals: number; warned: number[]; checkedAt: string; until?: string | null }
 
 const monthOf = (t: number) => new Date(t).toISOString().slice(0, 7);
 
@@ -166,7 +168,7 @@ export async function usageOf(wid: string, stored: StoredUsage | null, now = Dat
     seatsUsed(wid),
   ]);
   const current = stored?.month === month ? stored : null;
-  return { month, signals: current?.signals ?? 0, projects: n, seats, checkedAt: current?.checkedAt ?? null };
+  return { month, signals: current?.signals ?? 0, projects: n, seats, checkedAt: current?.checkedAt ?? null, countedUntil: current?.until ?? null };
 }
 
 /** What each project took in since `since`, from the hourly rollups (like lib/costs.ts signalsByDay). */
@@ -199,13 +201,16 @@ export async function sweepUsage(now = Date.now(), force = false): Promise<{ wor
   await setJobState('workspace_usage', new Date(now));
 
   const month = monthOf(now);
-  const [totals, workspaces, projects, defaults] = await Promise.all([
+  const [totals, workspaces, projects, defaults, counted] = await Promise.all([
     signalsByProject(new Date(`${month}-01T00:00:00Z`)),
     query<{ id: string; name: string; limits: WorkspaceLimits | null; usage: StoredUsage | null; paused_reason: string | null }>(
       'SELECT id, name, limits, usage, paused_reason FROM workspaces'),
     query<{ id: string; workspace_id: string }>('SELECT id, workspace_id FROM projects WHERE workspace_id IS NOT NULL'),
     defaultLimits(),
+    signalsCountedUntil(),
   ]);
+  // a new month's first hour isn't counted yet: nothing of this month is
+  const until = counted && monthOf(counted.getTime() - 1) === month ? counted.toISOString() : null;
   const signals = new Map<string, number>();
   for (const p of projects) signals.set(p.workspace_id, (signals.get(p.workspace_id) ?? 0) + (totals.get(p.id) ?? 0));
 
@@ -223,7 +228,7 @@ export async function sweepUsage(now = Date.now(), force = false): Promise<{ wor
       warned.push(pct);
       await warn(w.id, w.name, n, limit, pct, month);
     }
-    const usage: StoredUsage = { month, signals: n, warned, checkedAt: new Date(now).toISOString() };
+    const usage: StoredUsage = { month, signals: n, warned, checkedAt: new Date(now).toISOString(), until };
     await execute('UPDATE workspaces SET usage = $2::jsonb, paused_reason = $3 WHERE id = $1', [w.id, JSON.stringify(usage), reason]);
     if (reason !== w.paused_reason) forgetLimits(w.id);
     if (reason) paused++;

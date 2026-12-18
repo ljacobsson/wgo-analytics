@@ -151,6 +151,19 @@ d('workspace limits (PostgreSQL)', async () => {
     expect((await workspace()).paused_reason).toBe('billing');
   });
 
+  it('says which hour the count reaches', async () => {
+    const { setJobState } = await import('../src/lib/jobState');
+    await setJobState('rollup:signals:2', new Date('2026-12-20T11:00:00Z'));
+    await L.sweepUsage(NOW, true);
+    expect((await call('GET', `/api/workspaces/${wid}`, OWNER)).body.usage)
+      .toMatchObject({ month: '2026-12', countedUntil: '2026-12-20T11:00:00.000Z', checkedAt: new Date(NOW).toISOString() });
+    // the end of December's last hour belongs to December; in January nothing is counted until its first hour is
+    await setJobState('rollup:signals:2', new Date('2027-01-01T00:00:00Z'));
+    await L.sweepUsage(Date.parse('2027-01-01T00:20:00Z'), true);
+    expect((await workspace()).usage).toMatchObject({ until: null });
+    await query(`UPDATE workspaces SET paused_reason = NULL WHERE id = $1`, [wid]);
+  });
+
   it('brings its projects\' retention within a lowered limit', async () => {
     await query('UPDATE projects SET retention_days = NULL WHERE id = $1', [pid]);
     await setLimits({ monthlySignals: null, projects: 3, seats: null, retentionDays: 14, features: {} });

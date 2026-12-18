@@ -4,7 +4,7 @@ import { WORKSPACE_FEATURES } from '../api/contract';
 import { getConfig } from '../api/config';
 import { useFeatures } from '../api/hooks';
 import { useBillingLink, useProjectWorkspace } from '../api/workspaces';
-import { cn, fmtNum, relTime } from '../lib/format';
+import { cn, fmtNum } from '../lib/format';
 import { Button, Card, EmptyState, useToast } from '../ui/kit';
 
 /*
@@ -13,7 +13,7 @@ import { Button, Card, EmptyState, useToast } from '../ui/kit';
  */
 
 export const FEATURE_LABEL: Record<WorkspaceFeature, string> = {
-  fixAgent: 'GitHub Agent', siteReview: 'Site reviews', aiSearch: 'AI search', googleAds: 'Google Ads', outreach: 'Outreach', recordings: 'Session recordings',
+  fixAgent: 'GitHub Agent', siteReview: 'Site reviews', aiSearch: 'AI search', googleAds: 'Google Ads', outreach: 'Outreach', recordings: 'Session recordings', mcp: 'AI assistants (MCP)',
 };
 
 /** What the monthly limit counts (backend lib/limits.ts signalsByProject). Same wording as wgo-saas's plans page. */
@@ -23,6 +23,13 @@ export const INGESTION_ITEM = 'One ingestion item is one pageview, click, scroll
 
 const billingUrl = () => { try { return getConfig().billingUrl; } catch { return undefined; } };
 const UTC = { timeZone: 'UTC' } as const;
+
+/** When the count reaches: "18:00", or "17 Dec, 18:00" before today. */
+const countedTo = (iso: string) => {
+  const d = new Date(iso);
+  const t = d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+  return d.toDateString() === new Date().toDateString() ? t : `${d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}, ${t}`;
+};
 
 /** The first day of the month after `month` (YYYY-MM), when the monthly count starts again. */
 const resetDate = (month: string) => {
@@ -96,7 +103,7 @@ export function WorkspaceUsage({ w }: { w: Workspace }) {
         {limit !== null && <Bar share={share} />}
         <p className="text-[12px] text-faint">
           From every project in the workspace.{limit !== null && ' Collection pauses at the limit until next month.'}
-          {w.usage.checkedAt && ` Counted ${relTime(w.usage.checkedAt)}.`}
+          {w.usage.countedUntil && ` Counted up to ${countedTo(w.usage.countedUntil)}. Each hour is added within about half an hour after it ends.`}
         </p>
         <p className="text-[12px] text-faint">{INGESTION_ITEM}</p>
       </Card>

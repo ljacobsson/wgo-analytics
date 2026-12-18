@@ -2,8 +2,10 @@ import type { APIGatewayProxyEventV2 } from 'aws-lambda';
 import { OAuthError, OAuthErrorCode, type AuthInfo } from '@modelcontextprotocol/server';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { mcpFetch, readScope, type McpAuthConfig } from '../src/lib/mcp/http';
+import { FULL_ACCESS } from '../src/lib/mcp/access';
+import { redirectMatches, redirectUriProblem } from '../src/lib/mcp/redirects';
 import { fixRunBody, scriptSnippet, windowParams } from '../src/lib/mcp/tools';
-import { dcrConfig, updateRequest } from '../src/handlers/mcpauth';
+import { dcrConfig, deployedEnabled, lockRequest, REGISTER_SCOPE, staleClients, updateRequest } from '../src/handlers/mcpauth';
 
 // whether admins turned MCP on (install_settings, a database read in the real handler)
 const mcp = { on: true };
@@ -12,6 +14,11 @@ vi.mock('../src/lib/installSettings', async (orig) => ({ ...(await orig<typeof i
 const ORIGIN = 'https://wgo.example.com';
 const RESOURCE = `${ORIGIN}/mcp`;
 const SCOPE = readScope(RESOURCE);
+
+/** Who approved their client on the consent page (lib/mcpGrants.ts, a database read in the real handler). */
+const approved = new Set(['alice']);
+/** Fake registration: what was registered, and whether the rate limit lets more through. */
+const reg = { allow: true, registered: [] as unknown[], tokens: [] as boolean[] };
 
 /** Fake Cognito: tokens are `aud|scope1,scope2|username`, or `bad` for a signature failure. */
 const auth: McpAuthConfig = {
@@ -28,6 +35,17 @@ const auth: McpAuthConfig = {
     },
   },
   resolveEmail: async (info) => (info.extra?.username === 'ghost' ? null : `${info.extra?.username}@example.com`),
+  resolveAccess: async (_info, email) => (approved.has(email.split('@')[0]) ? FULL_ACCESS : null),
+  registration: {
+    async initialAccessToken(fresh) {
+      reg.tokens.push(!!fresh);
+      return fresh ? 'iat-fresh' : 'iat-cached';
+    },
+    allow: async () => reg.allow,
+    async registered(c) {
+      reg.registered.push(c);
+    },
+  },
 };
 
 const listTools = (token?: string, headers: Record<string, string> = {}) =>
@@ -55,14 +73,14 @@ describe('MCP OAuth discovery', () => {
     }
   });
 
-  it('describes Cognito managed login, token and DCR endpoints in RFC 8414 metadata', async () => {
+  it('describes the consent page, Cognito\'s token endpoint and our registration in RFC 8414 metadata', async () => {
     const res = await mcpFetch(new Request(`${ORIGIN}/.well-known/oauth-authorization-server`), { publicOrigin: ORIGIN, auth });
     expect(res.status).toBe(200);
     const doc = await res.json();
     const as = `https://${auth.cognitoDomain}`;
     expect(doc).toMatchObject({
       issuer: ORIGIN,
-      authorization_endpoint: `${as}/oauth2/authorize`,
+      authorization_endpoint: `${ORIGIN}/mcp/authorize`,
       token_endpoint: `${as}/oauth2/token`,
       registration_endpoint: `${ORIGIN}/mcp/register`,
       jwks_uri: `${auth.cognitoIssuer}/.well-known/jwks.json`,
@@ -77,17 +95,64 @@ describe('MCP OAuth discovery', () => {
   });
 });
 
+describe('MCP authorization endpoint', () => {
+  it('sends the browser to the dashboard\'s consent page with the OAuth query as it came', async () => {
+    const q = 'response_type=code&client_id=dcr_x&redirect_uri=http%3A%2F%2Flocalhost%3A3333%2Fcb&state=s%26t&code_challenge=c&code_challenge_method=S256';
+    const res = await mcpFetch(new Request(`${ORIGIN}/mcp/authorize?${q}`), { publicOrigin: ORIGIN, auth });
+    expect(res.status).toBe(302);
+    const loc = res.headers.get('location')!;
+    expect(loc.startsWith(`${ORIGIN}/#/connect?`)).toBe(true);
+    expect(new URLSearchParams(loc.split('?')[1]).get('state')).toBe('s&t');
+  });
+
+  it('only answers GET, and not in local development', async () => {
+    expect((await mcpFetch(new Request(`${ORIGIN}/mcp/authorize`, { method: 'POST' }), { publicOrigin: ORIGIN, auth })).status).toBe(405);
+    expect((await mcpFetch(new Request('http://localhost:8787/mcp/authorize'), { publicOrigin: 'http://localhost:8787', auth: null })).status).toBe(404);
+  });
+});
+
+describe('MCP redirect URIs', () => {
+  it('accepts https, http on loopback hosts and apps\' own schemes', () => {
+    for (const ok of ['https://claude.ai/api/mcp/auth_callback', 'http://localhost:33418/callback', 'http://127.0.0.1/cb', 'http://[::1]:9/cb', 'cursor://anysphere.cursor-retrieval/oauth/callback', 'vscode://vscode.github-authentication/did-authenticate']) {
+      expect(redirectUriProblem(ok), ok).toBeNull();
+    }
+  });
+
+  it('rejects http elsewhere, script and file schemes, fragments and non-URLs', () => {
+    for (const bad of ['http://evil.example/cb', 'javascript:alert(1)', 'data:text/html,x', 'file:///etc/passwd', 'https://a.example/cb#x', 'not a url', '', 42]) {
+      expect(redirectUriProblem(bad), String(bad)).not.toBeNull();
+    }
+  });
+
+  it('matches registered URIs exactly, and loopback ones on any port', () => {
+    expect(redirectMatches('https://claude.ai/cb', ['https://claude.ai/cb'])).toBe(true);
+    expect(redirectMatches('https://claude.ai/cb2', ['https://claude.ai/cb'])).toBe(false);
+    expect(redirectMatches('http://localhost:5555/callback', ['http://localhost/callback'])).toBe(true);
+    expect(redirectMatches('http://localhost:5555/callback', ['http://localhost:4444/callback'])).toBe(true);
+    expect(redirectMatches('http://localhost:5555/other', ['http://localhost/callback'])).toBe(false);
+    expect(redirectMatches('http://127.0.0.1:5555/callback', ['http://localhost/callback'])).toBe(false);
+    expect(redirectMatches('https://evil.example:5555/callback', ['https://evil.example/callback'])).toBe(false);
+  });
+});
+
 describe('MCP dynamic client registration', () => {
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    reg.allow = true;
+    reg.registered.length = 0;
+    reg.tokens.length = 0;
+  });
 
   const register = (body: string, method = 'POST') =>
     mcpFetch(new Request(`${ORIGIN}/mcp/register`, { method, headers: { 'content-type': 'application/json' }, body: method === 'POST' ? body : undefined }), { publicOrigin: ORIGIN, auth });
 
-  const stubCognito = () => {
-    const calls: { url: string; body: Record<string, unknown> }[] = [];
+  const stubCognito = (status = 201) => {
+    const calls: { url: string; body: Record<string, unknown>; authorization: string | null }[] = [];
     vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
-      calls.push({ url, body: JSON.parse(String(init.body)) });
-      return new Response('{"client_id":"dcr_x"}', { status: 201, headers: { 'content-type': 'application/json;charset=UTF-8', 'set-cookie': 'XSRF-TOKEN=1' } });
+      const body = JSON.parse(String(init.body));
+      calls.push({ url, body, authorization: new Headers(init.headers).get('authorization') });
+      const out = status === 201 ? { client_id: 'dcr_x', client_name: body.client_name, redirect_uris: body.redirect_uris } : { error: 'invalid_token' };
+      return new Response(JSON.stringify(out), { status, headers: { 'content-type': 'application/json;charset=UTF-8', 'set-cookie': 'XSRF-TOKEN=1' } });
     });
     return calls;
   };
@@ -96,10 +161,13 @@ describe('MCP dynamic client registration', () => {
     const calls = stubCognito();
     const res = await register(JSON.stringify({ client_name: 'ChatGPT', redirect_uris: ['https://chatgpt.com/cb'], token_endpoint_auth_method: 'none' }));
     expect(res.status).toBe(201);
-    expect(await res.json()).toEqual({ client_id: 'dcr_x' });
+    expect(await res.json()).toMatchObject({ client_id: 'dcr_x' });
     expect(res.headers.get('set-cookie')).toBeNull();
     expect(calls).toHaveLength(1);
     expect(calls[0].url).toBe(`https://${auth.cognitoDomain}/oauth2/register`);
+    // authenticated registration: Cognito's open registration is off
+    expect(calls[0].authorization).toBe('Bearer iat-cached');
+    expect(reg.registered).toEqual([{ clientId: 'dcr_x', name: 'ChatGPT', redirectUris: ['https://chatgpt.com/cb'] }]);
     expect(calls[0].body).toMatchObject({ client_name: 'ChatGPT', redirect_uris: ['https://chatgpt.com/cb'], token_endpoint_auth_method: 'none' });
     expect(String(calls[0].body.scope).split(' ').sort()).toEqual([SCOPE, 'email', 'openid', 'profile'].sort());
   });
@@ -114,10 +182,38 @@ describe('MCP dynamic client registration', () => {
   });
 
   it('passes Cognito errors through', async () => {
-    vi.stubGlobal('fetch', async () => new Response('{"error":"invalid_redirect_uri"}', { status: 400, headers: { 'content-type': 'application/json' } }));
-    const res = await register(JSON.stringify({ redirect_uris: ['http://evil'] }));
+    vi.stubGlobal('fetch', async () => new Response('{"error":"invalid_client_metadata"}', { status: 400, headers: { 'content-type': 'application/json' } }));
+    const res = await register(JSON.stringify({ redirect_uris: ['https://ok.example/cb'] }));
     expect(res.status).toBe(400);
-    expect(await res.json()).toEqual({ error: 'invalid_redirect_uri' });
+    expect(await res.json()).toEqual({ error: 'invalid_client_metadata' });
+    expect(reg.registered).toHaveLength(0);
+  });
+
+  it('rejects redirect URIs a sign-in must not go to, before asking Cognito', async () => {
+    const calls = stubCognito();
+    for (const uris of [['http://evil.example/cb'], ['javascript:alert(1)'], [], 'https://a.example/cb', Array.from({ length: 11 }, (_, i) => `https://a.example/${i}`)]) {
+      const res = await register(JSON.stringify({ redirect_uris: uris }));
+      expect(res.status, JSON.stringify(uris)).toBe(400);
+      expect((await res.json()).error).toBe('invalid_redirect_uri');
+    }
+    expect(calls).toHaveLength(0);
+  });
+
+  it('answers 429 when the rate limit is reached', async () => {
+    const calls = stubCognito();
+    reg.allow = false;
+    const res = await register(JSON.stringify({ redirect_uris: ['https://ok.example/cb'] }));
+    expect(res.status).toBe(429);
+    expect(res.headers.get('retry-after')).toBe('3600');
+    expect(calls).toHaveLength(0);
+  });
+
+  it('tries once more with a new initial access token when Cognito refuses the cached one', async () => {
+    const calls = stubCognito(401);
+    const res = await register(JSON.stringify({ redirect_uris: ['https://ok.example/cb'] }));
+    expect(calls.map((c) => c.authorization)).toEqual(['Bearer iat-cached', 'Bearer iat-fresh']);
+    expect(res.status).toBe(503);
+    expect(reg.registered).toHaveLength(0);
   });
 
   it('rejects bodies that are not a JSON object, and other methods', async () => {
@@ -158,6 +254,14 @@ describe('MCP bearer auth', () => {
 
   it('rejects users that no longer exist', async () => {
     expect((await listTools(`${RESOURCE}|${SCOPE}|ghost`)).status).toBe(401);
+  });
+
+  it('answers 401 invalid_token when the person never approved the client, so it signs in again through the consent page', async () => {
+    const res = await listTools(`${RESOURCE}|${SCOPE}|bob`);
+    expect(res.status).toBe(401);
+    const challenge = res.headers.get('www-authenticate')!;
+    expect(challenge).toContain('invalid_token');
+    expect(challenge).toContain(`resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource/mcp"`);
   });
 
   it('enforces the email-domain allowlist', async () => {
@@ -304,11 +408,48 @@ describe('MCP Lambda glue', () => {
 });
 
 describe('Cognito MCP auth custom resource', () => {
-  it('enables open registration for the authorization code grant with the MCP scope', () => {
+  it('enables only authenticated registration, for the authorization code grant with the MCP scope', () => {
     expect(dcrConfig(true, [SCOPE])).toEqual({
-      EnableStatus: 'Enabled', OpenDcrEnabled: true, OpenDcrGrantTypes: ['code'], AuthenticatedGrantTypes: ['code'], AllowedScopes: [SCOPE],
+      EnableStatus: 'Enabled', OpenDcrEnabled: false, AuthenticatedGrantTypes: ['code'], AllowedScopes: [SCOPE],
     });
     expect(dcrConfig(false, [SCOPE])).toEqual({ EnableStatus: 'Disabled' });
+  });
+
+  it('turns MCP on for new installs and for settings no admin ever chose, and keeps an admin\'s choice', () => {
+    expect(deployedEnabled(null, null)).toBe(true);
+    expect(deployedEnabled({ enabled: false }, 'deploy')).toBe(true); // the old default (off while registration was open)
+    expect(deployedEnabled({ enabled: false }, 'dashboard')).toBe(false);
+    expect(deployedEnabled({ enabled: false }, 'admin@example.com')).toBe(false);
+    expect(deployedEnabled({ enabled: false, chosen: true }, 'deploy')).toBe(false);
+    expect(deployedEnabled({ enabled: true, chosen: true }, 'dashboard')).toBe(true);
+  });
+
+  it('limits a registered client to the OAuth flow and sends everything else back unchanged', () => {
+    const req = lockRequest({
+      UserPoolId: 'eu-west-1_abc', ClientId: 'dcr_x', ClientName: 'Claude', ClientType: 'DCR', ClientSecret: 'shh',
+      CallbackURLs: ['https://claude.ai/cb'], AllowedOAuthFlows: ['code'], AllowedOAuthScopes: [SCOPE, 'openid', REGISTER_SCOPE],
+      AllowedOAuthFlowsUserPoolClient: true, SupportedIdentityProviders: ['COGNITO', 'Google'], EnableTokenRevocation: true,
+      ExplicitAuthFlows: ['ALLOW_USER_SRP_AUTH', 'ALLOW_CUSTOM_AUTH', 'ALLOW_REFRESH_TOKEN_AUTH'], PreventUserExistenceErrors: 'ENABLED',
+    });
+    expect(req).toEqual({
+      UserPoolId: 'eu-west-1_abc', ClientId: 'dcr_x', ClientName: 'Claude', ExplicitAuthFlows: ['ALLOW_REFRESH_TOKEN_AUTH'],
+      CallbackURLs: ['https://claude.ai/cb'], AllowedOAuthFlows: ['code'], AllowedOAuthScopes: [SCOPE, 'openid'],
+      AllowedOAuthFlowsUserPoolClient: true, SupportedIdentityProviders: ['COGNITO', 'Google'], EnableTokenRevocation: true,
+      PreventUserExistenceErrors: 'ENABLED',
+    });
+  });
+
+  it('deletes clients nobody approved after a day, or two weeks for clients from before WGO registered them', () => {
+    const now = new Date('2026-12-18T12:00:00Z');
+    const ago = (h: number) => new Date(now.getTime() - h * 3_600_000);
+    const rows = [
+      { client_id: 'new', source: 'wgo', created_at: ago(2) },
+      { client_id: 'old', source: 'wgo', created_at: ago(25) },
+      { client_id: 'old-approved', source: 'wgo', created_at: ago(500) },
+      { client_id: 'legacy-recent', source: 'legacy', created_at: ago(100) },
+      { client_id: 'legacy-old', source: 'legacy', created_at: ago(15 * 24) },
+    ];
+    expect(staleClients(rows, new Set(['old-approved']), now)).toEqual(['old', 'legacy-old']);
   });
 
   it('sends the current pool settings back unchanged next to the DCR configuration', () => {
@@ -337,7 +478,7 @@ describe('Cognito MCP auth custom resource', () => {
     expect(pool).toMatch(/AutoVerifiedAttributes: \[email\]/); // required by AttributesRequireVerificationBeforeUpdate
     expect(pool).toMatch(/UserAttributeUpdateSettings:\s+AttributesRequireVerificationBeforeUpdate: \[email\]/);
     // McpAuth re-applies the pool's settings after CloudFormation updates it (see PoolConfigVersion in the template)
-    expect(/\n {2}McpAuth:\n[\s\S]*?PoolConfigVersion: '(\d+)'/.exec(template)![1]).toBe('3');
+    expect(/\n {2}McpAuth:\n[\s\S]*?PoolConfigVersion: '(\d+)'/.exec(template)![1]).toBe('4');
   });
 });
 

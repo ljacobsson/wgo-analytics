@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ExternalLink, KeyRound, ShieldCheck } from 'lucide-react';
 import { useDeleteSlackApp, useFeatures, useFixAgentAdmin, useInstall, useMe, useSaveFixAgentAdmin, useSetMcp, useSetSlackApp } from '../api/hooks';
+import { workspacesMode } from '../api/workspaces';
 import { Button, Card, CardHeader, CopyButton, Field, Mono, Switch, useToast } from '../ui/kit';
 
 /**
@@ -18,7 +19,7 @@ export function McpSwitchCard() {
   const toast = useToast();
   if (!admin) return null;
   const flip = (on: boolean) => set.mutate(on, {
-    onSuccess: () => toast({ title: on ? 'MCP is on' : 'MCP is off', body: on ? 'AI assistants can connect now.' : 'Assistants can’t connect or register any more.', tone: 'good' }),
+    onSuccess: () => toast({ title: on ? 'MCP is on' : 'MCP is off', body: on ? 'AI assistants can connect now, once people approve them.' : 'Assistants can’t connect or register any more.', tone: 'good' }),
     onError: (er) => toast({ title: 'Couldn’t change MCP', body: (er as Error).message, tone: 'bad' }),
   });
   return (
@@ -27,9 +28,9 @@ export function McpSwitchCard() {
       <div className="flex gap-2.5 px-4 pb-4 text-[12.5px] leading-relaxed text-muted">
         <ShieldCheck size={15} className="mt-0.5 shrink-0 text-accent" />
         <p>
-          Turning it on serves the MCP server at <Mono>/mcp</Mono> and lets MCP clients register themselves with your Cognito user pool, so people can
-          connect without an API key. People still sign in with their WGO account and only see their own projects, read-only. A client that tricks someone
-          into signing in gets the same read access, so leave it off if nobody uses it.
+          The MCP server at <Mono>/mcp</Mono>, for everyone{workspacesMode() ? ' (each workspace can also turn it off for itself)' : ''}. Assistants register
+          through WGO, and each person approves each assistant on a WGO page that names it before it gets anything, so a sign-in link someone else sends
+          gets them nothing. Turning it off cuts every assistant off at once.
         </p>
       </div>
     </Card>
@@ -105,8 +106,9 @@ export function AgentSwitchCard() {
         right={<Switch checked={on} onChange={(v) => !save.isPending && flip(v)} label={<span className="text-[12.5px] text-fg">{on ? 'On' : 'Off'}</span>} />} />
       {!on && (
         <p className="px-4 pb-4 text-[12.5px] leading-relaxed text-muted">
-          An AI agent that reads a project’s GitHub repository and opens draft pull requests fixing its errors. It runs on Claude, on Amazon Bedrock in this
-          AWS account (turn on model access for the model first) or through the Claude API with your own key. Nothing runs until a project owner connects a repository.
+          An AI agent that reads a project’s GitHub repository and opens draft pull requests fixing its errors. {workspacesMode()
+            ? 'It runs on Claude through the Claude API, with each workspace’s own key.'
+            : 'It runs on Claude, on Amazon Bedrock in this AWS account (turn on model access for the model first) or through the Claude API with your own key.'} Nothing runs until a project owner connects a repository.
         </p>
       )}
     </Card>

@@ -104,7 +104,7 @@ d('workspaces (PostgreSQL)', async () => {
   it('invites by email, and only that email can accept', async () => {
     const inv = await call('POST', `/api/workspaces/${wid}/invites`, OWNER, { email: 'Member@Example.com' });
     expect(inv.status).toBe(200);
-    expect(inv.body).toMatchObject({ email: MEMBER, role: 'member', workspaceName: 'Acme', invitedBy: OWNER });
+    expect(inv.body).toMatchObject({ email: MEMBER, role: 'member', workspaceName: 'Acme', invitedBy: OWNER, emailed: true });
     expect(mail).toHaveLength(1);
     expect(mail[0].to).toBe(MEMBER);
     expect(mail[0].subject).toBe(`${OWNER} invited you to Acme on WGO`);

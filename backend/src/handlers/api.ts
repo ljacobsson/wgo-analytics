@@ -65,6 +65,7 @@ import * as CWS from '../lib/competitors/suggest';
 import * as CWC from '../lib/competitors/compare';
 import * as CWSH from '../lib/competitors/shots';
 import * as WS from '../lib/workspaces';
+import * as MG from '../lib/mcpGrants';
 import * as WAI from '../lib/workspaceAi';
 import * as PL from '../lib/platform';
 
@@ -103,6 +104,7 @@ async function route(method: string, parts: string[], q: Q, email: string, event
     if (wid && sub === 'invites' && !target && method === 'POST') return WS.invite(email, wid, jsonBody(event), T.dashboardOrigin(event.headers?.origin));
     if (wid && sub === 'invites' && target && method === 'DELETE') { await WS.revokeInvite(email, wid, target); return { ok: true }; }
     if (wid && sub === 'billing-link' && method === 'POST') return PL.billingLink(email, wid);
+    if (wid && sub === 'mcp' && !target && method === 'PATCH') return WS.setWorkspaceMcp(email, wid, jsonBody<{ enabled?: unknown }>(event).enabled);
     // the workspace's own AI: keys and model (lib/workspaceAi.ts), and its AI search providers (lib/aiSearch/install.ts)
     if (wid && sub === 'ai') {
       const [what, provider] = rest;
@@ -120,6 +122,17 @@ async function route(method: string, parts: string[], q: Q, email: string, event
       if (what === 'providers' && provider && !action && method === 'DELETE') return AIS.deleteProvider(email, provider, wid);
       if (what === 'providers' && provider && action === 'test' && method === 'POST') return AIS.testProvider(email, provider, jsonBody(event), wid);
       throw new HttpError(405, 'Method not allowed');
+    }
+    throw new HttpError(405, 'Method not allowed');
+  }
+  // AI assistants (lib/mcpGrants.ts): the consent page, and approvals (`pid`: authorize, consent or grants; `sub`: a client id)
+  if (resource === 'mcp') {
+    if (pid === 'authorize' && method === 'GET') return MG.authorizeInfo(email, event.rawQueryString ?? '');
+    if (pid === 'consent' && method === 'POST') return MG.consent(email, jsonBody(event));
+    if (pid === 'grants' && !sub && method === 'GET') return MG.listGrants(email, q.workspace || undefined);
+    if (pid === 'grants' && sub && method === 'DELETE') {
+      await MG.revokeGrant(email, decodeURIComponent(sub), { workspace: q.workspace || undefined, who: q.email || undefined });
+      return { ok: true };
     }
     throw new HttpError(405, 'Method not allowed');
   }

@@ -5,20 +5,40 @@
 import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from 'aws-lambda';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
-// the MCP auth function's view of Cognito: one pool, DCR as last set
-const cognito = { dcr: undefined as unknown, updates: 0 };
+// the MCP auth function's view of Cognito: one pool, DCR as last set, and its app clients
+const cognito = { dcr: undefined as unknown, updates: 0, clients: new Map<string, Record<string, unknown>>(), created: 0 };
 vi.mock('@aws-sdk/client-cognito-identity-provider', () => {
   class Cmd { constructor(public input: Record<string, unknown>) {} }
+  class ResourceNotFoundException extends Error {}
   return {
     CognitoIdentityProviderClient: class {
       async send(c: Cmd) {
-        if (c.constructor.name === 'UpdateUserPoolCommand') { cognito.dcr = c.input.DcrConfiguration; cognito.updates++; return {}; }
+        const name = c.constructor.name, id = String(c.input.ClientId ?? '');
+        if (name === 'UpdateUserPoolCommand') { cognito.dcr = c.input.DcrConfiguration; cognito.updates++; return {}; }
+        if (name === 'CreateUserPoolClientCommand') {
+          const client = { ...c.input, ClientId: `registrar-${++cognito.created}`, ClientSecret: `secret-${cognito.created}`, ClientType: 'REGULAR' };
+          cognito.clients.set(client.ClientId, client);
+          return { UserPoolClient: client };
+        }
+        if (name === 'DescribeUserPoolClientCommand') {
+          if (!cognito.clients.has(id)) throw new ResourceNotFoundException('no client');
+          return { UserPoolClient: cognito.clients.get(id) };
+        }
+        if (name === 'DeleteUserPoolClientCommand') {
+          if (!cognito.clients.delete(id)) throw new ResourceNotFoundException('no client');
+          return {};
+        }
         return { UserPool: { Id: 'eu-west-1_pool', Name: 'wgo', DcrConfiguration: cognito.dcr } };
       }
     },
     DescribeUserPoolCommand: class DescribeUserPoolCommand extends Cmd {},
     UpdateUserPoolCommand: class UpdateUserPoolCommand extends Cmd {},
-    ResourceNotFoundException: class extends Error {},
+    CreateUserPoolClientCommand: class CreateUserPoolClientCommand extends Cmd {},
+    DescribeUserPoolClientCommand: class DescribeUserPoolClientCommand extends Cmd {},
+    UpdateUserPoolClientCommand: class UpdateUserPoolClientCommand extends Cmd {},
+    DeleteUserPoolClientCommand: class DeleteUserPoolClientCommand extends Cmd {},
+    ListUserPoolClientsCommand: class ListUserPoolClientsCommand extends Cmd {},
+    ResourceNotFoundException,
   };
 });
 
@@ -95,29 +115,64 @@ d('install settings (PostgreSQL)', async () => {
     expect((await call('GET', '/api/me')).body.features.fixAgent).toBe(false);
   });
 
-  it('keeps MCP as installs had it, and as admins set it', async () => {
-    // an install upgraded from the EnableMcp parameter (default on) keeps MCP on
-    expect((await cfn('Update', { UserPoolId: 'eu-west-1_pool', Enabled: 'true' })).Status).toBe('SUCCESS');
-    expect(cognito.dcr).toMatchObject({ EnableStatus: 'Enabled', OpenDcrEnabled: true, AllowedScopes: ['https://wgo.example.com/mcp/read'] });
+  const registrar = async () => {
+    const raw = await IS.getSecret('mcp-registrar', true);
+    return raw ? (JSON.parse(raw) as { clientId: string; clientSecret: string; userPoolId: string }) : null;
+  };
+
+  it('starts new installs with MCP on: authenticated registration only, through a registrar client', async () => {
+    await query(`DELETE FROM install_settings WHERE key = 'mcp'`);
+    expect((await cfn('Create')).Status).toBe('SUCCESS');
+    expect(cognito.dcr).toEqual({ EnableStatus: 'Enabled', OpenDcrEnabled: false, AuthenticatedGrantTypes: ['code'], AllowedScopes: ['https://wgo.example.com/mcp/read'] });
+    const r = (await registrar())!;
+    expect(r).toMatchObject({ userPoolId: 'eu-west-1_pool' });
+    expect(cognito.clients.get(r.clientId)).toMatchObject({
+      ClientSecret: r.clientSecret, AllowedOAuthFlows: ['client_credentials'], AllowedOAuthScopes: ['aws.cognito/dcr/register'], GenerateSecret: true,
+      AccessTokenValidity: 5, TokenValidityUnits: { AccessToken: 'minutes' },
+    });
     expect((await call('GET', '/api/me')).body.features.mcp).toBe(true);
-    // the API flips it through the MCP auth function (locally: the setting only); here the function itself
+    // a redeploy keeps the same registrar
+    await cfn('Update');
+    expect((await registrar())!.clientId).toBe(r.clientId);
+    expect(cognito.clients.size).toBe(1);
+  });
+
+  it('switches the old default (off, only ever set by deploys) on, and keeps what admins chose', async () => {
+    await IS.setSetting('mcp', { enabled: false, userPoolId: 'eu-west-1_pool', scopes: ['https://wgo.example.com/mcp/read'] }, 'deploy');
+    expect((await cfn('Update', { UserPoolId: 'eu-west-1_pool' })).Status).toBe('SUCCESS');
+    expect(await IS.getSetting('mcp')).toMatchObject({ enabled: true });
+    // the API flips it through the MCP auth function (locally: the setting only); here the function itself.
+    // Off: the registrar goes first (while DCR is off, no client may hold the register scope), then DCR.
     IS.forgetSettings();
     expect(await mcpauth({ action: 'set', enabled: false } as never, {} as never)).toEqual({ enabled: false });
     expect(cognito.dcr).toEqual({ EnableStatus: 'Disabled' });
-    // a redeploy keeps the admins' choice, whatever the old parameter said
-    await cfn('Update', { UserPoolId: 'eu-west-1_pool', Enabled: 'true' });
+    expect(cognito.clients.size).toBe(0);
+    expect(await registrar()).toBeNull();
+    // a redeploy keeps the admins' choice
+    await cfn('Update', { UserPoolId: 'eu-west-1_pool' });
     expect(cognito.dcr).toEqual({ EnableStatus: 'Disabled' });
-    expect(await IS.getSetting('mcp')).toMatchObject({ enabled: false, userPoolId: 'eu-west-1_pool', scopes: ['https://wgo.example.com/mcp/read'] });
+    expect(await IS.getSetting('mcp')).toMatchObject({ enabled: false, chosen: true, userPoolId: 'eu-west-1_pool', scopes: ['https://wgo.example.com/mcp/read'] });
+    // on again: a new registrar
+    IS.forgetSettings();
+    await mcpauth({ action: 'set', enabled: true } as never, {} as never);
+    expect(cognito.dcr).toMatchObject({ EnableStatus: 'Enabled', OpenDcrEnabled: false });
+    expect(cognito.clients.size).toBe(1);
     // without the function (local development) the API just saves it
+    expect((await call('PATCH', '/api/install/mcp', { enabled: false })).body.mcp).toBe(false);
     expect((await call('PATCH', '/api/install/mcp', { enabled: true })).body.mcp).toBe(true);
     expect(await IS.mcpOn()).toBe(true);
   });
 
-  it('starts new installs with MCP off', async () => {
-    await query(`DELETE FROM install_settings WHERE key = 'mcp'`);
-    await cfn('Create');
-    expect(cognito.dcr).toEqual({ EnableStatus: 'Disabled' });
-    expect((await call('GET', '/api/me')).body.features.mcp).toBe(false);
+  it('only describes, locks and deletes clients AI assistants registered, never the registrar', async () => {
+    const r = (await registrar())!;
+    cognito.clients.set('dcr_a', { UserPoolId: 'eu-west-1_pool', ClientId: 'dcr_a', ClientName: 'Claude', ClientType: 'DCR', CallbackURLs: ['http://localhost/callback'] });
+    IS.forgetSettings();
+    expect(await mcpauth({ action: 'describeClient', clientId: 'dcr_a' } as never, {} as never)).toEqual({ name: 'Claude', callbackUrls: ['http://localhost/callback'] });
+    expect(await mcpauth({ action: 'describeClient', clientId: r.clientId } as never, {} as never)).toEqual({ missing: true });
+    await mcpauth({ action: 'deleteClient', clientId: r.clientId } as never, {} as never);
+    expect(cognito.clients.has(r.clientId)).toBe(true);
+    await mcpauth({ action: 'deleteClient', clientId: 'dcr_a' } as never, {} as never);
+    expect(cognito.clients.has('dcr_a')).toBe(false);
   });
 
   it('saves the install’s Slack app after Slack accepts it', async () => {

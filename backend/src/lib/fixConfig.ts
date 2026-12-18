@@ -243,6 +243,8 @@ export async function saveAdmin(email: string, body: Partial<FixAgentConfigInput
   }
   // only the switches: leave the model settings (and who changed them last) alone
   if (body.provider === undefined && body.modelId === undefined && body.effort === undefined && body.apiKey === undefined) return getAdmin(email);
+  // Workspaces mode never reads the install's model or key (each workspace has its own), and Bedrock would bill the platform
+  if (workspacesOn()) throw new HttpError(400, 'Each workspace chooses its own model and Claude API key in its AI settings');
   const r = await row();
   const cur = toConfig(r);
   const provider = body.provider ?? cur.provider;

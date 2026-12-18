@@ -214,6 +214,8 @@ export type SignalTable = keyof typeof SIGNAL_TABLES;
 const signalKey = (table: SignalTable) => (table === 'replays' ? 'recordings' : table);
 // '2': events and replays were added, so every stored hour is counted again
 const SIGNAL_STATE = 'rollup:signals:2';
+/** The end of the last hour counted as 'signal' rows (null before a first pass). */
+export const signalsCountedUntil = async (): Promise<Date | null> => getJobState(SIGNAL_STATE);
 /** How far before an hour a recording's earlier chunks are looked for (a session that started before isn't new). */
 const RECORDING_LOOKBACK_MS = 6 * HOUR;
 /** Hours counted per query (one project and table): a first run backfills a day at a time. */

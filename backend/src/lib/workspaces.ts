@@ -10,7 +10,7 @@ import { checkSeatLimit, defaultLimits, featuresOf, usageOf } from './limits';
 import { emitPlatformEvent } from './platformEvents';
 import { isUuid, normalizeEmail, removeProject } from './projects';
 import { workspacesOn } from './tenancy';
-import { atLeast, requireWorkspace, WORKSPACE_ROLES } from './workspaceAccess';
+import { atLeast, forgetWorkspaceMcp, requireWorkspace, WORKSPACE_ROLES } from './workspaceAccess';
 
 /**
  * Workspaces (Workspaces mode, lib/tenancy.ts): a team's projects and the people who see them. Owners manage
@@ -40,8 +40,9 @@ const roleOf = (v: unknown): WorkspaceRole => {
 interface Row {
   id: string; name: string; role: WorkspaceRole; created_at: Date; paused_reason: string | null;
   limits: WorkspaceLimits | null; usage: Parameters<typeof usageOf>[1]; billing: Partial<WorkspaceBilling> | null;
+  mcp_enabled: boolean | null;
 }
-const COLS = 'w.id, w.name, w.created_at, w.paused_reason, w.limits, w.usage, w.billing';
+const COLS = 'w.id, w.name, w.created_at, w.paused_reason, w.limits, w.usage, w.billing, w.mcp_enabled';
 
 async function toWorkspaces(rows: Row[]): Promise<Workspace[]> {
   if (!rows.length) return [];
@@ -50,7 +51,7 @@ async function toWorkspaces(rows: Row[]): Promise<Workspace[]> {
     const limits = r.limits ?? defaults;
     return {
       id: r.id, name: r.name, role: r.role, createdAt: r.created_at.toISOString(), pausedReason: r.paused_reason,
-      limits, usage: await usageOf(r.id, r.usage), features: featuresOf(limits, install),
+      limits, usage: await usageOf(r.id, r.usage), features: featuresOf(limits, install), mcpEnabled: r.mcp_enabled !== false,
       billing: r.billing ? { plan: r.billing.plan ?? null, status: r.billing.status ?? null, manageable: r.billing.manageable !== false && !!process.env.BILLING_URL } : null,
     };
   }));
@@ -95,6 +96,16 @@ export async function renameWorkspace(email: string, wid: string, name: string):
   requireOn();
   await requireWorkspace(email, wid, 'admin');
   await query('UPDATE workspaces SET name = $2 WHERE id = $1', [wid, name]);
+  return getWorkspace(email, wid);
+}
+
+/** The workspace's MCP switch (owners and admins): whether AI assistants its members approved may read its projects. */
+export async function setWorkspaceMcp(email: string, wid: string, enabled: unknown): Promise<Workspace> {
+  requireOn();
+  await requireWorkspace(email, wid, 'admin');
+  if (typeof enabled !== 'boolean') throw new HttpError(400, 'enabled must be true or false');
+  await query('UPDATE workspaces SET mcp_enabled = $2 WHERE id = $1', [wid, enabled]);
+  forgetWorkspaceMcp(wid);
   return getWorkspace(email, wid);
 }
 
@@ -213,7 +224,7 @@ export async function invite(email: string, wid: string, body: { email?: unknown
       [id, wid, who, role, email, expires]);
   }
   const inv = await inviteRow(id);
-  await sendEmail({
+  const emailed = await sendEmail({
     to: who,
     subject: `${email} invited you to ${inv.workspace_name} on WGO`,
     text: [
@@ -226,7 +237,7 @@ export async function invite(email: string, wid: string, body: { email?: unknown
       `The invite expires on ${expires.toISOString().slice(0, 10)}. If you didn't expect it, you can ignore this email.`,
     ].join('\n'),
   });
-  return toInvite(inv);
+  return { ...toInvite(inv), emailed };
 }
 
 async function inviteRow(id: string): Promise<InviteRow> {

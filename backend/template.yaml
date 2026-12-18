@@ -471,9 +471,10 @@ Resources:
         email_verified: email_verified
 
   # ---------------------------------------------------------------- MCP auth (Cognito)
-  # MCP clients use OAuth 2.1 against Cognito: they register themselves (dynamic client registration), the
-  # user signs in on managed login, and the token is bound to the MCP URL with an RFC 8707 resource
-  # indicator (it becomes the token's `aud`). Resource indicators and DCR need managed login (version 2).
+  # MCP clients use OAuth 2.1 against Cognito: WGO registers them (authenticated dynamic client registration,
+  # /mcp/register), the person approves them on the dashboard's consent page and signs in on managed login, and the
+  # token is bound to the MCP URL with an RFC 8707 resource indicator (it becomes the token's `aud`). Resource
+  # indicators and DCR need managed login (version 2).
   UserPoolDomain:
     Type: AWS::Cognito::UserPoolDomain
     Properties:
@@ -515,16 +516,32 @@ Resources:
       CodeUri: ./
       Handler: mcpauth.handler
       MemorySize: 256
-      Timeout: 60
+      # the daily sweep pages through every registered client
+      Timeout: 300
       Policies:
         - Statement:
             - Effect: Allow
               Action: [cognito-idp:DescribeUserPool, cognito-idp:UpdateUserPool]
               Resource: !GetAtt UserPool.Arn
-            # the MCP switch admins set in the dashboard (install_settings)
+            # the registrar client, and the clients AI assistants registered (lock, describe, delete, the daily sweep)
+            - Effect: Allow
+              Action: [cognito-idp:CreateUserPoolClient, cognito-idp:DescribeUserPoolClient, cognito-idp:UpdateUserPoolClient, cognito-idp:DeleteUserPoolClient, cognito-idp:ListUserPoolClients]
+              Resource: !GetAtt UserPool.Arn
+            # the registrar client's secret (<stack>/mcp-registrar), read by the MCP server
+            - Effect: Allow
+              Action: [secretsmanager:CreateSecret, secretsmanager:PutSecretValue, secretsmanager:DeleteSecret, secretsmanager:GetSecretValue]
+              Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${AWS::StackName}/mcp-registrar*'
+            # the MCP switch admins set in the dashboard (install_settings), registered clients and approvals
             - Effect: Allow
               Action: dsql:DbConnectAdmin
               Resource: !GetAtt DsqlCluster.ResourceArn
+      Events:
+        # registered clients nobody approved are deleted after a while (handlers/mcpauth.ts sweep)
+        Sweep:
+          Type: Schedule
+          Properties:
+            Schedule: rate(1 day)
+            Input: '{"action":"sweep"}'
     Metadata:
       BuildMethod: esbuild
       BuildProperties:
@@ -534,8 +551,9 @@ Resources:
         External: [pg-native]
         EntryPoints: [src/handlers/mcpauth.ts]
 
-  # Cognito MCP auth: open dynamic client registration (CloudFormation has no property for it yet), on or off as
-  # admins set it on the dashboard's MCP page (install_settings, so it needs the schema first).
+  # Cognito MCP auth: authenticated dynamic client registration and its registrar client (CloudFormation has no
+  # property for it yet), on unless admins turned it off on the dashboard's MCP page (install_settings, so it needs
+  # the schema first).
   # CloudFormation's own updates of UserPool may reset it, so every property that changes the pool is
   # repeated here to re-apply it afterwards. Bump PoolConfigVersion when you change UserPool above.
   McpAuth:
@@ -548,7 +566,7 @@ Resources:
         - !Sub
           - 'https://${Host}/mcp/read'
           - Host: !If [HasCustomDomain, !Ref CustomDomain, !GetAtt WebDistribution.DomainName]
-      PoolConfigVersion: '3'
+      PoolConfigVersion: '4'
       AllowSelfSignup: !Ref AllowSelfSignup
       AllowedEmailDomains: !Ref AllowedEmailDomains
       GoogleSignIn: !If [HasGoogleSignIn, 'true', 'false'] # adds or removes the pool's pre sign-up trigger
@@ -756,6 +774,10 @@ Resources:
           LIGHTHOUSE_FUNCTION: !Sub '${AWS::StackName}-LighthouseFunction-run'
           MCP_AUTH_FUNCTION: !Ref McpAuthFunction
           AI_SEARCH_QUEUE_URL: !Ref AiSearchQueue
+          # the MCP consent page passes the person on to Cognito's managed login (= UserPoolDomain)
+          COGNITO_DOMAIN: !Sub
+            - 'wgo-${Id}.auth.${AWS::Region}.amazoncognito.com'
+            - Id: !Select [0, !Split ['-', !Select [2, !Split ['/', !Ref AWS::StackId]]]]
       Policies:
         - S3ReadPolicy: { BucketName: !Ref DataBucket }
         # "Run now" on an uptime check records its result like the scheduled run does
@@ -1253,6 +1275,8 @@ Resources:
           FIX_AGENT_FUNCTION: !Sub '${AWS::StackName}-FixAgentFunction-run'
           LIGHTHOUSE_FUNCTION: !Sub '${AWS::StackName}-LighthouseFunction-run'
           AI_SEARCH_QUEUE_URL: !Ref AiSearchQueue
+          # registered clients are limited to the OAuth flow, and looked up, by the MCP auth function
+          MCP_AUTH_FUNCTION: !Ref McpAuthFunction
       Policies:
         - S3ReadPolicy: { BucketName: !Ref DataBucket }
         # start_ai_visibility_check: one message per question, like the dashboard's "Run now"
@@ -1289,6 +1313,14 @@ Resources:
             - Effect: Allow
               Action: cognito-idp:AdminGetUser
               Resource: !GetAtt UserPool.Arn
+            # /mcp/register: initial access tokens from the registrar client, whose secret the MCP auth function keeps
+            - Effect: Allow
+              Action: secretsmanager:GetSecretValue
+              Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${AWS::StackName}/mcp-registrar*'
+            # only the MCP auth function may change the user pool: it limits each new client to the OAuth flow
+            - Effect: Allow
+              Action: lambda:InvokeFunction
+              Resource: !GetAtt McpAuthFunction.Arn
             # upload_sourcemaps presigns PUTs of source maps, which run with this role's permissions
             - Effect: Allow
               Action: s3:PutObject
@@ -1311,9 +1343,12 @@ Resources:
         McpDelete:
           Type: HttpApi
           Properties: { ApiId: !Ref HttpApi, Path: /mcp, Method: DELETE }
-        McpRegister: # dynamic client registration, forwarded to Cognito (lib/mcp/http.ts registerClient)
+        McpRegister: # dynamic client registration, done for the client with Cognito (lib/mcp/http.ts registerClient)
           Type: HttpApi
           Properties: { ApiId: !Ref HttpApi, Path: /mcp/register, Method: POST }
+        McpAuthorize: # the OAuth authorization endpoint: redirects to the dashboard's consent page
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Path: /mcp/authorize, Method: GET }
         WellKnown:
           Type: HttpApi
           Properties: { ApiId: !Ref HttpApi, Path: '/.well-known/{proxy+}', Method: GET }
@@ -2135,7 +2170,7 @@ Resources:
       SchemaVersion: !Ref SchemaVersion
       # turning Workspaces on re-runs the migration, which moves existing projects into workspaces
       Workspaces: !Ref Workspaces
-      SchemaHash: '2026-12-18-1' # bump when src/lib/schema.ts changes
+      SchemaHash: '2026-12-18-2' # bump when src/lib/schema.ts changes
 
   # ---------------------------------------------------------------- dashboard + SDK hosting
   WebBucket:
@@ -2243,12 +2278,13 @@ Resources:
       Name: !Sub '${AWS::StackName}-forward-host'
       AutoPublish: true
       FunctionConfig:
-        Comment: Copy Host to x-forwarded-host for the MCP server
+        Comment: Copy Host to x-forwarded-host and the viewer's IP to x-wgo-viewer-ip for the MCP server
         Runtime: cloudfront-js-2.0
       FunctionCode: |
         function handler(event) {
           var request = event.request;
           request.headers['x-forwarded-host'] = { value: request.headers.host.value };
+          request.headers['x-wgo-viewer-ip'] = { value: event.viewer.ip };
           return request;
         }
 
@@ -2451,7 +2487,7 @@ Resources:
             CachePolicyId: !FindInMap [CloudFront, Managed, CachingDisabled]
             OriginRequestPolicyId: !FindInMap [CloudFront, Managed, AllViewerExceptHostHeader]
             Compress: false
-          # MCP (/mcp and /mcp/register): needs the Authorization header, which only an all-viewer-headers policy forwards
+          # MCP (/mcp, /mcp/register, /mcp/authorize): needs the Authorization header, which only an all-viewer-headers policy forwards
           - PathPattern: /mcp*
             TargetOriginId: api
             ViewerProtocolPolicy: https-only

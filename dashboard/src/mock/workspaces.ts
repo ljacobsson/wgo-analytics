@@ -15,7 +15,7 @@ export const mockWorkspacesOn = () => new URLSearchParams(location.search).has('
 export const MOCK_BILLING_URL = 'https://billing.example.com/plan';
 export const MOCK_TERMS_URL = 'https://example.com/terms/';
 
-interface MockWs { id: string; name: string; createdAt: string; limits: WorkspaceLimits | null; signals: number; pausedReason: string | null; billing: { plan: string | null; status: string | null } | null; createdBy: string }
+interface MockWs { id: string; name: string; createdAt: string; limits: WorkspaceLimits | null; signals: number; pausedReason: string | null; billing: { plan: string | null; status: string | null } | null; createdBy: string; mcpEnabled?: boolean }
 interface State {
   workspaces: MockWs[];
   members: Record<string, WorkspaceMember[]>;
@@ -77,8 +77,9 @@ function view(s: State, w: MockWs, email: string, projects: Project[]): Workspac
   const seats = (s.members[w.id]?.length ?? 0) + s.invites.filter((i) => i.workspaceId === w.id && i.email !== email).length;
   return {
     id: w.id, name: w.name, role: roleOf(s, w.id, email) ?? 'member', createdAt: w.createdAt, pausedReason: w.pausedReason, limits,
-    usage: { month: new Date().toISOString().slice(0, 7), signals: w.signals, projects: projects.filter((p) => s.projectWs[p.id] === w.id).length, seats, checkedAt: iso(Date.now() - 7 * 60e3) },
+    usage: { month: new Date().toISOString().slice(0, 7), signals: w.signals, projects: projects.filter((p) => s.projectWs[p.id] === w.id).length, seats, checkedAt: iso(Date.now() - 7 * 60e3), countedUntil: iso(Math.floor(Date.now() / 3600e3) * 3600e3 - 3600e3) },
     features: Object.fromEntries(WORKSPACE_FEATURES.map((f) => [f, limits.features[f] !== false])) as Workspace['features'],
+    mcpEnabled: w.mcpEnabled !== false,
     billing: w.billing ? { ...w.billing, manageable: true } : null,
   };
 }
@@ -181,6 +182,11 @@ export function workspacesApi(method: string, parts: string[], body: unknown, em
     s.invites.push(i); return done(i);
   }
   if (sub === 'billing-link') { need(s, wid, email, 'owner'); return { url: `${MOCK_BILLING_URL}?t=mock-${wid}` }; }
+  if (sub === 'mcp' && method === 'PATCH') {
+    const w = need(s, wid, email, 'admin');
+    w.mcpEnabled = b.enabled === true;
+    return done(view(s, w, email, projects));
+  }
   if (sub === 'ai') {
     need(s, wid, email, method === 'GET' ? 'member' : 'admin');
     const ai = (s.ai[wid] ??= { keys: {}, modelId: 'claude-opus-5-5', effort: 'high', updatedBy: null, updatedAt: null });

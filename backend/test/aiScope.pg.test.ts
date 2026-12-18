@@ -89,6 +89,14 @@ d('a workspace\'s own AI (PostgreSQL)', async () => {
     await expect(makeModel(await effectiveConfig(pb))).rejects.toThrow(NO_WORKSPACE_KEY);
   });
 
+  it('won\'t let admins set an install-wide model (Bedrock) the workspaces never use', async () => {
+    const r = await call('PATCH', '/api/fix-agent', 'ops@example.com', { provider: 'bedrock', modelId: 'global.anthropic.claude-opus-5-5' });
+    expect(r.status).toBe(400);
+    expect((await query<{ provider: string }>(`SELECT provider FROM fix_agent_config WHERE id = 'config'`))[0].provider).toBe('anthropic');
+    // the switches still work
+    expect((await call('PATCH', '/api/fix-agent', 'ops@example.com', { siteReview: true })).status).toBe(200);
+  });
+
   it('shows the keys\' last characters to members, and lets only owners and admins change them', async () => {
     expect((await call('PUT', `/api/workspaces/${a}/ai/keys/openai`, A_MEMBER, { apiKey: OPENAI_KEY })).status).toBe(403);
     expect((await call('PUT', `/api/workspaces/${a}/ai/keys/openai`, B_OWNER, { apiKey: OPENAI_KEY })).status).toBe(404);

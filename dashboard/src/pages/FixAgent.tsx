@@ -4,6 +4,7 @@ import { Bot, CircleAlert, CircleCheck, CircleSlash, ExternalLink, GitMerge, Git
 import type { ErrorGroup, FixAutoSettings, FixRepo, FixRun, FixSettings, FixSummary, FixTarget, GithubRepo, LogRecord, Span } from '../api/contract';
 import type { TimeRange } from '../lib/time';
 import { githubInstallUrl, githubManifest, useCancelFix, useFixRuns, useFixSettings, useFeatures, useFixTarget, useGithubApp, useGithubRepos, useSaveFixSettings, useServices, useStartFix } from '../api/hooks';
+import { workspacesMode } from '../api/workspaces';
 import { fmtNum, relTime } from '../lib/format';
 import { useProject } from '../lib/project';
 import { useRoute, useSetParams } from '../lib/router';
@@ -399,7 +400,7 @@ export function FixAgentSettings() {
                   <Switch checked={d.enabled} onChange={(v) => owner && set('enabled', v)} label={<span className="text-[12.5px] text-fg">GitHub Agent on for this project</span>} />
                   {owner && <Button variant="primary" className="ml-auto" disabled={!dirty || save.isPending} onClick={submit}>Save</Button>}
                 </div>
-                <p className="text-[12px] leading-relaxed text-faint">Each run is billed {s?.model.provider === 'anthropic' ? 'to the install’s Claude API account' : 'to this AWS account through Bedrock'}, typically under a dollar; every run shows its cost. Error messages, stacks and logs can hold text anyone could send, so the agent treats them as untrusted, can't run code, can't touch protected paths, and only opens drafts for review. Keep reviews and CI required before merging.</p>
+                <p className="text-[12px] leading-relaxed text-faint">Each run is billed {workspacesMode() ? 'to the workspace’s Claude API key' : s?.model.provider === 'anthropic' ? 'to the install’s Claude API account' : 'to this AWS account through Bedrock'}, typically under a dollar; every run shows its cost. Error messages, stacks and logs can hold text anyone could send, so the agent treats them as untrusted, can't run code, can't touch protected paths, and only opens drafts for review. Keep reviews and CI required before merging.</p>
               </div>
             )}
           </Step>

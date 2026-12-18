@@ -1,5 +1,6 @@
 import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from 'aws-lambda';
-import { mcpOn } from '../lib/installSettings';
+import { getSecret, mcpOn } from '../lib/installSettings';
+import { allowRegistration, invokeMcpAuth, resolveAccess, saveRegisteredClient } from '../lib/mcpGrants';
 import { AdminGetUserCommand, CognitoIdentityProviderClient, UserNotFoundException } from '@aws-sdk/client-cognito-identity-provider';
 import { OAuthError, OAuthErrorCode, type AuthInfo } from '@modelcontextprotocol/server';
 import { CognitoJwtVerifier } from 'aws-jwt-verify';
@@ -22,6 +23,31 @@ const jwt = CognitoJwtVerifier.create({
 
 const cognito = new CognitoIdentityProviderClient({});
 const emails = new Map<string, { email: string | null; exp: number }>();
+
+/** The registrar client's credentials (the MCP auth function keeps them in Secrets Manager as <stack>/mcp-registrar). */
+interface Registrar { clientId: string; clientSecret: string }
+let iat: { token: string; exp: number } | null = null;
+
+/**
+ * An initial access token for Cognito's authenticated registration: the client credentials grant of the registrar
+ * client, the only one with the aws.cognito/dcr/register scope. Kept until a minute before it expires.
+ */
+async function initialAccessToken(fresh = false): Promise<string> {
+  if (!fresh && iat && iat.exp > Date.now() + 60_000) return iat.token;
+  const raw = await getSecret('mcp-registrar', fresh);
+  if (!raw) throw new Error('No MCP registrar client: deploy again, or turn MCP off and on');
+  const r = JSON.parse(raw) as Registrar;
+  const res = await fetch(`https://${COGNITO_DOMAIN}/oauth2/token`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded', authorization: `Basic ${Buffer.from(`${r.clientId}:${r.clientSecret}`).toString('base64')}` },
+    body: new URLSearchParams({ grant_type: 'client_credentials', scope: 'aws.cognito/dcr/register' }),
+    signal: AbortSignal.timeout(8000),
+  });
+  const j = (await res.json().catch(() => ({}))) as { access_token?: string; expires_in?: number; error?: string };
+  if (!res.ok || !j.access_token) throw new Error(`Cognito refused the registrar client: ${j.error ?? res.status}`);
+  iat = { token: j.access_token, exp: Date.now() + (j.expires_in ?? 300) * 1000 };
+  return iat.token;
+}
 
 const auth: McpAuthConfig = {
   cognitoDomain: COGNITO_DOMAIN!,
@@ -62,6 +88,22 @@ const auth: McpAuthConfig = {
     if (emails.size > 1000) emails.delete(emails.keys().next().value!);
     return email;
   },
+  resolveAccess: (info, email) => resolveAccess(info.clientId, email),
+  registration: {
+    initialAccessToken,
+    allow: (ip) => allowRegistration(ip),
+    async registered(client) {
+      await saveRegisteredClient(client);
+      // registered clients may also sign in with passwords (InitiateAuth) and custom auth: only the OAuth flow
+      // (and its refresh tokens) is left. If that fails, the client goes again rather than staying as it was.
+      try {
+        await invokeMcpAuth({ action: 'lockClient', clientId: client.clientId });
+      } catch (err) {
+        await invokeMcpAuth({ action: 'deleteClient', clientId: client.clientId }).catch(() => undefined);
+        throw err;
+      }
+    },
+  },
 };
 
 /**
@@ -73,6 +115,13 @@ export function publicOrigin(event: APIGatewayProxyEventV2): string {
   const forwarded = header(event, 'x-forwarded-host');
   const viaEdge = !!EDGE_SECRET && header(event, 'x-wgo-edge') === EDGE_SECRET;
   return `https://${viaEdge && forwarded ? forwarded : event.requestContext.domainName}`;
+}
+
+/** The viewer's IP: set by the CloudFront Function (trusted only with the edge secret), else the caller's. */
+export function clientIp(event: APIGatewayProxyEventV2): string {
+  const viaEdge = !!EDGE_SECRET && header(event, 'x-wgo-edge') === EDGE_SECRET;
+  const forwarded = viaEdge ? header(event, 'x-wgo-viewer-ip')?.trim() : undefined;
+  return forwarded || event.requestContext.http.sourceIp || 'unknown';
 }
 
 export function toRequest(event: APIGatewayProxyEventV2, origin: string): Request {
@@ -95,7 +144,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
   if (!(await mcpOn())) return { statusCode: 404, headers: { 'content-type': 'application/json' }, body: '{"error":"MCP is turned off on this WGO: an admin turns it on on the AI assistants page"}' };
   try {
     const origin = publicOrigin(event);
-    return await fromResponse(await mcpFetch(toRequest(event, origin), { publicOrigin: origin, auth }));
+    return await fromResponse(await mcpFetch(toRequest(event, origin), { publicOrigin: origin, auth, clientIp: clientIp(event) }));
   } catch (err) {
     console.error(err);
     return { statusCode: 500, headers: { 'content-type': 'application/json' }, body: '{"error":"Internal error"}' };

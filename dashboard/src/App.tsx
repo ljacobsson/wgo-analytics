@@ -62,6 +62,7 @@ import { SummariesRoute } from './pages/summaries/SummariesPage';
 import { WelcomePage, WorkspacePage } from './pages/Workspace';
 import { PlatformWorkspacesPage } from './pages/PlatformWorkspaces';
 import { workspacesMode } from './api/workspaces';
+import { ConnectPage } from './pages/Connect';
 
 // the SQL editor brings CodeMirror: loaded only when the page is opened
 const SqlPage = lazy(() => import('./pages/Sql'));
@@ -77,11 +78,13 @@ function Authed({ email }: { email: string }) {
   useEffect(() => {
     if (!me.data) return;
     if (seg0 === 'new' || created || !projects.length) return;
-    if (seg0 === 'projects' || seg0 === 'w' || seg0 === 'welcome') return;
+    if (seg0 === 'projects' || seg0 === 'w' || seg0 === 'welcome' || seg0 === 'connect') return;
     // with several projects, land on the overview of all of them; with one, go straight in
     if (seg0 !== 'p' || !project) navigate(projects.length > 1 ? '/projects' : `/p/${projects[0].id}/overview`, true);
   }, [me.data, seg0, pid, project]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // an AI assistant's consent page (/mcp/authorize sends the browser here), before anything else the account needs
+  if (seg0 === 'connect') return <ConnectPage query={route.params.toString()} email={email} />;
   if (me.isLoading) return <div className="bg-atmos h-full p-8"><Skeleton className="h-10 w-60" /><Skeleton className="mt-6 h-64" /></div>;
   if (me.isError) return <div className="bg-atmos h-full grid place-items-center"><ErrorState error={me.error} retry={() => me.refetch()} /></div>;
   // Workspaces mode: a workspace's settings, and someone without one creates one or joins one they're invited to

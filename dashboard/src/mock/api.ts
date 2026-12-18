@@ -35,6 +35,7 @@ import { aiTraffic } from './aiTraffic';
 import * as AIS from './aiSearchInstall';
 import * as AIP from './aiSearch';
 import * as WSM from './workspaces';
+import * as MCPM from './mcp';
 import * as LLMM from './llm';
 import * as SUMM from './summaries';
 
@@ -136,6 +137,15 @@ export function handleApi(method: string, url: URL, body: unknown, email: string
   if (parts[0] === 'me') {
     const me = { email, projects: db.projects, admin: !new URLSearchParams(location.search).has('mock_nonadmin'), features: FIX.features() };
     return WSM.mockWorkspacesOn() ? { ...me, ...WSM.workspaceMe(email, db.projects) } : me;
+  }
+  // AI assistants: the consent page and Connected apps (mock/mcp.ts)
+  if (parts[0] === 'mcp') {
+    try {
+      return MCPM.mcpApi(method, parts, url, body, email, db.projects);
+    } catch (e) {
+      if (e instanceof MCPM.McpMockError) throw new MockHttpError(e.status, e.message);
+      throw e;
+    }
   }
   // ?mock_workspaces: Workspaces mode (mock/workspaces.ts)
   if (WSM.mockWorkspacesOn() && (parts[0] === 'workspaces' || parts[0] === 'invites' || (parts[0] === 'install' && (parts[1] === 'workspaces' || parts[1] === 'workspace-defaults')))) {

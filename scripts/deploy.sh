@@ -27,7 +27,7 @@
 #   BILLING_URL            optional page for a workspace's plan and billing (Workspaces mode)
 #   TERMS_URL              optional terms of service that creating a workspace requires agreeing to (Workspaces mode)
 #
-# MCP, the GitHub Agent and the install's Slack app are turned on by admins in the dashboard, not here.
+# MCP (on unless an admin turns it off), the GitHub Agent and the install's Slack app are set by admins in the dashboard, not here.
 #   PARAMS                 extra raw `sam deploy --parameter-overrides`
 #   BUILD_ANDROID          true = rebuild the Android widget APK (default: deploy the one committed in the repo)
 #
@@ -374,12 +374,12 @@ $(printf '\033[1;32m✔ WGO deployed\033[0m')
   OTLP       $INGEST_URL/v1/{traces,logs,metrics}   (header x-wgo-key)
 EOF
 if [ -n "$MCP_CONFIG_URL" ]; then
-  echo "  MCP        $MCP_URL      (an admin turns it on on the AI assistants page)"
+  echo "  MCP        $MCP_URL      (on; people approve each assistant, admins can turn it off on the AI assistants page)"
 fi
 if [ -n "$CUSTOM_DOMAIN" ] && [ -z "$HOSTED_ZONE_ID" ] && [ "$FRONTEND_ONLY" = false ]; then
   echo "  DNS        point a CNAME for $CUSTOM_DOMAIN at $CLOUDFRONT_DOMAIN"
 fi
 [ -n "$DEPLOYED_ALLOWLIST" ] && echo "  Sign-ups   only: $DEPLOYED_ALLOWLIST"
-echo "  Admins     turn on MCP (AI assistants page), the GitHub Agent (GitHub Agent page) and \"Add to Slack\""
+echo "  Admins     turn on the GitHub Agent (GitHub Agent page) and \"Add to Slack\""
 echo "             for every project (Triggers page) in the dashboard."
 exit 0

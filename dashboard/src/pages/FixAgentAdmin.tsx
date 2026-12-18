@@ -6,7 +6,7 @@ import { FIX_EFFORTS } from '../api/contract';
 import { useFeatures, useFixAgentAdmin, useFixSettings, useMe, useSaveFixAgentAdmin } from '../api/hooks';
 import { useProject } from '../lib/project';
 import { FixAgentSettings } from './FixAgent';
-import { useProjectWorkspace } from '../api/workspaces';
+import { useProjectWorkspace, workspacesMode } from '../api/workspaces';
 import { workspaceHref } from './Workspace';
 import { AgentSwitchCard } from './InstallAdmin';
 import { fmtNum, relTime } from '../lib/format';
@@ -66,7 +66,9 @@ function SiteReviewSwitchCard() {
       <CardHeader title="Site reviews for this WGO" sub="Only admins see this. Off: no reviews start, and members don’t see the Site review page."
         right={admin.data ? <Switch checked={on} onChange={(v) => !save.isPending && flip(v)} label={<span className="text-[12.5px] text-fg">{on ? 'On' : 'Off'}</span>} /> : undefined} />
       <div className="space-y-2 px-4 pb-4 text-[12.5px] leading-relaxed text-muted">
-        <p>An agent opens each project’s public website in a headless browser, combines what it sees with the project’s traffic and lists improvements: typos, search and AI-answer visibility, conversion and more. Reviews run on the same model as the GitHub Agent (set below), so they use the same Bedrock access or Claude API key.</p>
+        <p>An agent opens each project’s public website in a headless browser, combines what it sees with the project’s traffic and lists improvements: typos, search and AI-answer visibility, conversion and more. {workspacesMode()
+          ? 'Reviews run on the same model as the GitHub Agent, with each workspace’s own Claude API key.'
+          : 'Reviews run on the same model as the GitHub Agent (set below), so they use the same Bedrock access or Claude API key.'}</p>
         {u && <p className="text-fg">This month: {fmtNum(u.reviews)} review{u.reviews === 1 ? '' : 's'}, about {usd(u.costUsd)}.</p>}
       </div>
     </Card>
@@ -126,6 +128,7 @@ function InstallSettings() {
   const u = d.usage;
   return (
     <>
+      {workspacesMode() ? <ModelNote /> : (
       <Card>
         <CardHeader title="Model, for every project" sub="What the GitHub Agent runs on in all projects. Runs already going finish on the model they started with." />
         <div className="space-y-5 px-4 pb-4">
@@ -197,6 +200,7 @@ function InstallSettings() {
           </div>
         </div>
       </Card>
+      )}
 
       <Card>
         <CardHeader title="This month, all projects" sub={`Runs since ${new Date(u.since).toLocaleDateString(undefined, { month: 'long', day: 'numeric' })} in every project; ${d.projectsOn === 1 ? '1 project has' : `${fmtNum(d.projectsOn)} projects have`} the agent on. Costs are estimates from list prices.`} />

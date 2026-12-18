@@ -206,11 +206,12 @@ export interface Workspace {
   limits: WorkspaceLimits; // what applies now (its own, else the platform's defaults); null fields: no limit
   usage: WorkspaceUsage;
   features: Record<WorkspaceFeature, boolean>; // what its projects can use: on for the install and allowed by its limits
+  mcpEnabled: boolean; // its own MCP switch (owners and admins, PATCH .../mcp); AI assistants reach it when this and features.mcp are on
   billing: WorkspaceBilling | null; // set by the platform's billing service (platform API), shown as is
 }
 // What a workspace may use, set by the platform's admins or its billing service (PATCH /platform/workspaces/{wid}).
-export type WorkspaceFeature = 'fixAgent' | 'siteReview' | 'aiSearch' | 'googleAds' | 'outreach' | 'recordings';
-export const WORKSPACE_FEATURES: WorkspaceFeature[] = ['fixAgent', 'siteReview', 'aiSearch', 'googleAds', 'outreach', 'recordings'];
+export type WorkspaceFeature = 'fixAgent' | 'siteReview' | 'aiSearch' | 'googleAds' | 'outreach' | 'recordings' | 'mcp';
+export const WORKSPACE_FEATURES: WorkspaceFeature[] = ['fixAgent', 'siteReview', 'aiSearch', 'googleAds', 'outreach', 'recordings', 'mcp'];
 export interface WorkspaceLimits {
   monthlySignals: number | null; // events, recordings, spans, logs and metric points per UTC month; collection pauses when reached
   projects: number | null;
@@ -220,10 +221,11 @@ export interface WorkspaceLimits {
 }
 export interface WorkspaceUsage {
   month: string; // YYYY-MM (UTC)
-  signals: number; // this month so far, from the hourly rollups (up to about an hour behind)
+  signals: number; // this month so far, from the hourly rollups: whole hours up to countedUntil
   projects: number;
   seats: number; // members and pending invites
   checkedAt: string | null; // when `signals` was last counted
+  countedUntil: string | null; // the end of the last hour `signals` includes (the current hour is added after it ends)
 }
 export interface WorkspaceBilling {
   plan: string | null; // e.g. "Pro"
@@ -240,6 +242,7 @@ export interface WorkspaceInvite {
   invitedBy: string;
   createdAt: string;
   expiresAt: string;
+  emailed?: boolean; // POST .../invites only: whether the invite email went out (false: email is off or SES refused it)
 }
 export interface WorkspaceMembers { members: WorkspaceMember[]; invites: WorkspaceInvite[] }
 // GET    /api/workspaces                                  -> Workspace[]
@@ -255,6 +258,7 @@ export interface WorkspaceMembers { members: WorkspaceMember[]; invites: Workspa
 // POST   /api/invites/{id}/accept                         -> Workspace        (the invited email only)
 // DELETE /api/invites/{id}                                -> {ok: true}       (the invited email declines)
 // POST   /api/workspaces/{wid}/billing-link                -> {url}            (owner; RuntimeConfig.billingUrl with a 10-minute hand-off token)
+// PATCH  /api/workspaces/{wid}/mcp    {enabled}           -> Workspace        (owner or admin; whether AI assistants may reach it)
 
 // ---------- platform API (Workspaces mode, docs/workspaces.md) ----------
 // For whatever runs the platform around WGO, e.g. a billing service: /platform/... on the API, authorized with AWS IAM
@@ -307,7 +311,7 @@ export interface WorkspaceAi {
 /** What admins turned on for the whole install (dashboard, not deploy settings). */
 export interface InstallFeatures {
   fixAgent: boolean; // the GitHub Agent
-  mcp: boolean; // the MCP server for AI assistants, with Cognito client registration
+  mcp: boolean; // the MCP server for AI assistants (the install-wide switch; in Workspaces mode each workspace has its own too)
   slackApp: boolean; // the install has a Slack app: "Add to Slack" works in every project
   siteReview: boolean; // Site reviews (on the GitHub Agent's model)
   googleAds: boolean; // Google Ads: the install has a Google OAuth client and an Ads developer token
@@ -319,6 +323,43 @@ export interface InstallSettings extends InstallFeatures {
   mcpUrl: string | null; // where MCP clients connect (the deployed McpUrl)
 }
 // PATCH /api/install/mcp {enabled}, PUT /api/install/slack {clientId, clientSecret}, DELETE /api/install/slack
+
+// ---------- AI assistants (MCP): approving and revoking them ----------
+// An assistant signs in through /mcp/authorize, which opens the dashboard's consent page (#/connect?<its OAuth query>).
+// Nothing reaches the assistant until the person approves it there: MCP requests without an approval get 401.
+export interface McpConsentWorkspace {
+  id: string;
+  name: string;
+  available: boolean; // MCP is on for it (its own switch and its plan)
+  granted: boolean; // already approved for this assistant
+}
+export interface McpAuthorizeInfo {
+  clientId: string;
+  clientName: string; // what the assistant calls itself (it chose this when it registered)
+  redirectUri: string; // where the sign-in goes back to
+  redirectHost: string; // e.g. "localhost" or "claude.ai"
+  local: boolean; // redirectUri is on this computer (localhost): only an app running here receives the sign-in
+  approved: boolean; // already approved by you: the page continues straight away
+  workspaces: McpConsentWorkspace[] | null; // Workspaces mode: what you can approve; null: all your projects
+}
+export interface McpConsentRequest {
+  query: string; // the OAuth query /mcp/authorize received, as is
+  allow: boolean;
+  workspaceIds?: string[]; // Workspaces mode, with allow
+}
+export interface McpGrant {
+  clientId: string;
+  clientName: string;
+  email: string; // who approved it
+  redirectHost: string;
+  workspaceIds: string[] | null; // null: all of that person's projects (outside Workspaces mode)
+  createdAt: string;
+  lastUsedAt: string | null;
+}
+// GET    /api/mcp/authorize?<OAuth query>            -> McpAuthorizeInfo (400 when the request isn't valid)
+// POST   /api/mcp/consent  McpConsentRequest         -> {redirect}  (where the browser goes next: Cognito sign-in, or back to the assistant with access_denied)
+// GET    /api/mcp/grants[?workspace={wid}]           -> McpGrant[]  (yours; with workspace: everyone's for it, owners and admins)
+// DELETE /api/mcp/grants/{clientId}[?workspace={wid}&email=] -> {ok: true} (yours, or with workspace: removes that workspace from anyone's, owners and admins)
 
 // ---------- product analytics ----------
 export type EventType = 'pageview' | 'click' | 'error' | 'http_error' | 'custom' | 'vitals' | 'identify' | 'scroll';

@@ -252,7 +252,12 @@ function Members({ w, email }: { w: Workspace; email: string }) {
           <CardHeader title="Invite someone" sub={`They get an email with a link and join when they sign in with that address.${seats !== null ? ` ${w.usage.seats} of ${seats} seats used (members and open invites).` : ''}`} />
           <form className="flex flex-wrap gap-3 px-4 pb-4" onSubmit={(e) => {
             e.preventDefault(); const v = inv.trim(); if (!v) return;
-            invite.mutate({ email: v, role }, { onSuccess: () => { setInv(''); toast({ title: `Invite sent to ${v}`, tone: 'good' }); }, onError: fail('Invite failed') });
+            invite.mutate({ email: v, role }, { onSuccess: (i) => {
+              setInv('');
+              toast(i.emailed === false
+                ? { title: `Invited ${v}`, body: 'No email went out. They see the invite when they sign in with that address.', tone: 'good' }
+                : { title: `Invite sent to ${v}`, tone: 'good' });
+            }, onError: fail('Invite failed') });
           }}>
             <input className="field min-w-[220px] flex-1" type="email" placeholder="teammate@company.com" value={inv} onChange={(e) => setInv(e.target.value)} />
             <select className="field !w-36" value={role} onChange={(e) => setInvRole(e.target.value as WorkspaceRole)} aria-label="Role">
