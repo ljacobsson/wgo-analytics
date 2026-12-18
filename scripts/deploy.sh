@@ -12,6 +12,8 @@
 #   DNS_PROFILE            AWS profile of another account whose Route 53 zone holds CUSTOM_DOMAIN's parent domain: the deploy
 #                          creates a zone for CUSTOM_DOMAIN in this account and delegates it there (NS records), so the
 #                          certificate and DNS are automatic again
+#   SIGN_IN_DOMAIN         e.g. auth.example.com: "Continue with Google" signs in there instead of *.amazoncognito.com, so
+#                          Google's consent screen shows your domain. Zone, certificate and DNS work as for CUSTOM_DOMAIN
 #   ALLOWED_EMAIL_DOMAINS  comma-separated, e.g. "example.com,*.example.org": only these can sign up / sign in
 #   ALLOW_SELF_SIGNUP      true (default) | false
 #   ADMIN_EMAILS           comma-separated: who sees the Costs page and manages budgets (default: the first project's owners)
@@ -57,6 +59,7 @@ export AWS_REGION
 CUSTOM_DOMAIN="${CUSTOM_DOMAIN:-}"
 HOSTED_ZONE_ID="${HOSTED_ZONE_ID:-}"
 CERTIFICATE_ARN="${CERTIFICATE_ARN:-}"
+SIGN_IN_DOMAIN="${SIGN_IN_DOMAIN:-}"
 ALLOWED_EMAIL_DOMAINS="${ALLOWED_EMAIL_DOMAINS:-}"
 
 step() { printf '\n\033[1;35m▸ %s\033[0m\n' "$*"; }
@@ -88,7 +91,7 @@ find_zone() {
 # DNS_PROFILE: CUSTOM_DOMAIN's parent zone is in another account. Gives the domain its own zone in this account (once)
 # and points the parent at it with NS records (every deploy, so a changed delegation is repaired). Prints the zone id.
 delegate_zone() {
-  local domain="$1" parent zone ns changes
+  local domain="$1" zone_param="${2:-HostedZoneId}" parent zone ns changes
   parent="$(find_zone "$domain" "$DNS_PROFILE")"
   [ -n "$parent" ] || die "No Route 53 zone for $domain in the account of DNS_PROFILE=$DNS_PROFILE either."
   # This account's public zones named $domain. Compare PrivateZone with `false`: in JMESPath `!Config.PrivateZone` is
@@ -98,7 +101,7 @@ delegate_zone() {
     --query "HostedZones[?Name=='$domain.' && Config.PrivateZone==\`false\`].[Id,ResourceRecordSetCount]" --output text 2>/dev/null || true)"
   # More than one (left by that bug): reuse the zone the stack already uses, else the one with the most records.
   used="$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" --region "$AWS_REGION" \
-    --query "Stacks[0].Parameters[?ParameterKey=='HostedZoneId'].ParameterValue | [0]" --output text 2>/dev/null || true)"
+    --query "Stacks[0].Parameters[?ParameterKey=='$zone_param'].ParameterValue | [0]" --output text 2>/dev/null || true)"
   zone=""
   while read -r id count; do
     [ -n "$id" ] || continue
@@ -158,6 +161,27 @@ if [ "$FRONTEND_ONLY" = false ]; then
     fi
   fi
 
+  # SIGN_IN_DOMAIN: Cognito's own domain for "Continue with Google". Its parent domain must resolve, and Cognito wants
+  # the certificate issued before it creates the domain (certificate.yaml waits for that).
+  SIGN_IN_ZONE_ID="" SIGN_IN_CERTIFICATE_ARN=""
+  if [ -n "$SIGN_IN_DOMAIN" ]; then
+    [ -n "${GOOGLE_SIGNIN_CLIENT_ID:-}" ] || printf '\033[1;33m! SIGN_IN_DOMAIN is only used by Google sign-in, and GOOGLE_SIGNIN_CLIENT_ID is not set.\033[0m\n'
+    ! command -v dig >/dev/null || [ -n "$(dig +short "${SIGN_IN_DOMAIN#*.}" A 2>/dev/null)" ] \
+      || die "SIGN_IN_DOMAIN=$SIGN_IN_DOMAIN: its parent domain ${SIGN_IN_DOMAIN#*.} has no A record, and Cognito requires one."
+    if [ -n "${DNS_PROFILE:-}" ]; then SIGN_IN_ZONE_ID="$(delegate_zone "$SIGN_IN_DOMAIN" SignInHostedZoneId)"; fi
+    [ -n "$SIGN_IN_ZONE_ID" ] || SIGN_IN_ZONE_ID="$(find_zone "$SIGN_IN_DOMAIN")"
+    [ -n "$SIGN_IN_ZONE_ID" ] || die "No Route 53 zone found for $SIGN_IN_DOMAIN. If its parent domain's zone is in another AWS account, set DNS_PROFILE."
+    step "Certificate for $SIGN_IN_DOMAIN (us-east-1, DNS-validated in zone $SIGN_IN_ZONE_ID; first run takes a few minutes)"
+    aws cloudformation deploy \
+      --region us-east-1 \
+      --stack-name "$STACK_NAME-sign-in-certificate" \
+      --template-file "$ROOT/backend/certificate.yaml" \
+      --parameter-overrides "DomainName=$SIGN_IN_DOMAIN" "HostedZoneId=$SIGN_IN_ZONE_ID" \
+      --no-fail-on-empty-changeset
+    SIGN_IN_CERTIFICATE_ARN="$(aws cloudformation describe-stacks --region us-east-1 --stack-name "$STACK_NAME-sign-in-certificate" \
+      --query "Stacks[0].Outputs[?OutputKey=='CertificateArn'].OutputValue" --output text)"
+  fi
+
   step "Backend: install, test, build"
   cd "$ROOT/backend"
   npm ci --no-audit --no-fund
@@ -186,6 +210,7 @@ if [ "$FRONTEND_ONLY" = false ]; then
       || die "GOOGLE_SIGNIN_CLIENT_ID is set but the secret $STACK_NAME/google-sign-in is missing. Create it with the OAuth client's secret: aws secretsmanager create-secret --region $AWS_REGION --name $STACK_NAME/google-sign-in --secret-string '<client secret>'"
     overrides+=("GoogleSignInClientId=$GOOGLE_SIGNIN_CLIENT_ID")
   fi
+  [ -n "$SIGN_IN_DOMAIN" ] && overrides+=("SignInDomain=$SIGN_IN_DOMAIN" "SignInCertificateArn=$SIGN_IN_CERTIFICATE_ARN" "SignInHostedZoneId=$SIGN_IN_ZONE_ID")
   # these moved to the dashboard; say so instead of ignoring them quietly
   for v in MCP_ENABLED FIX_AGENT FIX_AGENT_MODEL_ID SLACK_CLIENT_ID SLACK_CLIENT_SECRET; do
     [ -n "${!v:-}" ] && echo "  note: $v in deploy.env is no longer used. Admins set it in the dashboard (AI assistants, GitHub Agent and Triggers pages)." >&2
@@ -228,7 +253,8 @@ MCP_URL="$(out McpUrl)"
 # "Continue with Google" on the sign-in page (GOOGLE_SIGNIN_CLIENT_ID): managed login's address for the redirect
 GOOGLE_SIGNIN="$(out GoogleSignIn)"
 [ "$GOOGLE_SIGNIN" = "true" ] || GOOGLE_SIGNIN=false
-AUTH_DOMAIN="$(out CognitoDomain)"
+AUTH_DOMAIN="$(out SignInDomainUrl)"
+[ -z "$AUTH_DOMAIN" ] || [ "$AUTH_DOMAIN" = "None" ] && AUTH_DOMAIN="$(out CognitoDomain)" # a stack from before SignInDomainUrl
 [ "$AUTH_DOMAIN" = "None" ] && AUTH_DOMAIN=""
 # the allowlist the stack actually runs with (also right for --frontend-only)
 DEPLOYED_ALLOWLIST="$(aws cloudformation describe-stacks --stack-name "$STACK_NAME" --region "$AWS_REGION" \

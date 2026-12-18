@@ -36,7 +36,19 @@ Parameters:
   GoogleSignInClientId:
     Type: String
     Default: ''
-    Description: 'Optional "Continue with Google" on the sign-in page: the client ID of a Google OAuth web client whose redirect URI is the CognitoDomain output + /oauth2/idpresponse. Its client secret goes in the Secrets Manager secret <stack name>/google-sign-in (plain text). Requires CustomDomain. Empty = email and password only.'
+    Description: 'Optional "Continue with Google" on the sign-in page: the client ID of a Google OAuth web client whose redirect URI is the SignInDomainUrl output + /oauth2/idpresponse. Its client secret goes in the Secrets Manager secret <stack name>/google-sign-in (plain text). Requires CustomDomain. Empty = email and password only.'
+  SignInDomain:
+    Type: String
+    Default: ''
+    Description: 'Optional own domain for the Cognito pages that "Continue with Google" passes through (e.g. auth.example.com), so Google shows it instead of *.amazoncognito.com. Requires SignInCertificateArn, and its parent domain must have an A record. The amazoncognito.com domain stays for MCP sign-in.'
+  SignInCertificateArn:
+    Type: String
+    Default: ''
+    Description: ACM certificate for SignInDomain, in us-east-1. scripts/deploy.sh creates one for you.
+  SignInHostedZoneId:
+    Type: String
+    Default: ''
+    Description: Optional Route 53 hosted zone of SignInDomain. When set, its DNS records are created automatically.
   AdminEmails:
     Type: String
     Default: ''
@@ -144,6 +156,8 @@ Conditions:
   HasEmailAllowlist: !Not [!Equals [!Ref AllowedEmailDomains, '']]
   HasGoogleSignIn: !Not [!Equals [!Ref GoogleSignInClientId, '']]
   HasPreSignUp: !Or [!Condition HasEmailAllowlist, !Condition HasGoogleSignIn]
+  HasSignInDomain: !Not [!Equals [!Ref SignInDomain, '']]
+  HasSignInDns: !And [!Condition HasSignInDomain, !Not [!Equals [!Ref SignInHostedZoneId, '']]]
   IsInstantDemo: !Equals [!Ref InstantDemo, 'true']
   WorkspacesOn: !Equals [!Ref Workspaces, 'true']
 
@@ -160,6 +174,11 @@ Rules:
     Assertions:
       - Assert: !Not [!Equals [!Ref CustomDomain, '']]
         AssertDescription: GoogleSignInClientId requires CustomDomain (Google sends users back to the dashboard on it).
+  SignInDomainNeedsCertificate:
+    RuleCondition: !Not [!Equals [!Ref SignInDomain, '']]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref SignInCertificateArn, '']]
+        AssertDescription: SignInDomain requires SignInCertificateArn (an ACM certificate in us-east-1). scripts/deploy.sh creates it when the domain's hosted zone is in Route 53.
   WorkspacesNeedAdmins:
     RuleCondition: !Equals [!Ref Workspaces, 'true']
     Assertions:
@@ -464,6 +483,17 @@ Resources:
       Domain: !Sub
         - 'wgo-${Id}'
         - Id: !Select [0, !Split ['-', !Select [2, !Split ['/', !Ref AWS::StackId]]]]
+      ManagedLoginVersion: 2
+
+  # SignInDomain: the same managed login on our own domain, for "Continue with Google" (Google's consent screen shows
+  # this domain). A pool has one prefix domain and one custom domain; the prefix one above stays for MCP clients.
+  SignInUserPoolDomain:
+    Type: AWS::Cognito::UserPoolDomain
+    Condition: HasSignInDomain
+    Properties:
+      UserPoolId: !Ref UserPool
+      Domain: !Ref SignInDomain
+      CustomDomainConfig: { CertificateArn: !Ref SignInCertificateArn }
       ManagedLoginVersion: 2
 
   # Identifier = the MCP URL, so `resource=<MCP URL>` and the scope `<MCP URL>/read` belong together.
@@ -2472,6 +2502,19 @@ Resources:
           Type: AAAA
           AliasTarget: { DNSName: !GetAtt WebDistribution.DomainName, HostedZoneId: Z2FDTNDATAQYW2 }
 
+  SignInDnsRecords:
+    Type: AWS::Route53::RecordSetGroup
+    Condition: HasSignInDns
+    Properties:
+      HostedZoneId: !Ref SignInHostedZoneId
+      RecordSets:
+        - Name: !Ref SignInDomain
+          Type: A
+          AliasTarget: { DNSName: !GetAtt SignInUserPoolDomain.CloudFrontDistribution, HostedZoneId: Z2FDTNDATAQYW2 }
+        - Name: !Ref SignInDomain
+          Type: AAAA
+          AliasTarget: { DNSName: !GetAtt SignInUserPoolDomain.CloudFrontDistribution, HostedZoneId: Z2FDTNDATAQYW2 }
+
 Outputs:
   # Workspaces mode: where services of this account (e.g. a billing service) call the platform API, and what their IAM
   # policy allows (execute-api:Invoke on PlatformApiArn)
@@ -2537,6 +2580,14 @@ Outputs:
     Value: !Sub
       - 'https://wgo-${Id}.auth.${AWS::Region}.amazoncognito.com'
       - Id: !Select [0, !Split ['-', !Select [2, !Split ['/', !Ref AWS::StackId]]]]
+  SignInDomainUrl:
+    Description: Where "Continue with Google" signs in (SignInDomain, else CognitoDomain). Google's redirect URI is this + /oauth2/idpresponse
+    Value: !If
+      - HasSignInDomain
+      - !Sub 'https://${SignInDomain}'
+      - !Sub
+        - 'https://wgo-${Id}.auth.${AWS::Region}.amazoncognito.com'
+        - Id: !Select [0, !Split ['-', !Select [2, !Split ['/', !Ref AWS::StackId]]]]
   GoogleSignIn:
     Description: Whether the sign-in page offers "Continue with Google" (GoogleSignInClientId)
     Value: !If [HasGoogleSignIn, 'true', 'false']

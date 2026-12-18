@@ -540,6 +540,7 @@ change them later by re-running the deploy.
 | `ALLOWED_EMAIL_DOMAINS` | anyone | Comma-separated, e.g. `example.com,*.example.org`; only these emails can sign up and use the dashboard |
 | `ALLOW_SELF_SIGNUP` | `true` | `false` = only users you create in Cognito can sign in |
 | `GOOGLE_SIGNIN_CLIENT_ID` | none | Adds "Continue with Google" to the sign-in page; see [Google sign-in](#google-sign-in). Needs `CUSTOM_DOMAIN` |
+| `SIGN_IN_DOMAIN` | none | Your own domain for Google sign-in, e.g. `auth.example.com`, so Google's consent screen shows it; see [Google sign-in](#google-sign-in) |
 | `ADMIN_EMAILS` | owners of the first project | Comma-separated emails that can see the Costs page and manage budgets (which can stop every project collecting data) |
 | `DELETION_PROTECTION` | `false` | DSQL cluster deletion protection; turn on for production |
 | `MAX_RETENTION_DAYS` | `400` | Longest raw-data retention a project owner can choose (the default is 90 days); see [Cost awareness](#cost-awareness) |
@@ -574,14 +575,23 @@ aws cognito-idp admin-create-user --user-pool-id <UserPoolId output> --username 
 password. It needs `CUSTOM_DOMAIN`, because Google sends users back to the dashboard there.
 1. In Google Cloud (APIs & Services), set up the OAuth consent screen with the scopes `openid`, `email` and
    `profile`. Then create an OAuth client ID of type **Web application**:
-   - **Authorized JavaScript origins:** the `CognitoDomain` stack output, e.g.
-     `https://wgo-1a2b3c4d.auth.eu-west-1.amazoncognito.com`.
+   - **Authorized JavaScript origins:** the `SignInDomainUrl` stack output, e.g.
+     `https://wgo-1a2b3c4d.auth.eu-west-1.amazoncognito.com`, or `https://auth.example.com` with `SIGN_IN_DOMAIN`.
    - **Authorized redirect URIs:** the same address followed by `/oauth2/idpresponse`.
 2. Store the client secret in the stack's region:
    ```bash
    aws secretsmanager create-secret --name <stack name>/google-sign-in --secret-string '<client secret>'
    ```
 3. Set `GOOGLE_SIGNIN_CLIENT_ID=<client ID>` and deploy.
+
+Google's consent screen names the domain the sign-in goes through: without more setup, that's
+`wgo-….auth.<region>.amazoncognito.com`. To show your own, set `SIGN_IN_DOMAIN`, e.g. `auth.example.com`:
+- Its zone, certificate and DNS records are set up like `CUSTOM_DOMAIN`'s, including `DNS_PROFILE`.
+- Its parent domain (`example.com`) must have an A record, which Cognito requires.
+- Add `https://auth.example.com/oauth2/idpresponse` to the OAuth client's redirect URIs before you deploy. Keep the
+  amazoncognito.com one: MCP sign-in still uses it.
+- To show your app's name and logo instead of a domain, Google also needs to verify your brand (Google Auth Platform,
+  Branding), which needs a domain you own.
 
 Someone who signs in with Google has the same WGO account as someone who signs in with a password at the same email
 address, because WGO identifies users by email. Accounts whose email Google hasn't verified are turned away.

@@ -35,6 +35,8 @@ const REMEMBER_KEY = 'wgo.remember';
 const allowedDomains = () => getConfig().allowedEmailDomains ?? [];
 /** Self sign-up is on unless the deploy says otherwise (AllowSelfSignup=false: accounts are created in Cognito). */
 const signupOpen = () => getConfig().selfSignup !== false;
+/** The card's glass tint over the page colour: the backdrop's dots and lines stay behind it, not inside it. */
+const OPAQUE = { background: 'linear-gradient(var(--surface), var(--surface)), var(--bg)' };
 /** "Continue with Google" (GoogleSignInClientId in the deploy). */
 const googleOpen = () => getConfig().googleSignIn === true && !!getConfig().authDomain;
 
@@ -143,7 +145,7 @@ function AuthForms({ initial }: { initial: 'signin' | 'signup' }) {
             {"What's going on?".split(' ').map((w, i) => <span key={i} aria-hidden>{i > 0 && ' '}<Float radius={90} strength={1.6} tilt={0.4}>{w}</Float></span>)}
           </p>
         </div>
-        <div key={screen} className="anim-pop glass mt-9 w-full max-w-[400px] p-7 shadow-[var(--shadow)]">
+        <div key={screen} className="anim-pop glass mt-9 w-full max-w-[400px] p-7 shadow-[var(--shadow)]" style={OPAQUE}>
           {(screen === 'confirm' || screen === 'reset' || screen === 'forgot') && <button onClick={() => go('signin')} className="mb-5 inline-flex items-center gap-1 text-[12.5px] text-muted hover:text-fg cursor-pointer"><ArrowLeft size={14} />Back</button>}
           <h1 className="text-[20px] font-semibold tracking-tight">{title}</h1>
           <p className={cn('mt-1.5 text-[13.5px] text-muted', !sub && 'sr-only')}>{sub ?? 'Sign in to WGO'}</p>
