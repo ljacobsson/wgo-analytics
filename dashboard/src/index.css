@@ -123,8 +123,6 @@ body {
   background:
     radial-gradient(900px 480px at 15% -10%, var(--glow1), transparent 70%),
     radial-gradient(700px 400px at 95% 0%, var(--glow2), transparent 70%),
-    linear-gradient(var(--grid) 1px, transparent 1px) 0 0 / 40px 40px,
-    linear-gradient(90deg, var(--grid) 1px, transparent 1px) 0 0 / 40px 40px,
     var(--bg);
 }
 
