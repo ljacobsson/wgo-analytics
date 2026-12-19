@@ -1,6 +1,7 @@
 import { getConfig } from './config';
 import { getIdToken, refreshTokens, signOut } from '../auth/cognito';
 import { KIOSK_API_TOKEN } from '../lib/kiosk';
+import { SHARE_TOKEN } from '../lib/share';
 
 export class ApiError extends Error {
   status: number;
@@ -23,12 +24,14 @@ function kioskPath(path: string): string {
 }
 
 export async function api<T>(path: string, opts: { method?: string; body?: unknown; params?: Params; signal?: AbortSignal } = {}): Promise<T> {
-  const url = new URL(getConfig().apiUrl + (KIOSK_API_TOKEN ? kioskPath(path) : path), window.location.origin);
+  // a public dashboard link reads its own two routes (/share/v1/…) and nothing else
+  if (SHARE_TOKEN && !path.startsWith('/share/')) throw new ApiError(403, 'Not available on a shared dashboard');
+  const url = new URL(getConfig().apiUrl + (SHARE_TOKEN ? path : KIOSK_API_TOKEN ? kioskPath(path) : path), window.location.origin);
   for (const [k, v] of Object.entries(opts.params ?? {})) {
     if (v !== undefined && v !== null && v !== '' && v !== false) url.searchParams.set(k, v === true ? '1' : String(v));
   }
   const doFetch = async () => {
-    const token = KIOSK_API_TOKEN ?? (await getIdToken());
+    const token = SHARE_TOKEN ?? KIOSK_API_TOKEN ?? (await getIdToken());
     return fetch(url, {
       method: opts.method ?? 'GET',
       signal: opts.signal,
@@ -37,7 +40,7 @@ export async function api<T>(path: string, opts: { method?: string; body?: unkno
     });
   };
   let res = await doFetch();
-  if (!KIOSK_API_TOKEN) {
+  if (!KIOSK_API_TOKEN && !SHARE_TOKEN) {
     // refreshTokens() ends the session itself when Cognito rejects the refresh token; a failed refresh for any
     // other reason (network, throttling) keeps it. Only a 401 with freshly refreshed tokens means signing out.
     if (res.status === 401 && (await refreshTokens())) {

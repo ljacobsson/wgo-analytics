@@ -3164,6 +3164,14 @@ export interface ImportResult {
 // GET    /api/projects/{pid}/dashboards/{id}/tiles/{tileId}/data?from&to  -> SqlResult of a SQL tile's saved query
 //        (also GET /kiosk/v1/dashboards/{id}/tiles/{tileId}/data: kiosks run a tile's query, never SQL of their own)
 // DELETE /api/projects/{pid}/dashboards/{id}            -> 204
+// Public link (any member): anyone with it sees this one dashboard, without signing in.
+// GET    /api/projects/{pid}/dashboards/{id}/share      -> DashboardShare | null
+// POST   /api/projects/{pid}/dashboards/{id}/share      -> DashboardShare (turns the link on, or replaces it: the old one stops working)
+// DELETE /api/projects/{pid}/dashboards/{id}/share      -> { ok: true } (turns it off)
+// The public page, at #/share/<token>, reads with Authorization: Bearer <token>:
+// GET    /share/v1/dashboard        -> SharedDashboard
+// GET    /share/v1/tiles/{tileId}   -> SharedTileData (the tile's saved query over the dashboard's saved range and filters;
+//                                     the request carries no query, range or filters of its own)
 export type TileViz = 'number' | 'line' | 'area' | 'bars' | 'top' | 'table' | 'text'
   | 'columns' | 'pie' | 'scatter'; // SQL tiles only: bars per category, a donut of shares, numbers against numbers
 export type TileUnit = 'count' | 'ms' | 's' | 'bytes' | 'percent' | 'score' | 'none';
@@ -3216,6 +3224,25 @@ export interface DashboardSummary {
   tiles: number;
   createdBy: string;
   updatedAt: string;
+}
+export interface DashboardShare {
+  token: string; // dsh_…; the link is <dashboard>/#/share/<token>
+  createdBy: string;
+  createdAt: string;
+  lastViewedAt: string | null; // updated at most every 10 minutes
+}
+export interface SharedDashboard {
+  name: string;
+  range: string; // the dashboard's saved range ('24h' if none); tiles with their own range keep it
+  filters?: Filter[]; // the dashboard's saved filters, applied by the server
+  tiles: DashboardTile[]; // SQL tiles come without their query text (sql.query is '')
+  updatedAt: string;
+}
+export interface SharedTileData {
+  from: string;
+  to: string;
+  result?: QueryResult; // measure tiles
+  sql?: SqlResult; // SQL tiles (elapsedMs and scanned are 0)
 }
 
 // ---------- GitHub Agent (opt-in: EnableFixAgent at deploy, then per project) ----------

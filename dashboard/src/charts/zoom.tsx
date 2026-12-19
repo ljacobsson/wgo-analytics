@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from 'react';
 import { isKiosk } from '../lib/kiosk';
+import { SHARE_TOKEN } from '../lib/share';
 import { useSetParams } from '../lib/router';
 import { fmtTipTime } from './util';
 
@@ -22,7 +23,8 @@ export function useZoom(): ((from: number, to: number) => void) | null {
     if (b - a < MIN_ZOOM_MS) { const mid = (a + b) / 2; a = mid - MIN_ZOOM_MS / 2; b = mid + MIN_ZOOM_MS / 2; }
     set({ range: 'custom', from: new Date(a).toISOString(), to: new Date(b).toISOString() }, false);
   }, [set]);
-  return isKiosk() ? null : zoom;
+  // a shared dashboard shows its saved range only
+  return isKiosk() || SHARE_TOKEN ? null : zoom;
 }
 
 /** The window twice as long around the same middle (not past now, at most the API's 92 days). */

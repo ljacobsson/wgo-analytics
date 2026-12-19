@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, Copy, LayoutGrid, Move, MoreHorizontal, Pin, Plus, Trash2 } from 'lucide-react';
+import { Check, ChevronDown, Copy, LayoutGrid, Link2, Move, MoreHorizontal, Pin, Plus, Trash2 } from 'lucide-react';
 import type { DashboardConfig, DashboardTile } from '../api/contract';
 import { useDashboard, useDashboards, useDeleteDashboard, useDuplicateDashboard, useUpdateDashboard } from '../api/hooks';
 import { cn, relTime } from '../lib/format';
@@ -12,6 +12,7 @@ import { FilterChips, ReadOnlyFilters } from '../ui/FilterBar';
 import { Popover } from '../ui/Popover';
 import { Button, Card, Dialog, Drawer, EmptyState, ErrorState, Skeleton, useToast } from '../ui/kit';
 import { NewDashboardDialog } from './DashboardsPage';
+import { ShareDialog } from './ShareDialog';
 import { Grid } from './Grid';
 import { defaultSize, freeSpot } from './layout';
 import { BUILTIN, type MeasureDef } from './measures';
@@ -98,7 +99,7 @@ export function DashboardPage({ id, readOnly = isKiosk(), pollMs }: { id: string
   return (
     <>
       <div className="space-y-3">
-        <Header name={dash.data.name} id={id} readOnly={readOnly} editing={editing} saving={update.isPending || !!timer.current}
+        <Header name={dash.data.name} id={id} savedRange={config.range} readOnly={readOnly} editing={editing} saving={update.isPending || !!timer.current}
           updatedAt={dash.data.updatedAt} onEdit={() => setEditing(!editing)} onAdd={() => setEditor({ tile: null })}
           onSaveDefaults={() => {
             const r = route.params.get('range');
@@ -152,8 +153,8 @@ function LiveTile({ tile, height, filters, dashboardId, ...rest }: { tile: Dashb
   return <TileFrame data={data} height={height} filtered={!!filters} {...rest} />;
 }
 
-function Header({ name, id, readOnly, editing, saving, updatedAt, onEdit, onAdd, onSaveDefaults }: {
-  name: string; id: string; readOnly: boolean; editing: boolean; saving: boolean; updatedAt: string;
+function Header({ name, id, savedRange, readOnly, editing, saving, updatedAt, onEdit, onAdd, onSaveDefaults }: {
+  name: string; id: string; savedRange: string | undefined; readOnly: boolean; editing: boolean; saving: boolean; updatedAt: string;
   onEdit: () => void; onAdd: () => void; onSaveDefaults: () => void;
 }) {
   const { project } = useProject();
@@ -168,6 +169,7 @@ function Header({ name, id, readOnly, editing, saving, updatedAt, onEdit, onAdd,
   const [switcher, setSwitcher] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [sharing, setSharing] = useState(false);
   const menuRef = useRef<HTMLButtonElement>(null);
   const switchRef = useRef<HTMLButtonElement>(null);
   const rename = () => {
@@ -202,6 +204,7 @@ function Header({ name, id, readOnly, editing, saving, updatedAt, onEdit, onAdd,
       <Popover anchor={menuRef} open={menu} onClose={() => setMenu(false)} width={290}>
         <div className="p-1.5">
           <button className={item} onClick={() => { setMenu(false); onSaveDefaults(); }}><Pin size={14} />Save range and filters as default</button>
+          <button className={item} onClick={() => { setMenu(false); setSharing(true); }}><Link2 size={14} />Public link</button>
           <button className={item} onClick={() => { setMenu(false); duplicate.mutate(id, { onSuccess: (d) => navigate(pageHref(project.id, `dashboards/${d.id}`, route.params)) }); }}><Copy size={14} />Duplicate dashboard</button>
           <button className={cn(item, 'text-bad')} onClick={() => { setMenu(false); setConfirm(true); }}><Trash2 size={14} />Delete dashboard</button>
         </div>
@@ -209,9 +212,10 @@ function Header({ name, id, readOnly, editing, saving, updatedAt, onEdit, onAdd,
       <Dialog open={confirm} onClose={() => setConfirm(false)} title={`Delete “${name}”?`}
         footer={<><Button variant="ghost" onClick={() => setConfirm(false)}>Cancel</Button>
           <Button variant="danger" onClick={() => del.mutate(id, { onSuccess: () => navigate(pageHref(project.id, 'dashboards', route.params)) })}>Delete</Button></>}>
-        <p className="text-[13px] text-muted">The dashboard is removed for everyone in {project.name}, and kiosk screens showing it go blank. The data it shows is not affected.</p>
+        <p className="text-[13px] text-muted">The dashboard is removed for everyone in {project.name}, kiosk screens showing it go blank, and its public link stops working. The data it shows is not affected.</p>
       </Dialog>
       {creating && <NewDashboardDialog onClose={() => setCreating(false)} />}
+      {sharing && <ShareDialog id={id} name={name} savedRange={savedRange} onClose={() => setSharing(false)} />}
     </div>
   );
 }

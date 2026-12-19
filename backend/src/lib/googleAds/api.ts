@@ -13,8 +13,8 @@ export const ADS_VERSION = 'v26'; // sunsets November 2027
 const BASE = `https://googleads.googleapis.com/${ADS_VERSION}`;
 export const DEVELOPER_TOKEN_SECRET = 'google-ads-developer-token';
 
-export async function developerToken(): Promise<string | null> {
-  return (await getSecret(DEVELOPER_TOKEN_SECRET)) ?? (process.env.GOOGLE_ADS_DEVELOPER_TOKEN || null);
+export async function developerToken(fresh = false): Promise<string | null> {
+  return (await getSecret(DEVELOPER_TOKEN_SECRET, fresh)) ?? (process.env.GOOGLE_ADS_DEVELOPER_TOKEN || null);
 }
 
 /** Access revoked, or the account can no longer be read: the project has to connect again (or pick another account). */

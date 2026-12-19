@@ -64,6 +64,7 @@ export const FUNCTIONS: Record<string, { category: CostCategory; memoryMb: numbe
   McpAuthFunction: { category: 'querying', memoryMb: 256 },
   WidgetFunction: { category: 'querying', memoryMb: 2048 },
   KioskFunction: { category: 'querying', memoryMb: 2048 },
+  ShareFunction: { category: 'querying', memoryMb: 2048 },
   WsFunction: { category: 'querying', memoryMb: 1024 },
   MaintenanceFunction: { category: 'other', memoryMb: 3008 },
   MonitorFunction: { category: 'other', memoryMb: 1024 },

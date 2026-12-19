@@ -1636,4 +1636,16 @@ export const SCHEMA_STATEMENTS: string[] = [
    )`,
   // a workspace's MCP switch (owners and admins): null or true = on, false = off
   `ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS mcp_enabled boolean`,
+  // public dashboard links (lib/dashboardShares.ts): one per dashboard. The token is the link's secret; it's kept
+  // readable (like kiosk tokens) so members can copy the link again. It opens that one dashboard and nothing else.
+  `CREATE TABLE IF NOT EXISTS dashboard_shares (
+     project_id uuid NOT NULL,
+     dashboard_id uuid NOT NULL,
+     token text NOT NULL,
+     created_by text NOT NULL,
+     created_at timestamptz NOT NULL DEFAULT now(),
+     last_viewed_at timestamptz,
+     PRIMARY KEY (project_id, dashboard_id)
+   )`,
+  `CREATE UNIQUE INDEX ASYNC IF NOT EXISTS dashboard_shares_token_idx ON dashboard_shares (token)`,
 ];

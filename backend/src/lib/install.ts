@@ -18,7 +18,7 @@ export async function features(): Promise<InstallFeatures> {
 
 export async function getInstall(email: string, apiDomain: string, dashboard: string | null): Promise<InstallSettings> {
   await requireAdmin(email);
-  const [f, s, secret] = await Promise.all([features(), getSetting<SlackAppSetting>('slack_app'), getSecret('slack-client-secret')]);
+  const [f, s, secret] = await Promise.all([features(), getSetting<SlackAppSetting>('slack_app', true), getSecret('slack-client-secret', true)]); // fresh: see googleAppSettings
   return {
     ...f,
     slack: { clientId: s?.clientId ?? null, secretSet: !!(s && secret), fromEnv: !s && !!process.env.SLACK_CLIENT_ID, redirectUrl: redirectUrl(apiDomain), createAppUrl: createAppUrl(apiDomain) },

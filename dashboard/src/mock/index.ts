@@ -2,7 +2,7 @@
  * In-browser mock backend. Loaded only when VITE_MOCK is set (dynamic import in main.tsx).
  * Patches fetch (Cognito + /api/*) and WebSocket so the rest of the app is unchanged.
  */
-import { handleApi, handleKiosk, MockHttpError } from './api';
+import { handleApi, handleKiosk, handleShare, MockHttpError } from './api';
 import { MockWebSocket } from './ws';
 import { MOCK_BILLING_URL, MOCK_TERMS_URL, mockWorkspacesOn } from './workspaces';
 import { reloadTokens } from '../auth/cognito';
@@ -45,6 +45,15 @@ export function installMock() {
     if (url.pathname.endsWith('/config.json') && mockWorkspacesOn()) {
       const c = await (await realFetch(input, init)).json();
       return json({ ...c, workspaces: true, billingUrl: MOCK_BILLING_URL, termsUrl: MOCK_TERMS_URL });
+    }
+    if (url.pathname.startsWith('/share/v1/')) {
+      await delay(60 + Math.random() * 140);
+      try {
+        return json(handleShare(url, new Headers(init?.headers).get('Authorization')?.replace('Bearer ', '') ?? ''));
+      } catch (e) {
+        if (e instanceof MockHttpError) return json({ message: e.message }, e.status);
+        throw e;
+      }
     }
     if (url.pathname.startsWith('/kiosk/v1/')) {
       await delay(60 + Math.random() * 140);

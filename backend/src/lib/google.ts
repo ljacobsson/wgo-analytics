@@ -16,10 +16,10 @@ export interface GoogleApp { clientId: string; clientSecret: string }
 const SECRET_NAME = 'google-client-secret';
 
 /** The install's Google OAuth client ("Sign in with Google"); GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET also work (local development). */
-export async function googleApp(): Promise<GoogleApp | null> {
-  const s = await getSetting<{ clientId: string }>('google_app');
+export async function googleApp(fresh = false): Promise<GoogleApp | null> {
+  const s = await getSetting<{ clientId: string }>('google_app', fresh);
   if (s?.clientId) {
-    const secret = await getSecret(SECRET_NAME);
+    const secret = await getSecret(SECRET_NAME, fresh);
     if (secret) return { clientId: s.clientId, clientSecret: secret };
   }
   const clientId = process.env.GOOGLE_CLIENT_ID ?? '';
@@ -27,8 +27,9 @@ export async function googleApp(): Promise<GoogleApp | null> {
   return clientId && clientSecret ? { clientId, clientSecret } : null;
 }
 
+// Admin pages read fresh: right after a save, the next request may reach a Lambda instance that cached the old value.
 export async function googleAppSettings(): Promise<{ clientId: string | null; secretSet: boolean }> {
-  const [s, secret] = await Promise.all([getSetting<{ clientId: string }>('google_app'), getSecret(SECRET_NAME)]);
+  const [s, secret] = await Promise.all([getSetting<{ clientId: string }>('google_app', true), getSecret(SECRET_NAME, true)]);
   return { clientId: s?.clientId ?? null, secretSet: !!(s && secret) };
 }
 

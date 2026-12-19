@@ -17,9 +17,10 @@ export interface SlackAppSetting { clientId: string }
 const TTL_MS = 30_000;
 const cache = new Map<string, { value: unknown; exp: number }>();
 
-export async function getSetting<T>(key: SettingKey | `secret:${string}`): Promise<T | null> {
+/** `fresh`: skip the cache (another Lambda instance may have just changed the setting). */
+export async function getSetting<T>(key: SettingKey | `secret:${string}`, fresh = false): Promise<T | null> {
   const hit = cache.get(key);
-  if (hit && hit.exp > Date.now()) return hit.value as T | null;
+  if (!fresh && hit && hit.exp > Date.now()) return hit.value as T | null;
   const [r] = await query<{ value: T }>('SELECT value FROM install_settings WHERE key = $1', [key]);
   cache.set(key, { value: r?.value ?? null, exp: Date.now() + TTL_MS });
   return r?.value ?? null;
@@ -91,7 +92,7 @@ const secretId = (name: string) => (process.env.SECRET_PREFIX ? `${process.env.S
 /** `fresh`: skip the 5-minute cache (a secret that was just replaced). */
 export async function getSecret(name: string, fresh = false): Promise<string | null> {
   const id = secretId(name);
-  if (!id) return (await getSetting<{ v: string }>(`secret:${name}`))?.v ?? null;
+  if (!id) return (await getSetting<{ v: string }>(`secret:${name}`, fresh))?.v ?? null;
   const hit = cache.get(`secret:${name}`);
   if (!fresh && hit && hit.exp > Date.now()) return hit.value as string | null;
   sm ??= new SecretsManagerClient({});

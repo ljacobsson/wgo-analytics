@@ -29,6 +29,7 @@ import * as AICC from '../lib/aiSearch/competitorCrawl';
 import * as GH from '../lib/github';
 import * as CTX from '../lib/companyContext';
 import * as DB from '../lib/dashboards';
+import * as SH from '../lib/dashboardShares';
 import * as SUM from '../lib/summaries';
 import { summaryDeck, summaryPdf } from '../lib/summaries/deck';
 import * as G from '../lib/goals';
@@ -376,6 +377,10 @@ async function route(method: string, parts: string[], q: Q, email: string, event
     if (id && action === 'duplicate' && method === 'POST') return DB.duplicateDashboard(pid, id, email);
     if (id && action === 'tiles' && method === 'POST') return DB.addTile(pid, id, jsonBody(event));
     if (id && action === 'tiles' && rest[2] && rest[3] === 'data' && method === 'GET') return DB.tileData(pid, id, rest[2], q);
+    // the public link (lib/dashboardShares.ts)
+    if (id && action === 'share' && !rest[2] && method === 'GET') return SH.getShare(pid, id);
+    if (id && action === 'share' && !rest[2] && method === 'POST') return SH.createShare(pid, id, email);
+    if (id && action === 'share' && !rest[2] && method === 'DELETE') { await SH.deleteShare(pid, id); return { ok: true }; }
     throw new HttpError(405, 'Method not allowed');
   }
 

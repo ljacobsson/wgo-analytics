@@ -16,7 +16,7 @@ const HOST = 'https://wgo.example.com';
 const GROUPS: Array<{ title: string; items: Array<[id: string, label: string]> }> = [
   { title: 'Getting started', items: [['install', 'Installation'], ['first-steps', 'First steps'], ['configuration', 'Configuration'], ['updating', 'Updating and removing']] },
   { title: 'Sending data', items: [['web', 'Web apps'], ['sourcemaps', 'Source maps'], ['otel', 'Backends (OpenTelemetry)'], ['llm', 'LLM apps'], ['trace-linking', 'Browser requests and traces']] },
-  { title: 'Features', items: [['campaigns', 'Campaigns'], ['search-console', 'Google Search Console'], ['flows', 'User flows'], ['retention', 'Retention and cohorts'], ['mcp', 'AI assistants (MCP)'], ['triggers', 'Filters and triggers'], ['suppress', 'Suppressing errors'], ['releases', 'Releases and deploys'], ['why', 'Why did this change?'], ['uptime', 'Uptime checks'], ['lighthouse', 'Lighthouse audits'], ['summaries', 'Executive summaries'], ['costs', 'What the install costs'], ['kiosks', 'Kiosk screens'], ['android', 'Android widget'], ['teams', 'Teams and access']] },
+  { title: 'Features', items: [['campaigns', 'Campaigns'], ['search-console', 'Google Search Console'], ['flows', 'User flows'], ['retention', 'Retention and cohorts'], ['mcp', 'AI assistants (MCP)'], ['triggers', 'Filters and triggers'], ['suppress', 'Suppressing errors'], ['releases', 'Releases and deploys'], ['why', 'Why did this change?'], ['uptime', 'Uptime checks'], ['lighthouse', 'Lighthouse audits'], ['summaries', 'Executive summaries'], ['costs', 'What the install costs'], ['public-dashboards', 'Public dashboard links'], ['kiosks', 'Kiosk screens'], ['android', 'Android widget'], ['teams', 'Teams and access']] },
   { title: 'Operating WGO', items: [['privacy', 'Cookies and privacy'], ['cost', 'Cost awareness'], ['architecture', 'How it works'], ['local-dev', 'Local development'], ['limits', 'Known limits']] },
 ];
 const IDS = GROUPS.flatMap((g) => g.items.map(([id]) => id));
@@ -421,6 +421,15 @@ sam delete --stack-name wgo-certificate --region us-east-1   # only if a certifi
             ]} />
             <P><B>Budgets</B> set a monthly limit for the whole install or one project (a project's spend is estimated from its share of this month's events, recordings and OpenTelemetry items, weighted by what taking each in cost). They alert at the percentages you choose and when the month's forecast passes the limit, on the page and in Slack or a webhook. A budget can also <B>stop collecting data</B> at its limit: WGO then stops storing new data for that project, or every project, until next month, until the limit is raised or someone resumes it. Budgets are checked every 15 minutes.</P>
             <P><B>You're responsible for your AWS bill.</B> Cost figures, budgets and caps are estimates provided as they are, without any warranty, and the authors of WGO accept no responsibility or liability for any AWS charges. Cost Explorer can be a day behind, so spend can pass a limit before WGO notices, and stopping collection can't stop every charge: requests still reach AWS and stored data still costs. For alerts on your whole AWS account, also set up AWS Budgets in the AWS console.</P>
+          </Section>
+
+          <Section id="public-dashboards" title="Public dashboard links">
+            <P>Share one custom dashboard with people who don't sign in to WGO: open the dashboard, click <B>⋯</B> and then <B>Public link</B>, and copy the link. Anyone with it sees that dashboard and nothing else.</P>
+            <List items={[
+              <><B>Only what the dashboard shows.</B> The link's token opens two requests: the dashboard and each tile's data. The server runs the tiles' saved queries over the dashboard's saved range and filters. A viewer can't send a query, pick another range or filter, or open another page. SQL tiles show their result, not their query, and the page doesn't name the project or who made the dashboard.</>,
+              <><B>Always current.</B> Edits to the dashboard show on the link within a minute. To share another range or other filters, save them as the dashboard's default.</>,
+              <><B>Yours to take back.</B> Replace the link if it leaks (the old one stops working at once), or turn it off. Deleting the dashboard or its project removes the link too.</>,
+            ]} />
           </Section>
 
           <Section id="kiosks" title="Kiosk screens">

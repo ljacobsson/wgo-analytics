@@ -36,6 +36,8 @@ import * as AIS from './aiSearchInstall';
 import * as AIP from './aiSearch';
 import * as WSM from './workspaces';
 import * as MCPM from './mcp';
+import type { DashboardShare, QueryResult, SharedDashboard, SharedTileData, SqlResult } from '../api/contract';
+import { tileSpec } from '../dashboards/Tile';
 import * as LLMM from './llm';
 import * as SUMM from './summaries';
 
@@ -46,6 +48,8 @@ type MockDestination = Destination & { projectId: string | null; workspaceId?: s
 interface MockWorkspace { id: string; projectId: string | null; owner: string | null; teamName: string; createdBy: string; createdAt: string }
 interface Db { slackWorkspaces?: MockWorkspace[] }
 interface Db { dashboards?: Record<string, Dashboard[]> }
+interface MockShare extends DashboardShare { pid: string; dashboardId: string }
+interface Db { dashboardShares?: MockShare[] }
 interface Db { datasets?: Record<string, { list?: DS.MockDataset[] }>; importKeys?: Record<string, string> }
 interface Db { summaries?: Record<string, SUMM.MockSummaryStore> }
 interface Db { surveys?: Record<string, SV.StoredSurvey[]> }
@@ -761,7 +765,24 @@ export function handleApi(method: string, url: URL, body: unknown, email: string
         }
         d.updatedAt = at; save(db); return d;
       }
-      if (!action && method === 'DELETE') { db.dashboards![pid] = list.filter((x) => x.id !== id); save(db); return { ok: true }; }
+      if (!action && method === 'DELETE') {
+        db.dashboards![pid] = list.filter((x) => x.id !== id);
+        db.dashboardShares = (db.dashboardShares ?? []).filter((s) => s.dashboardId !== id);
+        save(db); return { ok: true };
+      }
+      if (action === 'share') {
+        const shares = (db.dashboardShares ??= []);
+        const cur = shares.find((s) => s.pid === pid && s.dashboardId === d.id);
+        const pub = (s: MockShare | undefined): DashboardShare | null => (s ? { token: s.token, createdBy: s.createdBy, createdAt: s.createdAt, lastViewedAt: s.lastViewedAt } : null);
+        if (method === 'GET') return pub(cur);
+        if (method === 'POST') {
+          const token = 'dsh_' + Array.from(crypto.getRandomValues(new Uint8Array(40)), (b) => 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'[b % 62]).join('');
+          const next: MockShare = { pid, dashboardId: d.id, token, createdBy: email, createdAt: at, lastViewedAt: null };
+          db.dashboardShares = [...shares.filter((s) => s !== cur), next];
+          save(db); return pub(next);
+        }
+        if (method === 'DELETE') { db.dashboardShares = shares.filter((s) => s !== cur); save(db); return { ok: true }; }
+      }
       if (action === 'duplicate' && method === 'POST') {
         const n: Dashboard = { ...structuredClone(d), id: crypto.randomUUID(), name: `${d.name} (copy)`, createdBy: email, createdAt: at, updatedAt: at };
         list.push(n); save(db); return n;
@@ -931,6 +952,36 @@ export function handleKiosk(url: URL, token: string): unknown {
     return handleApi('GET', new URL(`/api/projects/${pid}/${rest}${url.search}`, url.origin), undefined, 'demo@wgo.dev');
   }
   throw new MockHttpError(401, 'This kiosk link was removed or replaced. Get the current one from the dashboard.');
+}
+
+/** Public dashboard links: /share/v1/dashboard and /share/v1/tiles/{id}, from the dashboard's saved range and filters only. */
+export function handleShare(url: URL, token: string): unknown {
+  const db = load('demo@wgo.dev');
+  const s = (db.dashboardShares ?? []).find((x) => x.token === token);
+  const d = s && db.dashboards?.[s.pid]?.find((x) => x.id === s.dashboardId);
+  if (!s || !d) throw new MockHttpError(401, 'This link was turned off or replaced.');
+  const [, , resource, id, ...extra] = url.pathname.split('/').filter(Boolean);
+  if (resource === 'dashboard' && !id) {
+    s.lastViewedAt = new Date().toISOString(); save(db);
+    return {
+      name: d.name, range: d.config.range ?? '24h', ...(d.config.filters?.length ? { filters: d.config.filters } : {}),
+      tiles: d.config.tiles.map((t) => (t.sql ? { ...t, sql: { ...t.sql, query: '' } } : t)), updatedAt: d.updatedAt,
+    } satisfies SharedDashboard;
+  }
+  const t = resource === 'tiles' && id && !extra.length ? d.config.tiles.find((x) => x.id === decodeURIComponent(id)) : undefined;
+  if (!t || t.viz === 'text') throw new MockHttpError(404, 'No such tile on this dashboard');
+  const RANGE_MS: Record<string, number> = { '15m': 15 * 60e3, '1h': 3600e3, '24h': 86400e3, '7d': 7 * 86400e3, '30d': 30 * 86400e3 };
+  const to = Math.floor(Date.now() / 60e3) * 60e3;
+  const w = { from: new Date(to - (RANGE_MS[t.range ?? d.config.range ?? '24h'] ?? 86400e3)).toISOString(), to: new Date(to).toISOString() };
+  const base = `/api/projects/${s.pid}/dashboards/${d.id}`;
+  if (t.sql) {
+    const sql = handleApi('GET', new URL(`${base}/tiles/${t.id}/data?from=${w.from}&to=${w.to}`, url.origin), undefined, 'demo@wgo.dev') as SqlResult;
+    return { ...w, sql: { ...sql, elapsedMs: 0, scanned: { files: 0, bytes: 0 } } } satisfies SharedTileData;
+  }
+  const spec = tileSpec(t);
+  if (!spec) throw new MockHttpError(404, 'This tile has nothing to show');
+  const q = new URLSearchParams({ q: JSON.stringify(spec), ...w, ...(d.config.filters?.length ? { filters: JSON.stringify(d.config.filters) } : {}) });
+  return { ...w, result: handleApi('GET', new URL(`/api/projects/${s.pid}/query?${q}`, url.origin), undefined, 'demo@wgo.dev') as QueryResult } satisfies SharedTileData;
 }
 
 /** GDPR requests: a pending one is done 8 seconds after it was filed (the real job runs every 15 minutes). */

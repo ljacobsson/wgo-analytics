@@ -208,6 +208,8 @@ export async function duplicateDashboard(pid: string, id: string, email: string)
 export async function deleteDashboard(pid: string, id: string): Promise<void> {
   await getRow(pid, id);
   await query('DELETE FROM dashboards WHERE project_id = $1 AND id = $2', [pid, id]);
+  // its public link (lib/dashboardShares.ts) goes with it
+  await query('DELETE FROM dashboard_shares WHERE project_id = $1 AND dashboard_id = $2', [pid, id]);
 }
 
 /** Add one tile below the others (the "Add to dashboard" buttons and the MCP tool). */

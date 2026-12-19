@@ -144,7 +144,7 @@ export async function adsAvailable(): Promise<boolean> {
 
 export async function appSettings(email: string): Promise<AdsAppSettings> {
   await requireAdmin(email);
-  const [token, app] = await Promise.all([developerToken(), googleApp()]);
+  const [token, app] = await Promise.all([developerToken(true), googleApp(true)]); // fresh: see googleAppSettings
   return { developerTokenSet: !!token, googleApp: !!app };
 }
 

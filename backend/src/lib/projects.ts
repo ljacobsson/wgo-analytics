@@ -302,7 +302,7 @@ export async function rotateKey(email: string, projectId: string): Promise<Proje
  */
 export const PROJECT_CONFIG_TABLES = [
   'project_members', 'kiosks', 'triggers', 'integrations', 'saved_views', 'goals', 'click_aliases', 'topology_groups', 'topology_hidden', 'recording_settings',
-  'error_suppressions', 'budgets', 'destinations', 'slack_workspaces', 'dashboards', 'fix_settings', 'fix_repos', 'surveys',
+  'error_suppressions', 'budgets', 'destinations', 'slack_workspaces', 'dashboards', 'dashboard_shares', 'fix_settings', 'fix_repos', 'surveys',
   'search_console', 'lighthouse_settings', 'lighthouse_pages', 'lighthouse_reports', 'ai_search_settings', 'ai_search_prompts',
   'buffer_connections', 'outreach_settings', 'outreach_batches', 'outreach_posts', 'company_context', 'summaries', 'datasets',
 ] as const;

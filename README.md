@@ -124,6 +124,21 @@ metric.
 
 <br clear="right">
 
+### Public dashboard links
+
+Share one custom dashboard with people who don't sign in to WGO: open the dashboard, click **⋯ → Public link** and
+copy the link. Anyone with it sees that dashboard and nothing else.
+
+- **Only what the dashboard shows.** The link's token opens two requests: the dashboard and each tile's data. The
+  server runs the tiles' saved queries over the dashboard's saved range and filters. A viewer can't send a query,
+  pick another range or filter, or open another page. SQL tiles show their result, not their query, and the page
+  doesn't name the project or who made the dashboard.
+- **Always current.** Edits to the dashboard show on the link within a minute. To share another range or other
+  filters, save them as the dashboard's default.
+- **Yours to take back.** Replace the link if it leaks (the old one stops working at once), or turn it off.
+  Deleting the dashboard or its project removes the link too.
+- The page says "Powered by wgo-analytics.com" at the bottom.
+
 ### Kiosk screens: your dashboard on a TV
 
 Turn a Raspberry Pi and a TV into a wall display for a project. Create a kiosk on the **Kiosks** page and run the

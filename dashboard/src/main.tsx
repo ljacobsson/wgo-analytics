@@ -9,6 +9,8 @@ import { KIOSK_TOKEN } from './lib/kiosk';
 import { KioskApp } from './kiosk/KioskApp';
 import { DemoApp } from './demo/DemoApp';
 import { isDemo } from './lib/demo';
+import { SHARE_TOKEN } from './lib/share';
+import { SharedDashboardApp } from './share/SharedDashboardApp';
 
 const qc = new QueryClient({
   defaultOptions: { queries: { staleTime: 20_000, gcTime: 10 * 60_000, retry: 1, refetchOnWindowFocus: false } },
@@ -22,7 +24,7 @@ async function boot() {
       installMock();
     }
     await loadConfig();
-    root.render(<StrictMode><QueryClientProvider client={qc}>{KIOSK_TOKEN ? <KioskApp /> : isDemo() ? <DemoApp /> : <App />}</QueryClientProvider></StrictMode>);
+    root.render(<StrictMode><QueryClientProvider client={qc}>{SHARE_TOKEN ? <SharedDashboardApp /> : KIOSK_TOKEN ? <KioskApp /> : isDemo() ? <DemoApp /> : <App />}</QueryClientProvider></StrictMode>);
   } catch (e) {
     root.render(<div style={{ padding: 40, fontFamily: 'sans-serif', color: '#f87171' }}>Failed to start: {(e as Error).message}{(KIOSK_TOKEN || isDemo()) && ' · retrying…'}</div>);
     // a wall display may boot before its network is up: keep trying instead of staying on this message

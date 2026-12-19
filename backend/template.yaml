@@ -1051,6 +1051,38 @@ Resources:
         External: [pg-native, '@duckdb/node-api']
         EntryPoints: [src/handlers/kiosk.ts]
 
+  # Public dashboard links: read one dashboard's tiles with the link's token (no Cognito). src/handlers/share.ts
+  ShareFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ./
+      Handler: share.handler
+      MemorySize: 2048
+      Layers: [!Ref DuckDbLayer]
+      Timeout: 15
+      Environment:
+        Variables:
+          # SQL tiles stop in time to answer with a message
+          SQL_TIMEOUT_MS: '12000'
+      Policies:
+        - S3ReadPolicy: { BucketName: !Ref DataBucket }
+        - Statement:
+            - Effect: Allow
+              Action: dsql:DbConnectAdmin
+              Resource: !GetAtt DsqlCluster.ResourceArn
+      Events:
+        ShareGet:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Path: '/share/{proxy+}', Method: GET }
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: es2022
+        Sourcemap: true
+        External: [pg-native, '@duckdb/node-api']
+        EntryPoints: [src/handlers/share.ts]
+
   # Session recording, for the browser SDK (write-key auth, like /ingest): GET /replay/config says what to record,
   # POST /replay/start grants a session a recording slot within the project's limits (src/lib/recordings.ts).
   # GET /replay/font passes a recorded site's web font on to the player, with CORS (src/lib/replayFonts.ts).
@@ -2170,7 +2202,7 @@ Resources:
       SchemaVersion: !Ref SchemaVersion
       # turning Workspaces on re-runs the migration, which moves existing projects into workspaces
       Workspaces: !Ref Workspaces
-      SchemaHash: '2026-12-18-2' # bump when src/lib/schema.ts changes
+      SchemaHash: '2026-12-19-1' # bump when src/lib/schema.ts changes
 
   # ---------------------------------------------------------------- dashboard + SDK hosting
   WebBucket:
