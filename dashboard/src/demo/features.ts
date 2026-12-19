@@ -32,17 +32,27 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
     ],
   },
   {
-    name: 'Conversion',
+    name: 'Acquisition',
     items: [
-      f('goals', 'Goals', 'Any event can be a conversion: a signup click, a visit to /thank-you, a custom event. Each goal has its funnel and conversions over time.'),
       f('search', 'Google Search', 'Search Console’s queries, clicks and positions, next to what those visitors did on the site.'),
       f('google-ads', 'Google Ads', 'Ads spend next to the goals its visitors reached, and budget plans an agent proposes within a monthly budget.'),
       f('ai-search', 'AI search', 'The visits AI assistants send, and what ChatGPT, Claude and Gemini answer about you: whether they name you, cite your site or recommend a competitor.'),
       f('outreach', 'Outreach', 'Social posts about what WGO finds, with a picture, sent to Buffer.'),
       f('competitors', 'Competitors', 'Reads your competitors’ websites every week and reports what changed: products, pricing, offers and claims, and what they offer that you don’t.'),
       f('company-context', 'Company context', 'What WGO’s writing knows about your business, kept as Markdown in a GitHub repository you own.'),
+    ],
+  },
+  {
+    name: 'Conversion',
+    items: [
+      f('goals', 'Goals', 'Any event can be a conversion: a signup click, a visit to /thank-you, a custom event. Each goal has its funnel and conversions over time.'),
       f('retention', 'Retention', 'Cohorts of visitors by their first visit or first conversion, and the share that came back, per day, week or month.'),
       f('surveys', 'Surveys', 'Ratings, NPS and questions, shown on the right page at the right moment.'),
+    ],
+  },
+  {
+    name: 'Optimize',
+    items: [
       f('experiments', 'Experiments', 'A/B tests with no code: change the page in a visual editor, split visitors 50/50 or by JWT claims and headers, and see which variant converts better, with significance and guardrails.', false),
       f('flags', 'Feature flags', 'Show or hide parts of your site for the visitors you pick, by URL, country, JWT claims such as the email, or request headers. Picked in a visual editor, no code.', false),
       f('site-review', 'Site review', 'An agent reads your most visited pages, weighs them against what visitors do, and reports findings you can act on.'),
