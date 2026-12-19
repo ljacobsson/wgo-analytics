@@ -1,4 +1,4 @@
-import type { Goal, GoogleAppSettings, SearchConnection, SearchDay, SearchPageRow, SearchQueryRow, SearchReport, SearchSetup, SearchSite, SearchTotals } from '../api/contract';
+import type { Goal, GoogleAppSettings, SearchConnection, SearchDay, SearchPageRow, SearchQueryRow, SearchReferrers, SearchReport, SearchSetup, SearchSite, SearchTotals } from '../api/contract';
 import { SEARCH_HISTORY_DAYS } from '../api/contract';
 import { rnd } from './rng';
 
@@ -134,6 +134,45 @@ function report(conn: SearchConnection, from: number, to: number, goal: Goal | n
   };
 }
 
+/**
+ * Sites that link here: visits per day, bounce and conversion rates, the linking pages (when the site's browser sent
+ * them; reddit.com, pinterest.com and facebook.com send only the site) and the pages visitors land on.
+ */
+const REFERRERS: Array<{ host: string; perDay: number; bounce: number; conv: number; links: string[]; landings: string[]; since?: number }> = [
+  { host: 'reddit.com', perDay: 9.5, bounce: 0.58, conv: 0.012, links: [], landings: ['/products/aurora-lamp', '/blog/choosing-a-desk-lamp', '/'] },
+  { host: 'homeofficeweekly.example', perDay: 6.2, bounce: 0.34, conv: 0.051, links: ['https://homeofficeweekly.example/best-desk-lamps-2026', 'https://homeofficeweekly.example/reviews/aurora-lamp'], landings: ['/products/aurora-lamp', '/pricing'] },
+  { host: 'pinterest.com', perDay: 4.1, bounce: 0.71, conv: 0.008, links: [], landings: ['/products/nimbus-chair', '/products/aurora-lamp'] },
+  { host: 'github.com', perDay: 2.6, bounce: 0.29, conv: 0.004, links: ['https://github.com/acme/storefront-sdk', 'https://github.com/acme/storefront-sdk/blob/main/README.md'], landings: ['/docs/getting-started', '/'] },
+  { host: 'l.facebook.com', perDay: 2.2, bounce: 0.66, conv: 0.015, links: [], landings: ['/blog/launch-week', '/'] },
+  { host: 'news.ycombinator.com', perDay: 1.7, bounce: 0.49, conv: 0.003, links: ['https://news.ycombinator.com/item'], landings: ['/blog/launch-week'], since: 6 },
+  { host: 'designdesk.example', perDay: 0.9, bounce: 0.4, conv: 0.03, links: ['https://designdesk.example/guides/lighting-a-small-office'], landings: ['/blog/choosing-a-desk-lamp', '/products'] },
+  { host: 'com.slack', perDay: 0.6, bounce: 0.3, conv: 0.02, links: [], landings: ['/docs/getting-started'] },
+];
+
+function referrers(from: number, to: number, goal: Goal | null): SearchReferrers {
+  const now = Date.now();
+  const start = Math.max(from, now - 89 * DAY);
+  const sites = REFERRERS.map((r, i) => {
+    const first = r.since ? Math.max(start, now - r.since * DAY) : start;
+    const days = Math.max(0, (to - first) / DAY);
+    const visits = Math.round(days * r.perDay * (0.9 + 0.2 * rnd(i, 4)));
+    const split = (paths: string[]) => {
+      const w = paths.map((_, j) => 1 / (j + 1.4)), sum = w.reduce((a, x) => a + x, 0);
+      return paths.map((_, j) => Math.max(1, Math.round((visits * w[j]) / sum)));
+    };
+    const lv = split(r.landings), kv = split(r.links).map((v) => Math.round(v * 0.8));
+    return {
+      host: r.host, visits, bounces: Math.round(visits * r.bounce), conversions: goal ? Math.round(visits * r.conv) : null,
+      links: r.links.map((url, j) => ({ url, visits: kv[j] })), landings: r.landings.map((path, j) => ({ path, visits: lv[j] })),
+      firstSeen: new Date(first + rnd(i, 5) * 6 * 3600e3).toISOString(), lastSeen: new Date(to - (1 + rnd(i, 6) * 30) * 3600e3).toISOString(),
+    };
+  }).filter((s) => s.visits > 0).sort((a, b) => b.visits - a.visits);
+  return {
+    from: new Date(start).toISOString(), to: new Date(to).toISOString(), rawFrom: start > from ? new Date(start).toISOString() : null,
+    goal: goal ? { id: goal.id, name: goal.name } : null, sites, otherSites: sites.length ? 23 : 0,
+  };
+}
+
 /** /api/projects/{pid}/search[/…] */
 export function searchApi(method: string, pid: string, what: string | undefined, url: URL, body: unknown, email: string, owner: boolean, admin: boolean, goals: Goal[]): unknown {
   const s = load(email);
@@ -148,6 +187,12 @@ export function searchApi(method: string, pid: string, what: string | undefined,
     const g = url.searchParams.get('goal');
     const goal = g === 'none' ? null : goals.find((x) => x.id === g) ?? goals[0] ?? null;
     return report(conn, from, to, goal);
+  }
+  if (what === 'referrers') {
+    const now = Date.now();
+    const from = Date.parse(url.searchParams.get('from') ?? '') || now - 28 * DAY, to = Date.parse(url.searchParams.get('to') ?? '') || now;
+    const g = url.searchParams.get('goal');
+    return referrers(from, to, g === 'none' ? null : goals.find((x) => x.id === g) ?? goals[0] ?? null);
   }
   if (what === 'queries') {
     const now = Date.now();

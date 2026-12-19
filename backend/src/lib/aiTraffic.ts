@@ -18,7 +18,7 @@ const DAY_MS = 86_400_000;
 const LANDING_PAGES = 50;
 
 /** Search engine referrer hosts (any subdomain; the Google app on Android sends its package name). */
-const SEARCH_ENGINE_PATTERN =
+export const SEARCH_ENGINE_PATTERN =
   '(^|\\.)(google\\.[a-z.]+|com\\.google\\.android\\.googlequicksearchbox|bing\\.com|duckduckgo\\.com|ecosia\\.org|search\\.brave\\.com|search\\.yahoo\\.com|yandex\\.[a-z.]+|baidu\\.com)\\.?(:[0-9]*)?$';
 /**
  * Organic search over a session's landing `source` (external referrer host, lower case) and `medium` (utm_medium):
@@ -72,7 +72,7 @@ function toRow(key: AiTrafficRow['key'], r: Row | undefined, withGoal: boolean):
 }
 
 /** Where raw events start for a project: its retention, or its first stored day if later. */
-async function rawStart(pid: string, now: number): Promise<number> {
+export async function rawStart(pid: string, now: number): Promise<number> {
   const [retention, first] = await Promise.all([projectRetention(pid), firstDay('events', pid)]);
   return Math.max(now - retention * DAY_MS, first ? Date.parse(`${first}T00:00:00Z`) : now);
 }

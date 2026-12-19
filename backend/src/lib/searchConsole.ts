@@ -445,7 +445,7 @@ async function landings(pid: string, start: number, end: number, cmp: [number, n
   return rows.map((r) => ({ ...r, h: r.h == null ? null : Number(r.h), sessions: Number(r.sessions), bounces: Number(r.bounces), conv: Number(r.conv), err: Number(r.err) }));
 }
 
-async function goalFor(pid: string, p: Params): Promise<{ id: string; name: string; filters: Filter[] } | null> {
+export async function goalFor(pid: string, p: Params): Promise<{ id: string; name: string; filters: Filter[] } | null> {
   if (p.goal === 'none') return null;
   if (p.goal) return findGoal(pid, p.goal);
   return (await listGoals(pid))[0] ?? null;

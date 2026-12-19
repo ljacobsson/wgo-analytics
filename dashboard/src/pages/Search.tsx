@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { AlertTriangle, ArrowRight, Bug, KeyRound, LogIn, MousePointerClick, RefreshCw, Search, Settings2, TrendingDown, TrendingUp, Upload } from 'lucide-react';
-import type { SearchConnection, SearchPageRow, SearchQueryRow, SearchReport, SearchSetup } from '../api/contract';
+import { AlertTriangle, ArrowRight, Bug, ExternalLink, KeyRound, Link2, LogIn, MousePointerClick, RefreshCw, Search, Settings2, TrendingDown, TrendingUp, Upload } from 'lucide-react';
+import type { SearchConnection, SearchPageRow, SearchQueryRow, SearchReferrerSite, SearchReport, SearchSetup } from '../api/contract';
 import {
   searchInstallUrl, useConnectServiceAccount, useDeleteGoogleApp, useDisconnectSearch, useGoals, useGoogleApp, usePickSearchSite, useSaveGoogleApp,
-  useSearchPageQueries, useSearchReport, useSearchSetup, useSearchSites, useSyncSearch,
+  useSearchPageQueries, useSearchReferrers, useSearchReport, useSearchSetup, useSearchSites, useSyncSearch,
 } from '../api/hooks';
 import { TimeChart } from '../charts/TimeChart';
 import { cn, fmtNum, relTime } from '../lib/format';
@@ -328,6 +328,7 @@ function SearchReportView({ setup, connection }: { setup: SearchSetup; connectio
         <Insights data={data} onPage={setPage} />
         <PagesCard data={data} goals={goals.data ?? []} goal={goal} setGoal={(g) => set({ goal: g ?? null })} onPage={setPage} />
         <QueriesCard data={data} />
+        <ReferrersCard range={r} goal={goal} />
         <PageDrawer path={page} onClose={() => setPage(null)} range={r} data={data} />
       </>)}
     </div>
@@ -538,6 +539,98 @@ function QueriesCard({ data }: { data: SearchReport }) {
         </p>
       )}
     </Card>
+  );
+}
+
+// ---------------------------------------------------------------- sites linking here
+
+const REF_COLS = 'grid-cols-[minmax(200px,2fr)_repeat(3,minmax(78px,0.7fr))_minmax(160px,1.4fr)_repeat(2,minmax(96px,0.8fr))]';
+type RefKey = 'host' | 'visits' | 'bounce' | 'conv' | 'landing' | 'first' | 'last';
+const REF_SORT: Record<RefKey, (s: SearchReferrerSite) => string | number | null> = {
+  host: (s) => s.host, visits: (s) => s.visits, bounce: (s) => ratio(s.bounces, s.visits), conv: (s) => (s.conversions == null ? null : ratio(s.conversions, s.visits)),
+  landing: (s) => s.landings[0]?.path ?? null, first: (s) => s.firstSeen, last: (s) => s.lastSeen,
+};
+const fmtDate = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+
+/** The sites visitors followed a link from, from WGO's own visits: Search Console's API has no list of linking sites. */
+function ReferrersCard({ range, goal }: { range: { from: string; to: string }; goal: string | undefined }) {
+  const { project } = useProject();
+  const res = useSearchReferrers(project.id, range, goal);
+  const [open, setOpen] = useState<string | null>(null);
+  const data = res.data;
+  const { sorted, sort, onSort } = useSort(data?.sites, REF_SORT, { key: 'visits', dir: 'desc' });
+  const site = data?.sites.find((x) => x.host === open) ?? null;
+  return (
+    <Card className="overflow-x-auto">
+      <CardHeader title="Sites linking here"
+        sub={<>Sites whose links visitors followed to get here{data?.rawFrom ? `, since ${fmtDate(data.rawFrom)} (raw events start there)` : ''}. Search engines, AI assistants and ad clicks are left out. Click a site for the pages that link.</>}
+        right={<InfoTip label="Why not Google’s list of linking sites?" align="end">
+          Search Console’s API doesn’t share its Links report, so WGO lists the links it sees visitors use. A link nobody clicked in this range doesn’t show up.
+          Most browsers send only the linking site, not the page, so the linking page is known only for some sites.
+        </InfoTip>} />
+      <div className="min-w-[960px]">
+        <TableHead className={REF_COLS} sort={sort} onSort={(k) => onSort(k as RefKey)} cols={[
+          ['Site', '', 'host'], ['Visits', 'text-right', 'visits'], ['Bounced', 'text-right', 'bounce'], ['Converted', 'text-right', 'conv'],
+          ['Lands on', '', 'landing'], ['First visit', 'text-right', 'first'], ['Latest visit', 'text-right', 'last'],
+        ]} />
+        {res.isError ? <ErrorState error={res.error} retry={() => res.refetch()} />
+          : !sorted ? <RowsSkeleton n={4} />
+          : !sorted.length ? <EmptyState pinned icon={<Link2 size={20} />} title="No visits from other sites yet">Visits that arrive by a link on another site show up here, with the site and the page they landed on.</EmptyState>
+          : sorted.map((x) => (
+            <button key={x.host} onClick={() => setOpen(x.host)} className={`grid w-full ${REF_COLS} items-center gap-4 border-b border-line/60 px-4 py-2.5 text-left text-[13px] transition-colors hover:bg-[var(--hl)] cursor-pointer`}>
+              <span className="min-w-0 truncate font-medium" title={x.host}>{x.host}{x.links.length > 0 && <span className="font-normal text-faint"> · {x.links.length} {x.links.length === 1 ? 'page' : 'pages'}</span>}</span>
+              <span className="text-right tnum">{fmtNum(x.visits)}</span>
+              <span className="text-right tnum text-muted">{x.visits ? fmtRate(x.bounces / x.visits) : '–'}</span>
+              <span className="text-right tnum">{x.conversions == null || !x.visits ? '–' : fmtRate(x.conversions / x.visits)}</span>
+              <span className="min-w-0 truncate text-muted" title={x.landings[0]?.path ?? ''}>{x.landings[0]?.path ?? '–'}{x.landings.length > 1 && <span className="text-faint"> +{x.landings.length - 1}</span>}</span>
+              <span className="text-right tnum text-muted">{fmtDate(x.firstSeen)}</span>
+              <span className="text-right tnum text-muted">{relTime(x.lastSeen)}</span>
+            </button>
+          ))}
+      </div>
+      {!!data?.otherSites && <p className="px-4 py-2.5 text-[11.5px] text-faint">{fmtNum(data.otherSites)} more {data.otherSites === 1 ? 'site' : 'sites'} with fewer visits.</p>}
+      <SiteDrawer site={site} goal={data?.goal ?? null} onClose={() => setOpen(null)} />
+    </Card>
+  );
+}
+
+function SiteDrawer({ site, goal, onClose }: { site: SearchReferrerSite | null; goal: { name: string } | null; onClose: () => void }) {
+  const { project } = useProject(); const route = useRoute();
+  const eventsHref = site ? pageHref(project.id, 'events', route.params, { [FILTER_PARAM.events]: JSON.stringify([{ field: 'visitReferrer', op: 'contains', value: site.host }]) }) : '';
+  const list = (rows: Array<{ key: string; visits: number; href?: string }>) => (
+    <Card>
+      {rows.map((x) => (
+        <div key={x.key} className="flex items-center gap-3 border-b border-line/60 px-4 py-2.5 text-[13px] last:border-b-0">
+          {x.href
+            ? <a href={x.href} target="_blank" rel="noreferrer noopener" className="flex min-w-0 flex-1 items-center gap-1.5 text-accent hover:underline" title={x.key}><span className="truncate">{x.key}</span><ExternalLink size={12} className="shrink-0" /></a>
+            : <span className="min-w-0 flex-1 truncate" title={x.key}>{x.key}</span>}
+          <span className="shrink-0 tnum text-muted">{fmtNum(x.visits)} {x.visits === 1 ? 'visit' : 'visits'}</span>
+        </div>
+      ))}
+    </Card>
+  );
+  return (
+    <Drawer open={!!site} onClose={onClose} title={<span className="truncate">{site?.host}</span>} width={680}>
+      {site && (
+        <div className="p-5">
+          <div className="grid grid-cols-3 gap-2 text-[12.5px]">
+            {([['Visits', fmtNum(site.visits)], ['Bounced', site.visits ? fmtRate(site.bounces / site.visits) : '–'],
+              [goal ? `Reached ${goal.name}` : 'Converted', site.conversions == null || !site.visits ? '–' : fmtRate(site.conversions / site.visits)]] as const).map(([k, v]) => (
+              <div key={k} className="rounded-lg border border-line px-3 py-2"><div className="truncate text-faint">{k}</div><div className="mt-0.5 text-[15px] font-semibold tnum">{v}</div></div>
+            ))}
+          </div>
+          <p className="mt-3 text-[12.5px] text-muted">First visit {fmtDate(site.firstSeen)}, latest {relTime(site.lastSeen)}.</p>
+          <div className="mt-4 flex flex-wrap gap-2">
+            <Button size="sm" onClick={() => navigate(eventsHref)}>Events from {site.host}<ArrowRight size={13} /></Button>
+          </div>
+          <h3 className="mt-5 mb-2 text-[13px] font-semibold">Pages that link here</h3>
+          {site.links.length ? list(site.links.map((x) => ({ key: x.url, visits: x.visits, href: /^https?:\/\//.test(x.url) ? x.url : undefined })))
+            : <p className="text-[12.5px] text-muted">{site.host} sends only its name, not the page the link is on. Most sites do, as browsers leave out the page unless the site asks to send it.</p>}
+          <h3 className="mt-5 mb-2 text-[13px] font-semibold">Where visitors land</h3>
+          {list(site.landings.map((x) => ({ key: x.path, visits: x.visits })))}
+        </div>
+      )}
+    </Drawer>
   );
 }
 

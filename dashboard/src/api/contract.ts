@@ -3822,6 +3822,31 @@ export interface SearchReport {
   queries: SearchQueryRow[]; // by clicks, top 200
 }
 
+// GET /api/projects/{pid}/search/referrers?from&to&goal -> SearchReferrers (any member)
+// The sites that link to the project's site, as far as WGO can see them: the external referrer of each visit's landing
+// pageview, from raw events. Search Console's API has no list of linking sites, so links nobody clicked don't show.
+// Left out: search engines, AI assistants (AI_SOURCES), ad clicks (a paid utm_medium) and the site itself (with or
+// without www.). Hosts are lower case without www. and port.
+export interface SearchReferrerSite {
+  host: string;
+  visits: number; // sessions whose landing pageview came from the site
+  bounces: number; // …that viewed only that page and clicked nothing
+  conversions: number | null; // …that reached the goal (null without a goal)
+  /** The linking pages, by visits (top 5), without query string or fragment. Most browsers send only the site, so this is often empty. */
+  links: Array<{ url: string; visits: number }>;
+  landings: Array<{ path: string; visits: number }>; // the pages visitors landed on, by visits (top 5)
+  firstSeen: string; // the first and the latest visit in the range (ISO)
+  lastSeen: string;
+}
+export interface SearchReferrers {
+  from: string; // the range counted (ISO); starts later than asked when raw events do
+  to: string;
+  rawFrom: string | null; // raw events start after the asked `from` (the project's raw retention); null: they cover it
+  goal: { id: string; name: string } | null; // as SearchReport
+  sites: SearchReferrerSite[]; // by visits, top 100
+  otherSites: number; // sites beyond those 100
+}
+
 // ---------- Google Ads ----------
 // Google Ads campaigns next to the WGO goals their visitors reached, and budget plans an agent proposes within a
 // monthly budget; a project owner applies each change to Google Ads (and can undo it). Money is in the Ads account's

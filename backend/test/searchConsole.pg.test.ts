@@ -104,6 +104,14 @@ d('Google Search Console (PostgreSQL)', async () => {
       ...batch('anon-7', chrome, [ev('direct', 'pageview', '/pricing')]),
       ...batch('anon-8', chrome, [ev('bing', 'pageview', '/pricing', { ref: 'https://www.bing.com/' })]),
       ...batch('anon-9', googlebot, [ev('bot', 'pageview', '/pricing', google)]),
+      // from other sites: a blog page that converts (www. and the query string dropped), the same blog sending only its name
+      ...batch('anon-10', chrome, [ev('blog1', 'pageview', '/pricing', { ref: 'https://www.homeoffice.test/best-lamps?ref=x#top' }), ev('blog1', 'pageview', '/checkout'), ev('blog1', 'custom', '/checkout', { d: { name: 'checkout' } })]),
+      ...batch('anon-11', chrome, [ev('blog2', 'pageview', '/', { ref: 'https://homeoffice.test/' })]),
+      // not linking sites: an AI assistant, the site's own www. host, a paid campaign, a crawler
+      ...batch('anon-12', chrome, [ev('ai', 'pageview', '/', { ref: 'https://chatgpt.com/' })]),
+      ...batch('anon-13', chrome, [ev('www', 'pageview', '/', { ref: 'https://www.shop.test/blog' })]),
+      ...batch('anon-14', chrome, [ev('paid', 'pageview', '/pricing', { ref: 'https://news.test/', url: 'https://shop.test/pricing?utm_source=news&utm_medium=cpc' })]),
+      ...batch('anon-15', googlebot, [ev('bot2', 'pageview', '/', { ref: 'https://homeoffice.test/' })]),
     ]);
   });
 
@@ -163,6 +171,22 @@ d('Google Search Console (PostgreSQL)', async () => {
 
     const onPage = await GSC.pageQueries(pid, { ...range, path: '/blog' });
     expect(onPage.map((x) => x.query)).toEqual(['shop pricing', 'how to shop']);
+  });
+
+  it('lists the sites visitors followed a link from', async () => {
+    const { referrers } = await import('../src/lib/referringSites');
+    const r = await referrers(pid, range);
+    expect(r.goal).toMatchObject({ name: 'Checkout' });
+    // Google, Bing, chatgpt.com, www.shop.test, the paid campaign and the crawlers are left out
+    expect(r.sites.map((x) => x.host)).toEqual(['homeoffice.test']);
+    expect(r.sites[0]).toMatchObject({
+      visits: 2, bounces: 1, conversions: 1,
+      links: [{ url: 'https://www.homeoffice.test/best-lamps', visits: 1 }],
+      landings: [{ path: '/', visits: 1 }, { path: '/pricing', visits: 1 }],
+    });
+    expect(Date.parse(r.sites[0].firstSeen)).toBeLessThanOrEqual(Date.parse(r.sites[0].lastSeen));
+    expect(r.otherSites).toBe(0);
+    expect((await referrers(pid, { ...range, goal: 'none' })).sites[0].conversions).toBeNull();
   });
 
   it('replaces revised days and fetches history newest first', async () => {

@@ -23,7 +23,7 @@ import type { NavBadges } from './contract';
 import type { LighthouseFormFactor, LighthouseOverview, LighthousePage, LighthousePageDetail, LighthouseSettings, LighthouseSettingsInput } from './contract';
 import type { ErasureInput, ErasureRequest, ServerKey } from './contract';
 import type { Dataset, DatasetDetail, DatasetInput, DatasetListItem, ImportKey, ImportRequest, ImportResult } from './contract';
-import type { GoogleAppSettings, SearchQueryRow, SearchReport, SearchSetup, SearchSite } from './contract';
+import type { GoogleAppSettings, SearchQueryRow, SearchReferrers, SearchReport, SearchSetup, SearchSite } from './contract';
 import type {
   AiAutofill, AiAutofillInput, AiCitationReport, AiCompetitorCrawl, AiCompetitorCrawls, AiCompetitorReport, AiCompetitorSuggestions, AiPrompt, AiPromptInput, AiResponse, AiSearchEstimate, AiSearchRun, AiSearchRunDetail, AiSearchSettings, AiSearchSettingsInput, AiVisibility,
   AiSuggestionBatch, AiSuggestionState, AiAnalysis, AiAnalysisEstimate, AiOpportunityStatus,
@@ -1636,6 +1636,13 @@ export const useSearchPageQueries = (pid: string, r: Pick<TimeRange, 'from' | 't
     queryKey: ['search-report', pid, r.from, r.to, 'queries', path] as const,
     queryFn: ({ signal }) => api<SearchQueryRow[]>(`${base(pid)}/search/queries`, { params: { ...rp(r), path: path ?? '' }, signal }),
     staleTime: 60_000, enabled: !!path,
+  });
+/** The sites visitors followed a link from (search engines, AI assistants and ads left out). */
+export const useSearchReferrers = (pid: string, r: Pick<TimeRange, 'from' | 'to'>, goal: string | undefined) =>
+  useQuery({
+    queryKey: ['search-report', pid, r.from, r.to, 'referrers', goal] as const,
+    queryFn: ({ signal }) => api<SearchReferrers>(`${base(pid)}/search/referrers`, { params: { ...rp(r), goal }, signal }),
+    staleTime: 60_000, placeholderData: keepPreviousData,
   });
 export const useSearchSites = (pid: string, enabled: boolean) =>
   useQuery({ queryKey: ['search-sites', pid] as const, queryFn: ({ signal }) => api<SearchSite[]>(`${base(pid)}/search/sites`, { signal }), staleTime: 60_000, enabled, retry: false });

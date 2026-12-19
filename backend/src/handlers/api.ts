@@ -52,6 +52,7 @@ import * as FF from '../lib/flags';
 import * as FS from '../lib/flagStats';
 import * as GG from '../lib/google';
 import * as GSC from '../lib/searchConsole';
+import { referrers as searchReferrers } from '../lib/referringSites';
 import * as ADS from '../lib/googleAds/connection';
 import * as OUT from '../lib/outreach';
 import * as OUTB from '../lib/outreachBuilder';
@@ -615,6 +616,7 @@ async function route(method: string, parts: string[], q: Q, email: string, event
     if (!what && method === 'GET') return GSC.setup(project, email);
     if (what === 'report' && method === 'GET') return GSC.report(pid, q);
     if (what === 'queries' && method === 'GET') return GSC.pageQueries(pid, q);
+    if (what === 'referrers' && method === 'GET') return searchReferrers(pid, q);
     if (what === 'sync' && method === 'POST') return GSC.syncNow(project, email);
     owner();
     if (!what && method === 'PATCH') return GSC.pickSite(project, email, jsonBody(event));
