@@ -1,21 +1,19 @@
 # wgo-react-native
 
 React Native SDK for WGO analytics. It sends screen views, taps, errors and failed HTTP requests from iOS and
-Android apps, Expo included, to a WGO project. It uses the same wire format as the [browser SDK](../sdk/README.md),
+Android apps, Expo included, to a WGO project. It uses the same wire format as the [browser SDK](https://github.com/ljacobsson/wgo-analytics/blob/main/sdk/README.md),
 so the events show up on the same dashboard pages. It's plain TypeScript with no native code, so it works in Expo
 Go too, and needs no `pod install` or rebuild.
 
 ## Install
 
-The package isn't on npm yet. Pack it and install the tarball, along with AsyncStorage (or another storage, see
-[Config](#config)):
-
 ```sh
-cd react-native && npm install && npm pack            # → wgo-react-native-0.1.0.tgz
-cd your-app && npm install path/to/wgo-react-native-0.1.0.tgz @react-native-async-storage/async-storage
+npm install wgo-react-native @react-native-async-storage/async-storage
 ```
 
-Requires React Native 0.72 or later.
+AsyncStorage is optional but recommended: it keeps the visitor, session and unsent events across app restarts
+(or pass another storage, see [Config](#config)). Requires React Native 0.72 or later. With Expo:
+`npx expo install wgo-react-native @react-native-async-storage/async-storage`.
 
 ## Set up
 
@@ -216,13 +214,13 @@ never stored.
 
 * Session recordings and heatmap snapshots.
 * Dead clicks, app start time and slow frames.
-* Native crashes (in Java, Kotlin, Objective-C or Swift code): the [Kotlin SDK](../kotlin/README.md) reports
+* Native crashes (in Java, Kotlin, Objective-C or Swift code): the [Kotlin SDK](https://github.com/ljacobsson/wgo-analytics/blob/main/kotlin/README.md) reports
   those on Android.
 * Symbolication of minified release stacks (source map upload).
 
 ## Wire format
 
-Batches are the browser SDK's ([details](../sdk/README.md#wire-format)): `POST <endpoint>/ingest` with
+Batches are the browser SDK's ([details](https://github.com/ljacobsson/wgo-analytics/blob/main/sdk/README.md#wire-format)): `POST <endpoint>/ingest` with
 `{ k, a, sentAt, ctx, e: [...] }`, `ctx.sdk` is `wgo-react-native/0.1.0`. Specifics:
 
 | `t` | `d` |
@@ -239,8 +237,11 @@ cd react-native
 npm install && npm test && npm run typecheck
 ```
 
+Publishing: bump `version` in `package.json` and `SDK_VERSION` in `src/client.ts` (it's the `ctx.sdk` the
+dashboard sees), then `npm publish` from `react-native/`. That typechecks, runs the tests and builds `lib/`.
+
 The tests run in Node, against fake timers, a fake ingest endpoint, a fake `XMLHttpRequest` and hand-built fiber
-trees. [example/App.tsx](example/App.tsx) has every capture type on one screen. Copy it over the `App.tsx` of a
+trees. [example/App.tsx](https://github.com/ljacobsson/wgo-analytics/blob/main/react-native/example/App.tsx) has every capture type on one screen. Copy it over the `App.tsx` of a
 new app (`npx @react-native-community/cli init`), install the SDK and AsyncStorage, and set the endpoint at its
 top. It was checked that way with React Native 0.89 (new architecture, Hermes) on the Android emulator, as a
 release build; it hasn't been run on iOS yet.
