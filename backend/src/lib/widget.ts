@@ -429,6 +429,9 @@ export async function summary(project: { id: string; name: string }, p: Params):
 export const MAX_OVERVIEW_STATS = 3;
 const MAX_OVERVIEW_PROJECTS = 30;
 const OVERVIEW_CONCURRENCY = 4;
+/** Time for all projects of an overview, well inside the widget function's 10 s timeout (template.yaml). */
+const OVERVIEW_BUDGET_MS = 7_000;
+class OverviewTimeout extends Error {}
 /** Text stats don't fit a one-line project row. Dynamic stats (track:/event:/metric:) are per project. */
 const OVERVIEW_KEYS = Object.keys(BUILTIN).filter((k) => BUILTIN[k].unit !== 'text');
 
@@ -441,27 +444,42 @@ export function parseOverviewKeys(v: string | undefined): string[] {
 
 /**
  * The same stats for every project the user can see, busiest first (by the first stat). A project that fails
- * to load comes back with an error instead of failing the whole overview.
+ * to load, or isn't done within `budgetMs`, comes back with an error instead of failing the whole overview: past
+ * the function's timeout the widget would get a bare 500 and lose every project.
  */
-export async function overview(projects: Array<{ id: string; name: string }>, p: Params): Promise<WidgetOverview> {
+export async function overview(projects: Array<{ id: string; name: string }>, p: Params, budgetMs = OVERVIEW_BUDGET_MS): Promise<WidgetOverview> {
   const range = parseWidgetRange(p.range);
   const keys = parseOverviewKeys(p.stats);
   const list = projects.slice(0, MAX_OVERVIEW_PROJECTS);
   const to = new Date(); // one window for every project, so the rows compare
   const rows: WidgetOverview['projects'] = new Array(list.length);
   let next = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let expired = false;
+  const outOfTime = new Promise<never>((_, reject) => { timer = setTimeout(() => { expired = true; reject(new OverviewTimeout()); }, budgetMs); });
+  outOfTime.catch(() => {}); // rejects whether or not a project is still waiting on it
   const worker = async () => {
     for (let i = next++; i < list.length; i = next++) {
       const project = { id: list[i].id, name: list[i].name };
+      if (expired) {
+        rows[i] = { project, stats: [], error: 'Timed out' };
+        continue;
+      }
       try {
-        rows[i] = { project, stats: (await computeStats(project.id, range, keys, to)).stats, error: null };
+        rows[i] = { project, stats: (await Promise.race([computeStats(project.id, range, keys, to), outOfTime])).stats, error: null };
       } catch (err) {
-        console.error('widget overview: project failed', project.id, err);
-        rows[i] = { project, stats: [], error: 'Failed to load' };
+        const late = err instanceof OverviewTimeout;
+        if (late) console.warn('widget overview: project timed out', project.id);
+        else console.error('widget overview: project failed', project.id, err);
+        rows[i] = { project, stats: [], error: late ? 'Timed out' : 'Failed to load' };
       }
     }
   };
-  await Promise.all(Array.from({ length: Math.min(OVERVIEW_CONCURRENCY, list.length) }, worker));
+  try {
+    await Promise.all(Array.from({ length: Math.min(OVERVIEW_CONCURRENCY, list.length) }, worker));
+  } finally {
+    clearTimeout(timer);
+  }
   const lead = (r: WidgetOverview['projects'][number]) => r.stats[0]?.value ?? -1;
   rows.sort((a, b) => lead(b) - lead(a) || a.project.name.localeCompare(b.project.name));
   return {

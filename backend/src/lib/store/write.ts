@@ -12,12 +12,28 @@ const BASIC: Record<ColType, 'STRING' | 'JSON' | 'TIMESTAMP' | 'INT32' | 'INT64'
 
 const toDate = (v: unknown) => (v instanceof Date ? v : new Date(v as string));
 
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+/**
+ * `v` with every lone UTF-16 surrogate (half an emoji, e.g. from text cut at a fixed length) replaced by U+FFFD.
+ * JSON.stringify writes one as a `\ud83d` escape, which DuckDB rejects as malformed JSON when it reads the file,
+ * so one such value fails every query and merge that touches the file.
+ */
+export function wellFormed(v: unknown): unknown {
+  if (typeof v === 'string') return v.replace(LONE_SURROGATE, '\uFFFD');
+  if (Array.isArray(v)) return v.map(wellFormed);
+  if (v && typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype) {
+    return Object.fromEntries(Object.entries(v).map(([k, x]) => [wellFormed(k), wellFormed(x)]));
+  }
+  return v;
+}
+
 function convert(type: ColType, v: unknown): unknown {
   if (v === null || v === undefined) return null;
   switch (type) {
     case 'timestamp': return toDate(v);
     // the writer serializes objects itself; a string here is already JSON
-    case 'json': return typeof v === 'string' ? JSON.parse(v) : v;
+    case 'json': return wellFormed(typeof v === 'string' ? JSON.parse(v) : v);
     case 'bigint': return BigInt(Math.trunc(Number(v)));
     case 'int': return Math.trunc(Number(v));
     case 'double': return Number(v);

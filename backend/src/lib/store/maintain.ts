@@ -3,7 +3,7 @@ import { getJobState, setJobState } from '../jobState';
 import { duckQuery, forgetFileLists, rawRelation } from './duck';
 import { location, type StoredFile } from './files';
 import { dayOf, dayOfKey, dayPrefix, projectPrefix, RAW_TABLES, TABLES, type RawTable } from './tables';
-import { newFileName, writeRows } from './write';
+import { encodeParquet, newFileName, writeRows } from './write';
 
 const DAY = 86_400_000;
 
@@ -80,6 +80,76 @@ export async function rewriteFiles(
   return { key: rows ? key : null, rows };
 }
 
+// ---------------------------------------------------------------- repair
+
+/** DuckDB rejected a value in a file (e.g. malformed JSON), as opposed to S3, memory or time trouble. */
+export const isBadData = (err: unknown) => /Invalid Input Error|Invalid JSON|Malformed|Corrupt/i.test(String((err as Error)?.message ?? err));
+
+/** Throws when DuckDB can't decode every value of every column of the files (a plain count(*) decodes nothing). */
+const decodeAll = (table: RawTable, files: StoredFile[]) =>
+  duckQuery(`SELECT max(hash(COLUMNS(*))) FROM (${rawRelation(table, files)})`);
+
+/** The files DuckDB can't read on their own, found by halving: about 2·log2(n) reads for one bad file. */
+export async function unreadableFiles(table: RawTable, files: StoredFile[], deadline: number): Promise<StoredFile[]> {
+  if (!files.length || Date.now() > deadline) return [];
+  try {
+    await decodeAll(table, files);
+    return [];
+  } catch (err) {
+    if (!isBadData(err)) throw err;
+    if (files.length === 1) return files;
+  }
+  const mid = Math.ceil(files.length / 2);
+  return [...(await unreadableFiles(table, files.slice(0, mid), deadline)), ...(await unreadableFiles(table, files.slice(mid), deadline))];
+}
+
+/**
+ * Rewrite a file DuckDB rejects: read it with hyparquet (lenient where DuckDB is strict, e.g. half an emoji in
+ * JSON) and encode it again with the writer, which cleans such values (store/write.ts wellFormed). The new file
+ * gets a new key and must read in DuckDB before the old one is deleted. Returns the new key.
+ */
+export async function repairFile(table: RawTable, pid: string, day: string, file: StoredFile): Promise<string> {
+  const loc = location();
+  const bytes = await loc.get(file.key);
+  if (!bytes) throw new Error(`repair: ${file.key} is gone`);
+  const { parquetReadObjects } = await import('hyparquet');
+  const rows = await parquetReadObjects({ file: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer });
+  const key = dayPrefix(table, pid, day) + newFileName();
+  await loc.put(key, encodeParquet(table, rows.map((r) => ({ ...r, project_id: pid }))));
+  try {
+    await decodeAll(table, [{ key, size: 0 }]);
+  } catch (err) {
+    await loc.remove([key]);
+    throw err;
+  }
+  await loc.remove([file.key]);
+  forgetFileLists();
+  return key;
+}
+
+/**
+ * After a merge failed on bad data: repair the batch's unreadable files, so one bad value can't block merging
+ * (and fail every query of the day) run after run. Returns the batch as it is now, or null when a file couldn't
+ * be repaired (logged; the merge would fail again).
+ */
+async function repairBatch(table: RawTable, pid: string, day: string, batch: StoredFile[], deadline: number): Promise<StoredFile[] | null> {
+  const bad = await unreadableFiles(table, batch, deadline);
+  if (!bad.length) return null;
+  const now = new Map(batch.map((f) => [f.key, f]));
+  for (const f of bad) {
+    try {
+      const key = await repairFile(table, pid, day, f);
+      now.delete(f.key);
+      now.set(key, { key, size: f.size });
+      console.warn(JSON.stringify({ msg: 'file repaired', table, project: pid, day, from: f.key, to: key }));
+    } catch (err) {
+      console.error(JSON.stringify({ msg: 'unreadable file', table, project: pid, day, key: f.key, error: String((err as Error)?.message ?? err).slice(0, 500) }));
+      return null;
+    }
+  }
+  return [...now.values()];
+}
+
 /** When a data file was written: the Date.now() newFileName put in its name (merged files too), or null. */
 export const writtenAt = (key: string): number | null => {
   const m = /\/c?(\d{13})-[0-9a-f]+\.parquet$/.exec(key);
@@ -147,7 +217,13 @@ export async function compactProject(id: string, deadline: number, now = Date.no
         if (batch.length < 2) continue;
         if (Date.now() > deadline) return { done: false, merged, failed };
         try {
-          await mergeFiles(table, id, day, batch);
+          try {
+            await mergeFiles(table, id, day, batch);
+          } catch (err) {
+            const fixed = isBadData(err) ? await repairBatch(table, id, day, batch, deadline) : null;
+            if (!fixed) throw err;
+            await mergeFiles(table, id, day, fixed);
+          }
           merged += batch.length;
         } catch (err) {
           failed++;

@@ -4,6 +4,7 @@ import type { DatasetColumn } from '../../contract';
 import { duckQuery } from '../store/duck';
 import { location, type StoredFile } from '../store/files';
 import { mergeBatches, SMALL_FILE, writtenAt } from '../store/maintain';
+import { wellFormed } from '../store/write';
 
 /**
  * Where a dataset's records live: Parquet files in the data bucket, one directory per dataset,
@@ -44,7 +45,7 @@ export async function writeVersions(pid: string, id: string, rows: readonly Vers
       { name: '_version', type: 'INT64', data: rows.map((_, i) => BigInt(now) * BigInt(VERSION_STEP) + BigInt(i)) },
       { name: '_imported_at', type: 'TIMESTAMP', data: rows.map(() => at) },
       { name: '_deleted', type: 'INT32', data: rows.map((r) => (r.deleted ? 1 : 0)) },
-      { name: 'data', type: 'JSON', data: rows.map((r) => r.data) },
+      { name: 'data', type: 'JSON', data: rows.map((r) => wellFormed(r.data)) },
     ],
     codec: 'SNAPPY',
     rowGroupSize: 100_000,

@@ -106,6 +106,13 @@ describe('click labels', () => {
     expect(labelOf(q('#x'))!.length).toBeLessThanOrEqual(80)
     expect(labelOf(q('#x'))!.endsWith('…')).toBe(true)
   })
+
+  it('never truncates in the middle of an emoji', () => {
+    html('<button id="x">a' + '🦌'.repeat(60) + '</button>') // 'a' puts a high surrogate at the cut
+    const text = labelOf(q('#x'))!
+    expect(text.endsWith('🦌…')).toBe(true)
+    expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(text)).toBe(false)
+  })
 })
 
 describe('click capture', () => {

@@ -256,12 +256,15 @@ export function errorFingerprint(message: string, stack: string | null, source: 
     .replace(/\b[0-9a-f]{8,}\b/gi, '<hex>')
     .replace(/\d+/g, '<n>')
     .slice(0, 300);
-  // the first frame: V8 `at fn (url:1:2)`, Firefox/Safari `fn@url:1:2`, or Dart (the Flutter SDK) `#0  fn (package:app/x.dart:1:2)`
+  // the first frame: V8 `at fn (url:1:2)`, Firefox/Safari `fn@url:1:2`, Dart (the Flutter SDK) `#0  fn (package:app/x.dart:1:2)`,
+  // or JVM (the Kotlin SDK) `at com.shop.Cart.pay(Cart.kt:42)`, whose Kotlin lambdas are numbered per file (`onCreate$lambda$6`)
   const frame = stack
     ?.split('\n')
     .map((l) => l.trim())
     .find((l) => /^at |@|^#\d+\s/.test(l))
     ?.replace(/:\d+:\d+\)?$/, '')
+    .replace(/(\.(?:kt|java)):\d+\)$/, '$1)')
+    .replace(/\$lambda\$\d+/g, '$lambda')
     .replace(/\?[^\s)]*/, '');
   const basis = [kind ?? '', msg, frame ?? (kind === 'resource' ? source ?? '' : '')].join('|');
   return createHash('sha1').update(basis).digest('hex').slice(0, 16);

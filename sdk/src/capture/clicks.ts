@@ -14,7 +14,8 @@ const MAX = 80
 const ACTIVE = 'a:not([target=_blank],[download],[href^=mailto],[href^=tel]),button,[role=button],input[type=submit],input[type=button],input[type=image]'
 
 const clean = (s: string | null | undefined) => (s || '').replace(/\s+/g, ' ').trim()
-const cut = (s: string) => (s.length > MAX ? s.slice(0, MAX - 1).trimEnd() + '…' : s)
+// never ends on half a surrogate pair (half an emoji): the server would store it as malformed JSON
+const cut = (s: string) => (s.length > MAX ? s.slice(0, MAX - 1).replace(/[\uD800-\uDBFF]$/, '').trimEnd() + '…' : s)
 
 /**
  * Visible text split into lines at block elements (textContent glues "Spelare" and "900" together), from a

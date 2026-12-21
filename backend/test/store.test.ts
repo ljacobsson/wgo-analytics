@@ -4,12 +4,13 @@
  */
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
+import { parquetWriteBuffer } from 'hyparquet-writer';
 import { duckQuery, filesFor, rawQuery } from '../src/lib/store/duck';
 import { location } from '../src/lib/store/files';
-import { compactProject, deleteDaysBefore, firstDay, mergeBatches, mergeFiles } from '../src/lib/store/maintain';
+import { compactProject, deleteDaysBefore, firstDay, isBadData, mergeBatches, mergeFiles } from '../src/lib/store/maintain';
 import { chunkJson, eventsFromMessages } from '../src/lib/store/queue';
-import { projectPrefix } from '../src/lib/store/tables';
-import { writeRows } from '../src/lib/store/write';
+import { dayPrefix, projectPrefix } from '../src/lib/store/tables';
+import { newFileName, writeRows } from '../src/lib/store/write';
 
 const DAY = 86_400_000;
 const now = Date.UTC(2026, 10, 16, 12);
@@ -31,6 +32,51 @@ describe('parquet store', () => {
       ts: new Date(now), id: 'm1', name: 'queue.depth', type: 'gauge', unit: '{msg}', description: null, service: 'api',
       value: 12.5, count: 9_007_199_254, attributes: { 'http.route': '/x', nested: { a: [1, 2] } }, project_id: pid,
     });
+  });
+
+  it('stores half an emoji in JSON as U+FFFD, so DuckDB can read and merge the file', async () => {
+    const pid = randomUUID();
+    const half = '🛎️🛎️'.slice(0, 4); // bell, variation selector, high surrogate of the next bell
+    await writeRows('events', [event(pid, now, { type: 'click', props: { text: half + '…', [half]: [half] } })]);
+    await writeRows('events', [event(pid, now + 1000, { type: 'click', props: { text: 'ok' } })]);
+    const read = await rawQuery<{ props: Record<string, unknown> }>(pid, all, `SELECT props FROM events ORDER BY ts`);
+    const fixed = '🛎️\uFFFD';
+    expect(read.map((r) => r.props)).toEqual([{ text: fixed + '…', [fixed]: [fixed] }, { text: 'ok' }]);
+    expect(await compactProject(pid, Date.now() + 60_000, now)).toEqual({ done: true, merged: 2, failed: 0 });
+  });
+
+  it('repairs a file DuckDB rejects when merging, instead of failing the merge every run', async () => {
+    const pid = randomUUID();
+    const rows = Array.from({ length: 12 }, (_, i) => event(pid, now + i * 1000, { props: { i } }));
+    for (let i = 0; i < 12; i += 3) await writeRows('events', rows.slice(i, i + 3));
+    // a file as the writer wrote them before it cleaned values: half an emoji, written as a \ud83d escape
+    const bad = event(pid, now - 1000, { type: 'click', props: { text: '🦌🦌'.slice(0, 3) } });
+    const file = parquetWriteBuffer({
+      columnData: [
+        { name: 'ts', type: 'TIMESTAMP', data: [bad.ts] },
+        { name: 'id', type: 'STRING', data: [bad.id] },
+        { name: 'type', type: 'STRING', data: [bad.type] },
+        { name: 'props', type: 'JSON', data: [bad.props] },
+      ],
+    });
+    const badKey = dayPrefix('events', pid, '2026-11-16') + newFileName();
+    await location().put(badKey, new Uint8Array(file));
+    await expect(rawQuery(pid, all, `SELECT max(props::varchar) FROM events`)).rejects.toThrow(/surrogate/);
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(await compactProject(pid, Date.now() + 60_000, now)).toEqual({ done: true, merged: 5, failed: 0 });
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('"msg":"file repaired"'));
+    warn.mockRestore();
+    expect(await location().list(projectPrefix('events', pid))).toHaveLength(1);
+    const read = await rawQuery<{ type: string; props: Record<string, unknown> }>(pid, all, `SELECT type, props FROM events ORDER BY ts`);
+    expect(read).toHaveLength(13);
+    expect(read[0]).toEqual({ type: 'click', props: { text: '🦌\uFFFD' } });
+  });
+
+  it('does not repair files when a merge fails for another reason', async () => {
+    expect(isBadData(new Error('Invalid Input Error: Invalid JSON found in Parquet file: Malformed JSON'))).toBe(true);
+    expect(isBadData(new Error('HTTP Error: Unable to connect'))).toBe(false);
+    expect(isBadData(new Error('Out of Memory Error: could not allocate block'))).toBe(false);
   });
 
   it('reads only the project and days asked for, and answers empty ranges with typed empty tables', async () => {

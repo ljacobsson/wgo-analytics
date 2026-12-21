@@ -138,6 +138,15 @@ describe('errorFingerprint', () => {
     expect(errorFingerprint('Bad state: cart empty', at('CartPage.checkout', 57), null, 'error')).toBe(a);
     expect(errorFingerprint('Bad state: cart empty', at('CartPage.clear', 42), null, 'error')).not.toBe(a);
   });
+
+  it('groups JVM stacks from the Kotlin SDK by their first frame, without its line or lambda number', () => {
+    const at = (fn: string, line: number) => `java.lang.IllegalStateException: cart empty\n\tat com.shop.Cart.${fn}(Cart.kt:${line})\n\tat android.view.View.performClick(View.java:7659)`;
+    const msg = 'java.lang.IllegalStateException: cart empty';
+    const a = errorFingerprint(msg, at('checkout', 42), null, 'error');
+    expect(errorFingerprint(msg, at('checkout', 57), null, 'error')).toBe(a);
+    expect(errorFingerprint(msg, at('clear', 42), null, 'error')).not.toBe(a);
+    expect(errorFingerprint(msg, at('onCreate$lambda$6', 42), null, 'error')).toBe(errorFingerprint(msg, at('onCreate$lambda$9', 50), null, 'error'));
+  });
 });
 
 describe('normalizeRoute', () => {
@@ -165,6 +174,11 @@ describe('parseUserAgent', () => {
     expect(parseUserAgent('wgo-flutter/0.1.0 (Macintosh; Mac OS X)')).toEqual({ browser: 'Flutter app', os: 'macOS', device: 'desktop' });
     expect(parseUserAgent('wgo-flutter/0.1.0 (Windows)')).toEqual({ browser: 'Flutter app', os: 'Windows', device: 'desktop' });
     expect(parseUserAgent('wgo-flutter/0.1.0 (X11; Linux)')).toEqual({ browser: 'Flutter app', os: 'Linux', device: 'desktop' });
+  });
+
+  it('reads the Kotlin SDK\'s user agents', () => {
+    expect(parseUserAgent('wgo-android/0.1.0 (Linux; Android 15; Mobile)')).toEqual({ browser: 'Android app', os: 'Android', device: 'mobile' });
+    expect(parseUserAgent('wgo-android/0.1.0 (Linux; Android 15)')).toEqual({ browser: 'Android app', os: 'Android', device: 'tablet' });
   });
 });
 

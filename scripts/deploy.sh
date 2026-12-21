@@ -21,6 +21,8 @@
 #   DELETION_PROTECTION    false (default) | true  (DSQL cluster)
 #   MAX_RETENTION_DAYS     400 (default): the longest raw-data retention project owners can pick (default retention: 90 days)
 #   WRITE_BUFFER_SECONDS   30 (default): how long incoming data is collected before it is written as one Parquet file
+#   LOG_RETENTION_DAYS     30 (default): how long CloudWatch keeps the functions' logs (a CloudWatch retention value:
+#                          1, 3, 5, 7, 14, 30, 60, 90, ...); 0 = leave the log groups' retention as it is
 #   CLUSTER_METRICS_PROJECT_ID  optional project id that receives hourly Aurora DSQL storage/DPU metrics and a wgo.cluster event
 #   WORKSPACES             false (default) | true: Workspaces mode, for running WGO for many teams (docs/workspaces.md; needs ADMIN_EMAILS)
 #   EMAIL_FROM             optional SES-verified sender for invites and limit warnings, e.g. wgo@example.com
@@ -61,9 +63,16 @@ HOSTED_ZONE_ID="${HOSTED_ZONE_ID:-}"
 CERTIFICATE_ARN="${CERTIFICATE_ARN:-}"
 SIGN_IN_DOMAIN="${SIGN_IN_DOMAIN:-}"
 ALLOWED_EMAIL_DOMAINS="${ALLOWED_EMAIL_DOMAINS:-}"
+LOG_RETENTION_DAYS="${LOG_RETENTION_DAYS:-30}"
 
 step() { printf '\n\033[1;35m▸ %s\033[0m\n' "$*"; }
 die() { printf '\033[1;31m✖ %s\033[0m\n' "$*" >&2; exit 1; }
+
+# checked before anything is deployed: a typo would otherwise only fail after the stack update
+case " 0 1 3 5 7 14 30 60 90 120 150 180 365 400 545 731 1096 1827 2192 2557 2922 3288 3653 " in
+  *" $LOG_RETENTION_DAYS "*) ;;
+  *) die "LOG_RETENTION_DAYS=$LOG_RETENTION_DAYS is not a CloudWatch retention: use 1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288 or 3653 (or 0 to leave it as it is)." ;;
+esac
 
 # Fail early, with the CLI's own reason, when there are no usable credentials (expired SSO session, no profile, ...).
 # Otherwise the first AWS call below fails and its fallback misreads it (e.g. as a Lambda limit of 0).
@@ -227,6 +236,30 @@ if [ "$FRONTEND_ONLY" = false ]; then
     --no-confirm-changeset \
     --no-fail-on-empty-changeset \
     ${overrides[@]+--parameter-overrides "${overrides[@]}"}
+
+  # Lambda creates a function's log group on its first invocation, outside the stack and without a retention, so
+  # logs are kept forever. (The template can't declare the groups: existing ones would clash with the name.) Give
+  # every function's group LOG_RETENTION_DAYS, creating the ones not invoked yet; groups already set are skipped.
+  if [ "$LOG_RETENTION_DAYS" != 0 ]; then
+    step "Logs: keep the functions' logs for $LOG_RETENTION_DAYS days"
+    groups="$(aws logs describe-log-groups --region "$AWS_REGION" --log-group-name-prefix "/aws/lambda/$STACK_NAME-" \
+      --query 'logGroups[].[logGroupName,retentionInDays]' --output text 2>/dev/null || true)"
+    set_count=0
+    while read -r fn; do
+      [ -n "$fn" ] || continue
+      group="/aws/lambda/$fn"
+      have="$(awk -v g="$group" '$1 == g { print $2 }' <<< "$groups")"
+      [ "$have" = "$LOG_RETENTION_DAYS" ] && continue
+      [ -n "$have" ] || aws logs create-log-group --region "$AWS_REGION" --log-group-name "$group" 2>/dev/null || true
+      if aws logs put-retention-policy --region "$AWS_REGION" --log-group-name "$group" --retention-in-days "$LOG_RETENTION_DAYS"; then
+        set_count=$((set_count + 1))
+      else
+        printf '\033[1;33m! Could not set the retention of %s; its logs are kept as before.\033[0m\n' "$group" >&2
+      fi
+    done < <(aws cloudformation list-stack-resources --stack-name "$STACK_NAME" --region "$AWS_REGION" \
+      --query "StackResourceSummaries[?ResourceType=='AWS::Lambda::Function'].PhysicalResourceId" --output text | tr '\t' '\n')
+    echo "  $set_count log group(s) updated"
+  fi
 else
   step "Frontend only: using outputs of existing stack $STACK_NAME ($AWS_REGION)"
   aws cloudformation describe-stacks --stack-name "$STACK_NAME" --region "$AWS_REGION" >/dev/null \

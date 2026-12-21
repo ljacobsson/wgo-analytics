@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- plain HTTP only so the example can talk to a local server; your app should use HTTPS -->
+    <application
+        android:name=".ExampleApp"
+        android:label="WGO example"
+        android:theme="@style/Theme.Example"
+        android:usesCleartextTraffic="true">
+        <activity android:name=".MainActivity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".ComposeActivity" />
+    </application>
+</manifest>

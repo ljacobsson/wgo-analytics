@@ -327,6 +327,7 @@ Resources:
       Handler: store.eventsHandler
       MemorySize: 1024
       Timeout: 60
+      LoggingConfig: { LogFormat: JSON, SystemLogLevel: WARN } # busy: no START/END/REPORT lines (see IntakeFunction)
       Policies:
         - S3WritePolicy: { BucketName: !Ref DataBucket }
         # identities (lib/identities.ts): which user each anonymous browser turned out to be
@@ -601,6 +602,7 @@ Resources:
       CodeUri: ./
       Handler: ingest.queueHandler
       MemorySize: 512
+      LoggingConfig: { LogFormat: JSON, SystemLogLevel: WARN } # busy: no START/END/REPORT lines (see IntakeFunction)
       Environment:
         Variables:
           WS_MANAGEMENT_ENDPOINT: !Sub 'https://${WsApi}.execute-api.${AWS::Region}.amazonaws.com/live'
@@ -645,6 +647,7 @@ Resources:
       Handler: otlp.queueHandler
       MemorySize: 1024
       Timeout: 60
+      LoggingConfig: { LogFormat: JSON, SystemLogLevel: WARN } # busy: no START/END/REPORT lines (see IntakeFunction)
       Environment:
         Variables:
           TRIGGER_FUNCTION: !Ref TriggerFunction
@@ -725,6 +728,10 @@ Resources:
       Handler: intake.handler
       MemorySize: 256
       Timeout: 10
+      # No START/END/REPORT lines: on functions invoked this often they are most of the stack's log ingestion (for
+      # intake, all of it, and about as much per request as the invocation itself). Duration, memory and errors stay in
+      # the Lambda metrics; the function's own warnings and errors are still logged. The same on the other busy functions.
+      LoggingConfig: { LogFormat: JSON, SystemLogLevel: WARN }
       Environment:
         Variables:
           INGEST_QUEUE_URL: !Ref IngestQueue
@@ -1093,6 +1100,7 @@ Resources:
       Handler: replay.handler
       MemorySize: 512
       Timeout: 10
+      LoggingConfig: { LogFormat: JSON, SystemLogLevel: WARN } # busy: no START/END/REPORT lines (see IntakeFunction)
       Policies:
         - Statement:
             - Effect: Allow
@@ -1407,6 +1415,7 @@ Resources:
       CodeUri: ./
       Handler: ws.handler
       Timeout: 10
+      LoggingConfig: { LogFormat: JSON, SystemLogLevel: WARN } # busy: no START/END/REPORT lines (see IntakeFunction)
       Environment:
         Variables:
           USER_POOL_ID: !Ref UserPool

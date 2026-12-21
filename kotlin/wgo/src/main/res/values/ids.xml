@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- View tags set by View.wgoTrack / wgoMask / wgoIgnore -->
+    <item name="wgo_track" type="id" />
+    <item name="wgo_track_label" type="id" />
+    <item name="wgo_track_priority" type="id" />
+    <item name="wgo_mask" type="id" />
+    <item name="wgo_ignore" type="id" />
+</resources>

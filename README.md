@@ -560,6 +560,7 @@ change them later by re-running the deploy.
 | `DELETION_PROTECTION` | `false` | DSQL cluster deletion protection; turn on for production |
 | `MAX_RETENTION_DAYS` | `400` | Longest raw-data retention a project owner can choose (the default is 90 days); see [Cost awareness](#cost-awareness) |
 | `WRITE_BUFFER_SECONDS` | `30` | How long incoming events, logs, spans and metrics are collected before they are written as one Parquet file (1–300). Shorter means fresher charts, longer means fewer files. The Live page and triggers don't wait for it |
+| `LOG_RETENTION_DAYS` | `30` | How long CloudWatch keeps the Lambda functions' logs (a CloudWatch retention value: 1, 3, 5, 7, 14, 30, 60, 90, …). `0` leaves the log groups' retention as it is |
 | `CLUSTER_METRICS_PROJECT_ID` | none | Project that receives hourly Aurora DSQL storage and DPU numbers, as metrics and as a `wgo.cluster` event you can create triggers on |
 | `BUILD_ANDROID` | `false` | `true` = rebuild the Android app (needs JDK 17 and the Android SDK) instead of deploying the prebuilt APK from the repo |
 | `UPDATE_CHECK` | `true` | The dashboard checks GitHub every few hours and shows a dismissable note with the update command when `main` has commits newer than your install. The request goes from the signed-in user's browser to `api.github.com`; `false` turns it off |
@@ -733,6 +734,15 @@ desktop apps to the same project, with the same write key:
 ```dart
 await Wgo.init(const WgoConfig(writeKey: 'wk_…', endpoint: 'https://wgo.example.com'));
 runApp(MaterialApp(navigatorObservers: [WgoNavigatorObserver()], …));
+```
+
+### Android apps (Kotlin)
+
+The [Kotlin SDK](kotlin/README.md) sends screen views, taps, crashes and failed requests from native Android
+apps, built with Views or Jetpack Compose, to the same project, with the same write key:
+
+```kotlin
+Wgo.init(this, WgoConfig(writeKey = "wk_…", endpoint = "https://wgo.example.com"))  // in Application.onCreate
 ```
 
 ### Backends (OpenTelemetry)
@@ -1017,6 +1027,7 @@ See [android/README.md](android/README.md).
 |---|---|
 | [sdk/](sdk/) | Browser SDK: autocapture, intelligent buffering, offline persistence. [README](sdk/README.md) |
 | [flutter/](flutter/) | Flutter SDK: screen views, taps, errors and failed requests from apps. [README](flutter/README.md) |
+| [kotlin/](kotlin/) | Kotlin SDK for Android: screen views, taps (Views and Compose), crashes and failed requests. [README](kotlin/README.md) |
 | [backend/](backend/) | AWS SAM app: ingest, OTLP, dashboard API, WebSocket live feed, MCP server, DSQL schema migration |
 | [dashboard/](dashboard/) | React dashboard: accounts, projects, install snippets, analytics, live watches, map, traces/logs/metrics |
 | [android/](android/) | Android home-screen widget app. [README](android/README.md) |
