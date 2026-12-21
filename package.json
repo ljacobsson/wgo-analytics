@@ -2,6 +2,7 @@
   "name": "wgo",
   "private": true,
   "description": "WGO: self-hosted live web analytics and OpenTelemetry on AWS",
+  "license": "FSL-1.1-MIT",
   "scripts": {
     "setup": "node scripts/setup.mjs",
     "deploy": "bash scripts/deploy.sh",

@@ -87,7 +87,7 @@ export function Docs() {
           <div>
             <h1 className="text-[38px] font-semibold leading-tight tracking-[-0.03em]">Run WGO in your own AWS account</h1>
             <p className="mt-4 text-[16.5px] leading-relaxed text-muted">
-              WGO is open-source, self-hosted product analytics and observability. This guide covers deploying it, sending it data from web apps and
+              WGO is source-available, self-hosted product analytics and observability. This guide covers deploying it, sending it data from web apps and
               backends, and what it costs and stores. WGO runs on AWS, but the apps it monitors can run anywhere: any website, and any backend
               that sends OpenTelemetry, on any cloud or your own servers. In the examples, <C>{HOST}</C> stands for the address of your own install.
             </p>

@@ -43,4 +43,4 @@ the fallback. Don't deploy the `.map` files to your site.
 
 ## License
 
-MIT
+MIT. The WGO server it uploads to is licensed separately, under FSL-1.1-MIT.

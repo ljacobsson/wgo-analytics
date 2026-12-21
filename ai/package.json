@@ -50,7 +50,7 @@
     "build": "node build.mjs",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "prepack": "cp ../LICENSE LICENSE && npm run build",
+    "prepack": "npm run build",
     "prepublishOnly": "npm test"
   },
   "publishConfig": {

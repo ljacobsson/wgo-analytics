@@ -1,6 +1,6 @@
 # WGO: What's going on?
 
-**See what's going on in your web app and the services behind it.** WGO is open-source, self-hosted product
+**See what's going on in your web app and the services behind it.** WGO is source-available, self-hosted product
 analytics and observability that you deploy into your own AWS account with one command.
 
 Add one script tag to a web app and WGO monitors its real users: every click, pageview, JavaScript error, failed
@@ -16,7 +16,9 @@ in one dashboard that updates as it happens.
   Cognito and CloudFront. There
   are no servers or databases to patch, and an idle install costs close to nothing.
 - **One deploy script.** It creates the stack, builds the dashboard and SDK, uploads them and prints your URLs.
-- **MIT licensed.**
+- **Free to self-host.** Source available under the [Functional Source License](LICENSE) (FSL-1.1-MIT): use it,
+  change it and run it for your own business at no cost. Each release becomes MIT two years after it ships. The
+  client SDKs are MIT now.
 
 ## Features
 
@@ -1123,7 +1125,7 @@ cd backend && npm run test:integration   # full API + ingest + OTLP against Post
 
 ## Sponsor WGO
 
-WGO is free, open source and built in my spare time. If it saves you from paying for a hosted analytics or
+WGO is free to self-host and built in my spare time. If it saves you from paying for a hosted analytics or
 observability service, or you just like having your data in your own account, please consider sponsoring
 its development. Sponsorships pay for the time that goes into new features, fixes and keeping up with AWS.
 
@@ -1134,4 +1136,18 @@ See [SPONSORS.md](SPONSORS.md) for what sponsorship pays for and the people who 
 
 ## License
 
-[MIT](LICENSE)
+WGO is source available under the [Functional Source License, Version 1.1, MIT Future License](LICENSE)
+(FSL-1.1-MIT).
+
+- **You can** use it for free inside your company, change it, self-host it in your own AWS account, use it for
+  non-commercial education and research, and run it for clients as a consultant.
+- **You can't** offer WGO, or a product built on it, to others as a commercial product or service that competes
+  with it, such as hosted analytics or observability for your customers. For that, [contact the maintainer](https://github.com/ljacobsson)
+  about a commercial license.
+- **Every release becomes MIT** two years after it's published, with no restrictions.
+
+The client libraries your apps include stay under the [MIT License](sdk/LICENSE), so any app can include them
+on MIT terms: [sdk](sdk), [react-native](react-native), [kotlin](kotlin), [flutter](flutter),
+[ai](ai), [sourcemaps](sourcemaps) and [cli](cli). Each has its own `LICENSE` file.
+
+Versions released before this change stay available under the MIT License.

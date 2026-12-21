@@ -1,6 +1,6 @@
 # Sponsors
 
-WGO is free, MIT licensed and built in my spare time. If it saves you from paying for a hosted analytics or
+WGO is free to self-host and built in my spare time. If it saves you from paying for a hosted analytics or
 observability service, or you just like keeping your data in your own AWS account, please consider sponsoring
 its development.
 

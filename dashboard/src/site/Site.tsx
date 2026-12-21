@@ -91,15 +91,15 @@ export function SiteFooter() {
       <div className="mx-auto grid grid-cols-1 max-w-[1200px] gap-10 px-6 py-14 sm:grid-cols-2 lg:grid-cols-[2fr_1fr_1fr_1fr]">
         <div className="max-w-[320px]">
           <Logo size={26} />
-          <p className="mt-4 text-[13.5px] leading-relaxed text-muted">Open-source product analytics and observability that runs in your own AWS account.</p>
+          <p className="mt-4 text-[13.5px] leading-relaxed text-muted">Source-available product analytics and observability that runs in your own AWS account.</p>
         </div>
-        {col('Project', [['Source code', REPO_URL, true], ['Report an issue', `${REPO_URL}/issues`, true], ['Sponsor', SPONSOR_URL, true], ['MIT license', repoFile('LICENSE'), true]])}
+        {col('Project', [['Source code', REPO_URL, true], ['Report an issue', `${REPO_URL}/issues`, true], ['Sponsor', SPONSOR_URL, true], ['License', repoFile('LICENSE'), true]])}
         {col('Docs', [['Installation', sectionHref('docs', 'install')], ['Configuration', sectionHref('docs', 'configuration')], ['Web SDK', sectionHref('docs', 'web')], ['OpenTelemetry guide', '#/docs/opentelemetry']])}
         {col('More', [['AI assistants (MCP)', sectionHref('docs', 'mcp')], ['Kiosk screens', sectionHref('docs', 'kiosks')], ['Cookies and privacy', sectionHref('docs', 'privacy')], ['Sign in', '#/signin']])}
       </div>
       <div className="border-t border-line">
         <div className="mx-auto flex max-w-[1200px] flex-wrap items-center justify-between gap-2 px-6 py-5 text-[12.5px] text-faint">
-          <span>WGO: what's going on? Free and open source under the MIT license.</span>
+          <span>WGO: what's going on? Free to self-host, source available under the FSL-1.1-MIT license.</span>
           <a href="#/docs" className="inline-flex items-center gap-1.5 hover:text-fg"><BookOpen size={13} />Documentation</a>
         </div>
       </div>

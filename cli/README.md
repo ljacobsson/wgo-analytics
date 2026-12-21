@@ -104,5 +104,5 @@ cd cli && npm install && npm test
 node bin/wgo.mjs --help
 ```
 
-Publishing: bump `version` in `package.json`, then `npm publish` from `cli/`. That runs the tests and copies the
-repository's LICENSE into the package.
+Publishing: bump `version` in `package.json`, then `npm publish` from `cli/`. That runs the tests and packs the
+CLI's own MIT `LICENSE`.

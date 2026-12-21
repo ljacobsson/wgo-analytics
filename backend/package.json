@@ -2,6 +2,7 @@
   "name": "wgo-backend",
   "version": "0.1.0",
   "private": true,
+  "license": "FSL-1.1-MIT",
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",

@@ -103,7 +103,7 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
     name: 'Privacy and hosting',
     items: [
       f('privacy', 'Privacy', 'IP addresses are never stored, and the SDK can run without cookies.', false),
-      f('open-source', 'Open source', 'MIT licensed and free to self-host in your own AWS account, with every feature.', false),
+      f('open-source', 'Source available', 'Free to self-host in your own AWS account, with every feature. Each release becomes MIT after two years.', false),
     ],
   },
 ];

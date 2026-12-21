@@ -400,7 +400,7 @@ only a keyed hash of the id is left as the record that it was.
 
 ## Your data stays in your AWS account
 
-WGO is open source and runs on API Gateway, SQS, Lambda, S3, Aurora DSQL, DynamoDB and CloudFront in the account it's
+WGO is source available and runs on API Gateway, SQS, Lambda, S3, Aurora DSQL, DynamoDB and CloudFront in the account it's
 deployed to. It scales to zero when nobody is using it. Incoming data is queued the moment it arrives, so your pages and
 services never wait for it to be processed.
 
@@ -431,6 +431,6 @@ flowchart LR
 
 **[Deploy it yourself →](README.md#deploy-it-yourself)**
 
-<sub>Open source under the [MIT license](LICENSE)</sub>
+<sub>Source available under the [FSL-1.1-MIT license](LICENSE), free to self-host</sub>
 
 </div>

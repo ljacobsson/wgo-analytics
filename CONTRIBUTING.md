@@ -10,6 +10,14 @@ Bug reports, fixes and features are welcome.
 
 ## License of contributions
 
-WGO is licensed under the [MIT License](LICENSE). By opening a pull request, you agree that your contribution is
-licensed under the MIT License too, and that you have the right to submit it. If your employer owns what you
-write, check with them first.
+WGO is licensed under the [Functional Source License, Version 1.1, MIT Future License](LICENSE) (FSL-1.1-MIT). The
+client libraries in [sdk](sdk), [react-native](react-native), [kotlin](kotlin), [flutter](flutter), [ai](ai),
+[sourcemaps](sourcemaps) and [cli](cli) are licensed under the MIT License, in each directory's `LICENSE` file.
+
+By opening a pull request, you agree that:
+
+1. Your contribution is licensed under the license of the directory it changes (FSL-1.1-MIT or MIT).
+2. You also grant Lars Jacobsson, the licensor of WGO, a perpetual, worldwide, non-exclusive, royalty-free and
+   irrevocable license to use, copy, modify, distribute and sublicense your contribution, and to license it
+   under other terms, including commercial licenses. You keep the copyright to your contribution.
+3. You have the right to submit it. If your employer owns what you write, check with them first.

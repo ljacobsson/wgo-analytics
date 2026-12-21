@@ -33,7 +33,6 @@
   },
   "scripts": {
     "test": "node --test",
-    "prepack": "cp ../LICENSE LICENSE",
     "prepublishOnly": "npm test"
   },
   "publishConfig": {

@@ -170,4 +170,4 @@ If you registered the integration (`register: registerTelemetry`) nothing else i
 
 ## License
 
-MIT
+MIT. The WGO server it sends to is licensed separately, under FSL-1.1-MIT.

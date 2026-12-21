@@ -38,7 +38,7 @@ export const WgoFeatures = forwardRef<HTMLElement, { st: DemoState; onAgain: () 
           <p className="text-[12.5px] font-medium uppercase tracking-[.14em] text-faint">What you just watched is a part of it</p>
           <h2 id="wgo-features" className="mt-3 text-[30px] font-semibold tracking-[-.02em] sm:text-[38px]">Everything WGO does</h2>
           <p className="mt-3 text-[15px] leading-relaxed text-muted">
-            Web analytics, session recordings, error tracking, OpenTelemetry and AI agents, in one open-source install on your own AWS account.
+            Web analytics, session recordings, error tracking, OpenTelemetry and AI agents, in one self-hosted install on your own AWS account.
           </p>
         </header>
 
