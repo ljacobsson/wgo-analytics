@@ -176,6 +176,13 @@ describe('parseUserAgent', () => {
     expect(parseUserAgent('wgo-flutter/0.1.0 (X11; Linux)')).toEqual({ browser: 'Flutter app', os: 'Linux', device: 'desktop' });
   });
 
+  it('reads the React Native SDK\'s user agents', () => {
+    expect(parseUserAgent('wgo-react-native/0.1.0 (Linux; Android 15; Mobile)')).toEqual({ browser: 'React Native app', os: 'Android', device: 'mobile' })
+    expect(parseUserAgent('wgo-react-native/0.1.0 (Linux; Android 15)')).toEqual({ browser: 'React Native app', os: 'Android', device: 'tablet' })
+    expect(parseUserAgent('wgo-react-native/0.1.0 (iPhone; iOS 18.2)')).toEqual({ browser: 'React Native app', os: 'iOS', device: 'mobile' })
+    expect(parseUserAgent('wgo-react-native/0.1.0 (iPad; iOS 18.2)')).toEqual({ browser: 'React Native app', os: 'iOS', device: 'tablet' })
+  });
+
   it('reads the Kotlin SDK\'s user agents', () => {
     expect(parseUserAgent('wgo-android/0.1.0 (Linux; Android 15; Mobile)')).toEqual({ browser: 'Android app', os: 'Android', device: 'mobile' });
     expect(parseUserAgent('wgo-android/0.1.0 (Linux; Android 15)')).toEqual({ browser: 'Android app', os: 'Android', device: 'tablet' });

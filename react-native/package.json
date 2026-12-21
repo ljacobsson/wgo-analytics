@@ -1,0 +1,48 @@
+{
+  "name": "wgo-react-native",
+  "version": "0.1.0",
+  "description": "React Native SDK for WGO (What's going on?) analytics: screen views, taps, errors and failed requests from iOS and Android apps",
+  "keywords": [
+    "wgo",
+    "analytics",
+    "react-native",
+    "expo",
+    "error-tracking"
+  ],
+  "license": "MIT",
+  "homepage": "https://github.com/ljacobsson/wgo-analytics/tree/main/react-native#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ljacobsson/wgo-analytics.git",
+    "directory": "react-native"
+  },
+  "bugs": "https://github.com/ljacobsson/wgo-analytics/issues",
+  "main": "./lib/index.js",
+  "types": "./lib/index.d.ts",
+  "react-native": "./src/index.ts",
+  "source": "./src/index.ts",
+  "files": [
+    "lib",
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepack": "npm run build",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "peerDependencies": {
+    "react": ">=18",
+    "react-native": ">=0.72"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.4",
+    "react": "^19.3.1",
+    "react-native": "^0.89.1",
+    "typescript": "^5.9.3",
+    "vitest": "^3.2.7"
+  }
+}

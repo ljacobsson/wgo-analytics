@@ -745,6 +745,16 @@ apps, built with Views or Jetpack Compose, to the same project, with the same wr
 Wgo.init(this, WgoConfig(writeKey = "wk_…", endpoint = "https://wgo.example.com"))  // in Application.onCreate
 ```
 
+### React Native apps
+
+The [React Native SDK](react-native/README.md) sends screen views, taps, errors and failed requests from iOS and
+Android apps, Expo included, to the same project, with the same write key:
+
+```tsx
+Wgo.init({ writeKey: 'wk_…', endpoint: 'https://wgo.example.com', storage: AsyncStorage })
+export default () => <WgoProvider>{/* your app */}</WgoProvider>
+```
+
 ### Backends (OpenTelemetry)
 
 Point any OTLP/HTTP exporter at your WGO with the project's write key:
@@ -1028,6 +1038,7 @@ See [android/README.md](android/README.md).
 | [sdk/](sdk/) | Browser SDK: autocapture, intelligent buffering, offline persistence. [README](sdk/README.md) |
 | [flutter/](flutter/) | Flutter SDK: screen views, taps, errors and failed requests from apps. [README](flutter/README.md) |
 | [kotlin/](kotlin/) | Kotlin SDK for Android: screen views, taps (Views and Compose), crashes and failed requests. [README](kotlin/README.md) |
+| [react-native/](react-native/) | React Native SDK (npm `wgo-react-native`): screen views, taps, errors and failed requests from iOS and Android apps. [README](react-native/README.md) |
 | [backend/](backend/) | AWS SAM app: ingest, OTLP, dashboard API, WebSocket live feed, MCP server, DSQL schema migration |
 | [dashboard/](dashboard/) | React dashboard: accounts, projects, install snippets, analytics, live watches, map, traces/logs/metrics |
 | [android/](android/) | Android home-screen widget app. [README](android/README.md) |

@@ -11,6 +11,7 @@ export function parseUserAgent(ua: string): UaInfo {
   const browser =
     /bot|crawl|spider|slurp|headless/i.test(ua) ? 'Bot'
     : /^wgo-flutter\//.test(ua) ? 'Flutter app' // the Flutter SDK (flutter/lib/src/device.dart)
+    : /^wgo-react-native\//.test(ua) ? 'React Native app' // the React Native SDK (react-native/src/device.ts)
     : /^wgo-android\//.test(ua) ? 'Android app' // the Kotlin SDK (kotlin/wgo/src/main/kotlin/tools/lars/wgo/sdk/android/Device.kt)
     : /Edg\//.test(ua) ? 'Edge'
     : /OPR\/|Opera/.test(ua) ? 'Opera'
