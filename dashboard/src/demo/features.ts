@@ -83,6 +83,7 @@ export const FEATURE_GROUPS: FeatureGroup[] = [
   {
     name: 'Agents',
     items: [
+      f('agent-workspace', 'Workspace', 'Discuss an idea with ChatGPT, continue in Claude Code, and hand it to the GitHub Agent: decisions, requirements and progress stay in one session every assistant reads.', false),
       f('agent-activity', 'Activity', 'Everything the GitHub Agent did, run by run: what started it, the agent’s work, what it concluded and the pull request.'),
       f('pull-requests', 'Pull requests', 'The draft pull requests the GitHub Agent opened, with the cause it found, for a person to review.'),
       f('fix-agent', 'GitHub Agent', 'Claude reads your repository, finds the cause of an error and opens a draft pull request. By default it runs on Amazon Bedrock in your own AWS account.'),

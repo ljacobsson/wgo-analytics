@@ -40,7 +40,7 @@ Parameters:
   SignInDomain:
     Type: String
     Default: ''
-    Description: 'Optional own domain for the Cognito pages that "Continue with Google" passes through (e.g. auth.example.com), so Google shows it instead of *.amazoncognito.com. Requires SignInCertificateArn, and its parent domain must have an A record. The amazoncognito.com domain stays for MCP sign-in.'
+    Description: 'Optional own domain for the Cognito pages that "Continue with Google" passes through (e.g. auth.example.com), so Google shows it instead of *.amazoncognito.com. Requires SignInCertificateArn, and its parent domain must have an A record.'
   SignInCertificateArn:
     Type: String
     Default: ''
@@ -472,15 +472,14 @@ Resources:
         email_verified: email_verified
 
   # ---------------------------------------------------------------- MCP auth (Cognito)
-  # MCP clients use OAuth 2.1 against Cognito: WGO registers them (authenticated dynamic client registration,
-  # /mcp/register), the person approves them on the dashboard's consent page and signs in on managed login, and the
-  # token is bound to the MCP URL with an RFC 8707 resource indicator (it becomes the token's `aud`). Resource
-  # indicators and DCR need managed login (version 2).
+  # WGO registers MCP clients and issues their tokens itself (backend/src/lib/mcp/oauth.ts). The Cognito parts here
+  # (resource server, registration) are only for assistants that signed in before that, and can go once those have
+  # signed in again. The domain stays: "Continue with Google" uses it without SignInDomain.
   UserPoolDomain:
     Type: AWS::Cognito::UserPoolDomain
     Properties:
       UserPoolId: !Ref UserPool
-      # globally unique per region; the stack id's first segment is lowercase hex. Repeated in McpFunction and
+      # globally unique per region; the stack id's first segment is lowercase hex. Repeated in
       # the outputs (Ref on this resource isn't the bare prefix).
       Domain: !Sub
         - 'wgo-${Id}'
@@ -488,7 +487,7 @@ Resources:
       ManagedLoginVersion: 2
 
   # SignInDomain: the same managed login on our own domain, for "Continue with Google" (Google's consent screen shows
-  # this domain). A pool has one prefix domain and one custom domain; the prefix one above stays for MCP clients.
+  # this domain). A pool has one prefix domain and one custom domain; the prefix one above stays.
   SignInUserPoolDomain:
     Type: AWS::Cognito::UserPoolDomain
     Condition: HasSignInDomain
@@ -524,11 +523,11 @@ Resources:
             - Effect: Allow
               Action: [cognito-idp:DescribeUserPool, cognito-idp:UpdateUserPool]
               Resource: !GetAtt UserPool.Arn
-            # the registrar client, and the clients AI assistants registered (lock, describe, delete, the daily sweep)
+            # the registrar client, and the clients AI assistants registered here (describe, delete, the daily sweep)
             - Effect: Allow
-              Action: [cognito-idp:CreateUserPoolClient, cognito-idp:DescribeUserPoolClient, cognito-idp:UpdateUserPoolClient, cognito-idp:DeleteUserPoolClient, cognito-idp:ListUserPoolClients]
+              Action: [cognito-idp:CreateUserPoolClient, cognito-idp:DescribeUserPoolClient, cognito-idp:DeleteUserPoolClient, cognito-idp:ListUserPoolClients]
               Resource: !GetAtt UserPool.Arn
-            # the registrar client's secret (<stack>/mcp-registrar), read by the MCP server
+            # the registrar client's secret (<stack>/mcp-registrar)
             - Effect: Allow
               Action: [secretsmanager:CreateSecret, secretsmanager:PutSecretValue, secretsmanager:DeleteSecret, secretsmanager:GetSecretValue]
               Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${AWS::StackName}/mcp-registrar*'
@@ -781,10 +780,6 @@ Resources:
           LIGHTHOUSE_FUNCTION: !Sub '${AWS::StackName}-LighthouseFunction-run'
           MCP_AUTH_FUNCTION: !Ref McpAuthFunction
           AI_SEARCH_QUEUE_URL: !Ref AiSearchQueue
-          # the MCP consent page passes the person on to Cognito's managed login (= UserPoolDomain)
-          COGNITO_DOMAIN: !Sub
-            - 'wgo-${Id}.auth.${AWS::Region}.amazoncognito.com'
-            - Id: !Select [0, !Split ['-', !Select [2, !Split ['/', !Ref AWS::StackId]]]]
       Policies:
         - S3ReadPolicy: { BucketName: !Ref DataBucket }
         # "Run now" on an uptime check records its result like the scheduled run does
@@ -1302,9 +1297,6 @@ Resources:
       Environment:
         Variables:
           USER_POOL_ID: !Ref UserPool
-          COGNITO_DOMAIN: !Sub
-            - 'wgo-${Id}.auth.${AWS::Region}.amazoncognito.com' # = UserPoolDomain
-            - Id: !Select [0, !Split ['-', !Select [2, !Split ['/', !Ref AWS::StackId]]]]
           EDGE_SECRET: !Select [2, !Split ['/', !Ref AWS::StackId]]
           # tools that start work elsewhere: without these the work would run in this function, which freezes once
           # the tool has answered (site reviews, competitor crawls, outreach posts and images, the GitHub Agent, AI
@@ -1315,8 +1307,6 @@ Resources:
           FIX_AGENT_FUNCTION: !Sub '${AWS::StackName}-FixAgentFunction-run'
           LIGHTHOUSE_FUNCTION: !Sub '${AWS::StackName}-LighthouseFunction-run'
           AI_SEARCH_QUEUE_URL: !Ref AiSearchQueue
-          # registered clients are limited to the OAuth flow, and looked up, by the MCP auth function
-          MCP_AUTH_FUNCTION: !Ref McpAuthFunction
       Policies:
         - S3ReadPolicy: { BucketName: !Ref DataBucket }
         # start_ai_visibility_check: one message per question, like the dashboard's "Run now"
@@ -1349,18 +1339,10 @@ Resources:
               Resource:
                 - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${AWS::StackName}/google-client-secret-*'
                 - !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${AWS::StackName}/google-ads-developer-token-*'
-            # access tokens carry no email: the user's email is looked up by username
+            # on MCP requests the token's user is looked up: their email, and whether they still exist and are enabled
             - Effect: Allow
               Action: cognito-idp:AdminGetUser
               Resource: !GetAtt UserPool.Arn
-            # /mcp/register: initial access tokens from the registrar client, whose secret the MCP auth function keeps
-            - Effect: Allow
-              Action: secretsmanager:GetSecretValue
-              Resource: !Sub 'arn:${AWS::Partition}:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:${AWS::StackName}/mcp-registrar*'
-            # only the MCP auth function may change the user pool: it limits each new client to the OAuth flow
-            - Effect: Allow
-              Action: lambda:InvokeFunction
-              Resource: !GetAtt McpAuthFunction.Arn
             # upload_sourcemaps presigns PUTs of source maps, which run with this role's permissions
             - Effect: Allow
               Action: s3:PutObject
@@ -1383,12 +1365,18 @@ Resources:
         McpDelete:
           Type: HttpApi
           Properties: { ApiId: !Ref HttpApi, Path: /mcp, Method: DELETE }
-        McpRegister: # dynamic client registration, done for the client with Cognito (lib/mcp/http.ts registerClient)
+        McpRegister: # dynamic client registration (lib/mcp/http.ts registerClient)
           Type: HttpApi
           Properties: { ApiId: !Ref HttpApi, Path: /mcp/register, Method: POST }
         McpAuthorize: # the OAuth authorization endpoint: redirects to the dashboard's consent page
           Type: HttpApi
           Properties: { ApiId: !Ref HttpApi, Path: /mcp/authorize, Method: GET }
+        McpToken: # authorization codes and refresh tokens for access tokens (lib/mcp/oauth.ts)
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Path: /mcp/token, Method: POST }
+        McpRevoke:
+          Type: HttpApi
+          Properties: { ApiId: !Ref HttpApi, Path: /mcp/revoke, Method: POST }
         WellKnown:
           Type: HttpApi
           Properties: { ApiId: !Ref HttpApi, Path: '/.well-known/{proxy+}', Method: GET }
@@ -2211,7 +2199,7 @@ Resources:
       SchemaVersion: !Ref SchemaVersion
       # turning Workspaces on re-runs the migration, which moves existing projects into workspaces
       Workspaces: !Ref Workspaces
-      SchemaHash: '2026-12-19-1' # bump when src/lib/schema.ts changes
+      SchemaHash: '2026-12-22-4' # bump when src/lib/schema.ts changes
 
   # ---------------------------------------------------------------- dashboard + SDK hosting
   WebBucket:
@@ -2528,7 +2516,7 @@ Resources:
             CachePolicyId: !FindInMap [CloudFront, Managed, CachingDisabled]
             OriginRequestPolicyId: !FindInMap [CloudFront, Managed, AllViewerExceptHostHeader]
             Compress: false
-          # MCP (/mcp, /mcp/register, /mcp/authorize): needs the Authorization header, which only an all-viewer-headers policy forwards
+          # MCP (/mcp and its OAuth endpoints, /mcp/…): needs the Authorization header, which only an all-viewer-headers policy forwards
           - PathPattern: /mcp*
             TargetOriginId: api
             ViewerProtocolPolicy: https-only
@@ -2648,12 +2636,12 @@ Outputs:
       - 'https://${Host}/sdk/v1/wgo.js'
       - Host: !If [HasCustomDomain, !Ref CustomDomain, !GetAtt WebDistribution.DomainName]
   McpUrl:
-    Description: MCP server (Streamable HTTP, OAuth via Cognito MCP auth), e.g. `claude mcp add --transport http wgo <url>`
+    Description: MCP server (Streamable HTTP, OAuth), e.g. `claude mcp add --transport http wgo <url>`
     Value: !Sub
       - 'https://${Host}/mcp'
       - Host: !If [HasCustomDomain, !Ref CustomDomain, !GetAtt WebDistribution.DomainName]
   CognitoDomain:
-    Description: Cognito managed login (the MCP OAuth sign-in page)
+    Description: Cognito managed login (Continue with Google, without SignInDomain)
     Value: !Sub
       - 'https://wgo-${Id}.auth.${AWS::Region}.amazoncognito.com'
       - Id: !Select [0, !Split ['-', !Select [2, !Split ['/', !Ref AWS::StackId]]]]

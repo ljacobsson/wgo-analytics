@@ -20,7 +20,7 @@ const hostOf = (c: string) => `regexp_replace(regexp_replace(lower(split_part(${
 const bare = (c: string) => `regexp_replace(${c}, '[?#].*$', '')`;
 
 interface Row {
-  kind: 'site' | 'link' | 'landing';
+  kind: 'site' | 'link' | 'landing' | 'prev';
   host: string;
   key: string | null;
   visits: number;
@@ -36,12 +36,16 @@ export async function referrers(pid: string, p: Params, now = Date.now()): Promi
   const [goal, rawFrom] = await Promise.all([goalFor(pid, p), rawStart(pid, now)]);
   const start = Math.max(range.from.getTime(), rawFrom), end = range.to.getTime();
   const counted = { from: new Date(Math.min(start, end)), to: range.to };
+  // the trend: as long a window just before, when raw events cover all of it
+  const prevStart = start - (end - start);
+  const hasPrev = start < end && prevStart >= rawFrom;
+  const scan = { from: hasPrev ? new Date(prevStart) : counted.from, to: counted.to };
 
   let rows: Row[] = [];
   if (start < end) {
-    const params: unknown[] = [pid, counted.from, counted.to];
+    const params: unknown[] = [pid, scan.from, scan.to, counted.from];
     const hit = goal ? `COALESCE((${filterSql(goal.filters, 'events', params).slice(' AND '.length)}), false)` : 'false';
-    rows = await rawQuery<Row>(pid, counted,
+    rows = await rawQuery<Row>(pid, scan,
       `WITH ev AS (
          SELECT session_id, ts, type, path, utm_medium, referrer,
                 -- external referrer host of a pageview ('' = direct or the site's own pages, with or without www.)
@@ -63,7 +67,7 @@ export async function referrers(pid: string, p: Params, now = Date.now()): Promi
                 bool_or(hit) AS conv
            FROM ev GROUP BY session_id),
        r AS MATERIALIZED (
-         SELECT source AS host, entry, first, conv, pv <= 1 AND clicks = 0 AS bounce,
+         SELECT source AS host, entry, first, first >= $4 AS cur, conv, pv <= 1 AND clicks = 0 AS bounce,
                 -- the linking page, when the browser sent more than the site
                 CASE WHEN split_part(${bare('referrer')}, '/', 4) <> '' THEN ${bare('referrer')} END AS link
            FROM s
@@ -73,18 +77,20 @@ export async function referrers(pid: string, p: Params, now = Date.now()): Promi
        top AS (
          SELECT host, count(*)::INTEGER AS visits, count(*) FILTER (WHERE bounce)::INTEGER AS bounces,
                 count(*) FILTER (WHERE conv)::INTEGER AS conv, min(first) AS first, max(first) AS last, (count(*) OVER ())::INTEGER AS total
-           FROM r GROUP BY host ORDER BY visits DESC, host LIMIT ${SITES}),
+           FROM r WHERE cur GROUP BY host ORDER BY visits DESC, host LIMIT ${SITES}),
        links AS (
          SELECT host, link AS key, count(*)::INTEGER AS visits FROM r
-          WHERE link IS NOT NULL AND host IN (SELECT host FROM top) GROUP BY host, link
+          WHERE cur AND link IS NOT NULL AND host IN (SELECT host FROM top) GROUP BY host, link
          QUALIFY row_number() OVER (PARTITION BY host ORDER BY count(*) DESC, link) <= ${PER_SITE}),
        lands AS (
          SELECT host, entry AS key, count(*)::INTEGER AS visits FROM r
-          WHERE entry IS NOT NULL AND host IN (SELECT host FROM top) GROUP BY host, entry
+          WHERE cur AND entry IS NOT NULL AND host IN (SELECT host FROM top) GROUP BY host, entry
          QUALIFY row_number() OVER (PARTITION BY host ORDER BY count(*) DESC, entry) <= ${PER_SITE})
        SELECT 'site' AS kind, host, NULL AS key, visits, bounces, conv, first, last, total FROM top
        UNION ALL SELECT 'link', host, key, visits, NULL, NULL, NULL, NULL, NULL FROM links
-       UNION ALL SELECT 'landing', host, key, visits, NULL, NULL, NULL, NULL, NULL FROM lands`,
+       UNION ALL SELECT 'landing', host, key, visits, NULL, NULL, NULL, NULL, NULL FROM lands
+       UNION ALL SELECT 'prev', host, NULL, count(*)::INTEGER, count(*) FILTER (WHERE bounce)::INTEGER, count(*) FILTER (WHERE conv)::INTEGER, NULL, NULL, NULL
+         FROM r WHERE NOT cur AND host IN (SELECT host FROM top) GROUP BY host`,
       params,
     );
   }
@@ -96,10 +102,12 @@ export async function referrers(pid: string, p: Params, now = Date.now()): Promi
     sites.set(r.host, {
       host: r.host, visits: Number(r.visits), bounces: Number(r.bounces ?? 0), conversions: goal ? Number(r.conv ?? 0) : null,
       links: [], landings: [], firstSeen: new Date(r.first!).toISOString(), lastSeen: new Date(r.last!).toISOString(),
+      previous: hasPrev ? { visits: 0, bounces: 0, conversions: goal ? 0 : null } : null,
     });
   }
   for (const r of rows) {
     const site = sites.get(r.host);
+    if (site && r.kind === 'prev' && site.previous) site.previous = { visits: Number(r.visits), bounces: Number(r.bounces ?? 0), conversions: goal ? Number(r.conv ?? 0) : null };
     if (!site || r.key == null) continue;
     if (r.kind === 'link') site.links.push({ url: r.key, visits: Number(r.visits) });
     if (r.kind === 'landing') site.landings.push({ path: r.key, visits: Number(r.visits) });
@@ -114,6 +122,7 @@ export async function referrers(pid: string, p: Params, now = Date.now()): Promi
   return {
     from: counted.from.toISOString(), to: counted.to.toISOString(),
     rawFrom: start > range.from.getTime() ? counted.from.toISOString() : null,
+    previousFrom: hasPrev ? new Date(prevStart).toISOString() : null,
     goal: goal ? { id: goal.id, name: goal.name } : null,
     sites: list,
     otherSites: Math.max(0, total - list.length),

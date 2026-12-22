@@ -1,4 +1,4 @@
-import type { Filter, Project, SearchConnection, SearchDay, SearchPageRow, SearchQueryRow, SearchReport, SearchSetup, SearchSite, SearchTotals } from '../contract';
+import type { Filter, Project, SearchConnection, SearchDay, SearchPageRow, SearchQueryRow, SearchReport, SearchSetup, SearchSite, SearchTotals, SearchVisits } from '../contract';
 import { SEARCH_HISTORY_DAYS } from '../contract';
 import { isAdmin } from './admins';
 import { parseRange } from './analytics';
@@ -404,18 +404,21 @@ const totals = (clicks: number, impressions: number, pos: number | null): Search
   clicks, impressions, ctr: impressions ? clicks / impressions : null, position: impressions && pos != null ? pos / impressions : null,
 });
 
-interface Landing { key: string | null; h: number | null; sessions: number; bounces: number; conv: number; err: number }
+interface Landing { kind: 'hour' | 'page' | 'prev'; key: string | null; h: number | null; sessions: number; bounces: number; conv: number; err: number }
 
 /**
  * Sessions that landed from Google Search, from raw events: per hour over [start, end) (folded into Pacific Time
- * days by the caller), and per landing page and in total over the sessions that started in [cmpStart, cmpEnd).
+ * days by the caller), and per landing page over the sessions that started in [cmpStart, cmpEnd) ('page') and in
+ * [prevStart, prevEnd) ('prev', the window before, for the trend). One scan covers all of them.
  */
-async function landings(pid: string, start: number, end: number, cmp: [number, number] | null, goal: { filters: Filter[] } | null) {
-  const params: unknown[] = [pid, new Date(start), new Date(end), new Date(cmp?.[0] ?? 0), new Date(cmp?.[1] ?? 0)];
+async function landings(pid: string, start: number, end: number, cmp: [number, number] | null, prev: [number, number] | null, goal: { filters: Filter[] } | null) {
+  const scan = Math.min(start, prev?.[0] ?? start);
+  const params: unknown[] = [pid, new Date(scan), new Date(end), new Date(cmp?.[0] ?? 0), new Date(cmp?.[1] ?? 0), new Date(prev?.[0] ?? 0), new Date(prev?.[1] ?? 0), new Date(start)];
   const hit = goal ? `COALESCE((${filterSql(goal.filters, 'events', params).slice(' AND '.length)}), false)` : 'false';
   const S = await suppressedSql(pid, params);
   const F = flaggedSql({});
-  const rows = await rawQuery<Landing>(pid, { from: new Date(start), to: new Date(end) },
+  const perPage = `count(*)::int, count(*) FILTER (WHERE pv <= 1 AND clicks = 0)::int, count(*) FILTER (WHERE conv)::int, count(*) FILTER (WHERE err)::int`;
+  const rows = await rawQuery<Landing>(pid, { from: new Date(scan), to: new Date(end) },
     `WITH ev AS (
        SELECT session_id, ts, type, path, utm_medium,
               -- external referrer host of a pageview ('' = direct or the site's own pages)
@@ -434,12 +437,13 @@ async function landings(pid: string, start: number, end: number, cmp: [number, n
               bool_or(hit) AS conv,
               bool_or(type = 'error') AS err
          FROM ev GROUP BY session_id),
-     g AS (SELECT * FROM s WHERE source IS NOT NULL AND entry IS NOT NULL AND ${GOOGLE_SQL}),
-     c AS (SELECT * FROM g WHERE first >= $4 AND first < $5)
-     SELECT NULL AS key, (floor(extract(epoch from first) / 3600))::BIGINT AS h, count(*)::int AS sessions, 0 AS bounces, 0 AS conv, 0 AS err FROM g GROUP BY 2
+     g AS (SELECT * FROM s WHERE source IS NOT NULL AND entry IS NOT NULL AND ${GOOGLE_SQL})
+     SELECT 'hour' AS kind, NULL AS key, (floor(extract(epoch from first) / 3600))::BIGINT AS h, count(*)::int AS sessions, 0 AS bounces, 0 AS conv, 0 AS err
+       FROM g WHERE first >= $8 GROUP BY 3
      UNION ALL
-     (SELECT entry, NULL, count(*)::int, count(*) FILTER (WHERE pv <= 1 AND clicks = 0)::int, count(*) FILTER (WHERE conv)::int, count(*) FILTER (WHERE err)::int
-        FROM c GROUP BY entry ORDER BY 3 DESC LIMIT 1000)`,
+     (SELECT 'page', entry, NULL, ${perPage} FROM g WHERE first >= $4 AND first < $5 GROUP BY entry ORDER BY 4 DESC LIMIT 1000)
+     UNION ALL
+     (SELECT 'prev', entry, NULL, ${perPage} FROM g WHERE first >= $6 AND first < $7 GROUP BY entry ORDER BY 4 DESC LIMIT 1000)`,
     params,
   );
   return rows.map((r) => ({ ...r, h: r.h == null ? null : Number(r.h), sessions: Number(r.sessions), bounces: Number(r.bounces), conv: Number(r.conv), err: Number(r.err) }));
@@ -463,8 +467,14 @@ export async function report(pid: string, p: Params): Promise<SearchReport> {
   const [pFrom, pTo] = w.compareFrom && w.compareTo ? [w.compareFrom, w.compareTo] : [w.fromDay, w.toDay];
   const start = ptMidnight(w.fromDay), end = Math.min(ptMidnight(addDays(w.toDay, 1)), now);
   const cmp: [number, number] | null = w.compareFrom && w.compareTo ? [ptMidnight(w.compareFrom), Math.min(ptMidnight(addDays(w.compareTo, 1)), now)] : null;
+  // the trend: the same number of days just before the pages' (and the queries') days
+  const m = daysBetween(pFrom, pTo) + 1;
+  const [ppFrom, ppTo] = [addDays(pFrom, -m), addDays(pFrom, -1)];
+  const [pqFrom, pqTo] = [addDays(w.fromDay, -n), addDays(w.fromDay, -1)];
+  // visits before: only when raw events cover all of those days
+  const prevCmp: [number, number] | null = cmp && w.visitsFrom && w.visitsFrom <= ppFrom ? [ptMidnight(ppFrom), ptMidnight(pFrom)] : null;
 
-  const [days, pageRows, queryRows, [prev], land] = await Promise.all([
+  const [days, pageRows, queryRows, [prev], land, prevPageRows, [prevPageDays]] = await Promise.all([
     query<{ day: string; clicks: number; impressions: number; position: number | null }>(
       'SELECT day::text AS day, clicks, impressions, position FROM search_days WHERE project_id = $1 AND day >= $2 AND day <= $3', [pid, w.fromDay, w.toDay]),
     query<SumRow>(
@@ -475,14 +485,18 @@ export async function report(pid: string, p: Params): Promise<SearchReport> {
         WHERE project_id = $1 AND day >= $2 AND day <= $3 GROUP BY query ORDER BY 2 DESC, 3 DESC LIMIT 200`, [pid, w.fromDay, w.toDay]),
     query<{ clicks: string | null; impressions: string | null; pos: string | null; n: string }>(
       `SELECT sum(clicks) AS clicks, sum(impressions) AS impressions, sum(position * impressions) AS pos, count(*) AS n FROM search_days
-        WHERE project_id = $1 AND day >= $2 AND day <= $3`, [pid, addDays(w.fromDay, -n), addDays(w.fromDay, -1)]),
-    w.visitsFrom ? landings(pid, Math.max(start, ptMidnight(w.visitsFrom)), end, cmp, goal) : Promise.resolve([]),
+        WHERE project_id = $1 AND day >= $2 AND day <= $3`, [pid, pqFrom, pqTo]),
+    w.visitsFrom ? landings(pid, Math.max(start, ptMidnight(w.visitsFrom)), end, cmp, prevCmp, goal) : Promise.resolve([]),
+    query<SumRow>(
+      `SELECT path AS key, sum(clicks) AS clicks, sum(impressions) AS impressions, sum(position * impressions) AS pos FROM search_pages
+        WHERE project_id = $1 AND day >= $2 AND day <= $3 GROUP BY path`, [pid, ppFrom, ppTo]),
+    query<{ n: string }>('SELECT count(*) AS n FROM search_days WHERE project_id = $1 AND day >= $2 AND day <= $3', [pid, ppFrom, ppTo]),
   ]);
 
   // series: every day of the range
   const byDay = new Map(days.map((d) => [d.day, d]));
   const visits = new Map<string, number>();
-  for (const l of land) if (l.h != null) {
+  for (const l of land) if (l.kind === 'hour' && l.h != null) {
     const day = ptDay(l.h * 3600_000);
     visits.set(day, (visits.get(day) ?? 0) + l.sessions);
   }
@@ -495,33 +509,48 @@ export async function report(pid: string, p: Params): Promise<SearchReport> {
   }
 
   // landing pages: Search Console's, plus pages Google sent visits to that it has no clicks for
-  const landing = new Map(land.filter((l) => l.key != null).map((l) => [l.key!, l]));
+  const visitsOf = (l: Landing | undefined): SearchVisits => ({ visits: l?.sessions ?? 0, bounces: l?.bounces ?? 0, conversions: goal ? l?.conv ?? 0 : null, errorSessions: l?.err ?? 0 });
+  const sumTotals = (r: SumRow | undefined) => totals(Number(r?.clicks ?? 0), Number(r?.impressions ?? 0), r?.pos == null ? null : Number(r.pos));
+  const landing = new Map(land.filter((l) => l.kind === 'page').map((l) => [l.key!, l]));
+  const prevLanding = new Map(land.filter((l) => l.kind === 'prev').map((l) => [l.key!, l]));
+  const prevPages = new Map(prevPageRows.map((r) => [r.key, r]));
+  const hasPrevPages = Number(prevPageDays?.n ?? 0) > 0;
+  const pageRow = (path: string, r: SumRow | undefined, l: Landing | undefined): SearchPageRow => ({
+    path, ...sumTotals(r), ...visitsOf(l),
+    previous: hasPrevPages ? sumTotals(prevPages.get(path)) : null,
+    previousVisits: prevCmp ? visitsOf(prevLanding.get(path)) : null,
+  });
   const pages: SearchPageRow[] = pageRows.map((r) => {
     const l = landing.get(r.key);
     landing.delete(r.key);
-    return {
-      path: r.key, ...totals(Number(r.clicks), Number(r.impressions), r.pos == null ? null : Number(r.pos)),
-      visits: l?.sessions ?? 0, bounces: l?.bounces ?? 0, conversions: goal ? l?.conv ?? 0 : null, errorSessions: l?.err ?? 0,
-    };
+    return pageRow(r.key, r, l);
   });
-  for (const l of [...landing.values()].sort((a, b) => b.sessions - a.sessions).slice(0, 100)) {
-    pages.push({ path: l.key!, ...totals(0, 0, null), visits: l.sessions, bounces: l.bounces, conversions: goal ? l.conv : null, errorSessions: l.err });
-  }
+  for (const l of [...landing.values()].sort((a, b) => b.sessions - a.sessions).slice(0, 100)) pages.push(pageRow(l.key!, undefined, l));
 
   // compared totals: Search Console's over the compared days, sessions over the same days
   const cmpDays = w.compareFrom && w.compareTo ? days.filter((d) => d.day >= w.compareFrom! && d.day <= w.compareTo!) : [];
   const cmpTotals = totals(
     cmpDays.reduce((a, d) => a + d.clicks, 0), cmpDays.reduce((a, d) => a + d.impressions, 0),
     cmpDays.reduce((a, d) => a + (d.position ?? 0) * d.impressions, 0));
-  const lsum = (k: 'sessions' | 'bounces' | 'conv' | 'err') => land.filter((l) => l.key != null).reduce((a, l) => a + l[k], 0);
+  const lsum = (kind: Landing['kind'], k: 'sessions' | 'bounces' | 'conv' | 'err') => land.filter((l) => l.kind === kind).reduce((a, l) => a + l[k], 0);
+  const visitTotals = (kind: Landing['kind']): SearchVisits => ({ visits: lsum(kind, 'sessions'), bounces: lsum(kind, 'bounces'), conversions: goal ? lsum(kind, 'conv') : null, errorSessions: lsum(kind, 'err') });
 
-  const rates = new Map(pages.filter((pg) => pg.visits > 0 && pg.conversions != null).map((pg) => [pg.path, pg.conversions! / pg.visits]));
-  const queries = await queryRowsWithPages(pid, queryRows, w.fromDay, w.toDay, goal ? rates : null);
+  const ratesOf = (rows: Array<{ path: string; v: SearchVisits | null }>) =>
+    new Map(rows.filter((x) => x.v && x.v.visits > 0 && x.v.conversions != null).map((x) => [x.path, x.v!.conversions! / x.v!.visits]));
+  const rates = ratesOf(pages.map((pg) => ({ path: pg.path, v: pg })));
+  const prevRates = goal && prevCmp ? ratesOf([...prevLanding.keys()].map((path) => ({ path, v: visitsOf(prevLanding.get(path)) }))) : null;
+  const hasPrevQueries = Number(prev?.n ?? 0) > 0;
+  const [queries, prevQueries] = await Promise.all([
+    queryRowsWithPages(pid, queryRows, w.fromDay, w.toDay, goal ? rates : null),
+    hasPrevQueries && queryRows.length ? previousQueries(pid, queryRows.map((r) => r.key), pqFrom, pqTo, prevRates) : Promise.resolve(new Map<string, SearchQueryRow>()),
+  ]);
+  for (const q of queries) q.previous = hasPrevQueries ? previousOf(prevQueries.get(q.query)) : null;
 
   return {
     from: w.fromDay, to: w.toDay, searchThrough: w.searchThrough, visitsFrom: w.visitsFrom, compareFrom: w.compareFrom, compareTo: w.compareTo,
-    totals: { ...cmpTotals, visits: lsum('sessions'), bounces: lsum('bounces'), conversions: goal ? lsum('conv') : null, errorSessions: lsum('err') },
-    previous: Number(prev?.n ?? 0) > 0 ? totals(Number(prev.clicks ?? 0), Number(prev.impressions ?? 0), prev.pos == null ? null : Number(prev.pos)) : null,
+    totals: { ...cmpTotals, ...visitTotals('page') },
+    previous: hasPrevQueries ? totals(Number(prev.clicks ?? 0), Number(prev.impressions ?? 0), prev.pos == null ? null : Number(prev.pos)) : null,
+    previousVisits: prevCmp ? visitTotals('prev') : null,
     goal: goal ? { id: goal.id, name: goal.name } : null,
     series, pages, queries,
   };
@@ -547,10 +576,22 @@ async function queryRowsWithPages(pid: string, rows: SumRow[], fromDay: string, 
     return {
       query: r.key, ...totals(Number(r.clicks), Number(r.impressions), r.pos == null ? null : Number(r.pos)),
       path: list[0]?.clicks ? list[0].path : list[0]?.path ?? null, paths: list.filter((x) => x.clicks > 0).length,
-      estConversions: est,
+      estConversions: est, previous: null,
     };
   });
 }
+
+/** Search Console's numbers for these queries over [fromDay, toDay], with conversions estimated from `rates` (null: none). */
+async function previousQueries(pid: string, keys: string[], fromDay: string, toDay: string, rates: Map<string, number> | null): Promise<Map<string, SearchQueryRow>> {
+  const rows = await query<SumRow>(
+    `SELECT query AS key, sum(clicks) AS clicks, sum(impressions) AS impressions, sum(position * impressions) AS pos FROM search_queries
+      WHERE project_id = $1 AND day >= $2 AND day <= $3 AND query = ANY($4::text[]) GROUP BY query`, [pid, fromDay, toDay, keys]);
+  return new Map((await queryRowsWithPages(pid, rows, fromDay, toDay, rates)).map((q) => [q.query, q]));
+}
+
+/** A query's numbers before, for its trend: all zero when it didn't show up then. */
+const previousOf = (q: SearchQueryRow | undefined): SearchQueryRow['previous'] =>
+  q ? { clicks: q.clicks, impressions: q.impressions, ctr: q.ctr, position: q.position, estConversions: q.estConversions } : { ...totals(0, 0, null), estConversions: null };
 
 /** GET /search/queries?path: the queries that bring visitors to one page, over the same days as the report's pages. */
 export async function pageQueries(pid: string, p: Params): Promise<SearchQueryRow[]> {
@@ -558,12 +599,20 @@ export async function pageQueries(pid: string, p: Params): Promise<SearchQueryRo
   if (!path) throw new HttpError(400, 'path is required');
   const w = await windowFor(pid, p);
   const [from, to] = w.compareFrom && w.compareTo ? [w.compareFrom, w.compareTo] : [w.fromDay, w.toDay];
-  const rows = await query<SumRow>(
-    `SELECT query AS key, sum(clicks) AS clicks, sum(impressions) AS impressions, sum(position * impressions) AS pos FROM search_queries
-      WHERE project_id = $1 AND path = $2 AND day >= $3 AND day <= $4 GROUP BY query ORDER BY 2 DESC, 3 DESC LIMIT 200`,
-    [pid, path, from, to],
-  );
+  const m = daysBetween(from, to) + 1;
+  const [pFrom, pTo] = [addDays(from, -m), addDays(from, -1)];
+  const sql = `SELECT query AS key, sum(clicks) AS clicks, sum(impressions) AS impressions, sum(position * impressions) AS pos FROM search_queries
+      WHERE project_id = $1 AND path = $2 AND day >= $3 AND day <= $4 GROUP BY query`;
+  const [rows, before, [days]] = await Promise.all([
+    query<SumRow>(`${sql} ORDER BY 2 DESC, 3 DESC LIMIT 200`, [pid, path, from, to]),
+    query<SumRow>(sql, [pid, path, pFrom, pTo]),
+    query<{ n: string }>('SELECT count(*) AS n FROM search_days WHERE project_id = $1 AND day >= $2 AND day <= $3', [pid, pFrom, pTo]),
+  ]);
+  const sum = (r: SumRow) => totals(Number(r.clicks), Number(r.impressions), r.pos == null ? null : Number(r.pos));
+  const prev = new Map(before.map((r) => [r.key, sum(r)]));
+  const hasPrev = Number(days?.n ?? 0) > 0;
   return rows.map((r) => ({
-    query: r.key, ...totals(Number(r.clicks), Number(r.impressions), r.pos == null ? null : Number(r.pos)), path, paths: 1, estConversions: null,
+    query: r.key, ...sum(r), path, paths: 1, estConversions: null,
+    previous: hasPrev ? { ...(prev.get(r.key) ?? totals(0, 0, null)), estConversions: null } : null,
   }));
 }

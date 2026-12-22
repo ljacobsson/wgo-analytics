@@ -30,6 +30,7 @@ import * as ADS from './googleAds';
 import * as OUT from './outreach';
 import * as COMP from './competitors';
 import * as CCTX from './companyContext';
+import * as DEVS from './devSessions';
 import * as LH from './lighthouse';
 import { aiTraffic } from './aiTraffic';
 import * as AIS from './aiSearchInstall';
@@ -193,6 +194,7 @@ export function handleApi(method: string, url: URL, body: unknown, email: string
       throw e;
     }
   }
+  if (parts[0] === 'dev-sessions') return DEVS.allDevSessions(db.projects, url, email);
   if (parts[0] === 'destinations') return destinationsApi(db, null, email, method, parts[1], parts[2], body);
   if (parts[0] === 'fix-agent') {
     try {
@@ -427,6 +429,14 @@ export function handleApi(method: string, url: URL, body: unknown, email: string
         throw e;
       }
     }
+    case 'dev-sessions': {
+      try {
+        return DEVS.devSessionsApi(method, project, parts.slice(3), url, body, email);
+      } catch (e) {
+        if (e instanceof DEVS.DevMockError || e instanceof FIX.FixMockError) throw new MockHttpError(e.status, e.message);
+        throw e;
+      }
+    }
     case 'company-context': {
       try {
         return CCTX.contextApi(method, pid, parts.slice(3), url, body, email, project.role === 'owner', !new URLSearchParams(location.search).has('mock_nonadmin'));
@@ -459,7 +469,7 @@ export function handleApi(method: string, url: URL, body: unknown, email: string
     case 'nav-badges': {
       // the demo's arrivals, hours ago: what each page counts since ?page (a week ago when it's missing)
       const demo: Record<string, number[]> = pid === 'prj_demo'
-        ? { 'site-review': [3, 100], surveys: [0.5, 2, 5, 9, 20, 30, 50, 80], outreach: [1, 26, 70], 'google-ads': [], 'ai-search': [6], competitors: [20] }
+        ? { 'site-review': [3, 100], surveys: [0.5, 2, 5, 9, 20, 30, 50, 80], outreach: [1, 26, 70], 'google-ads': [], 'ai-search': [6], competitors: [20], 'agent-workspace': [2, 19] }
         : {};
       const count = (page: string) => {
         const t = Date.parse(url.searchParams.get(page) ?? '');
@@ -468,7 +478,7 @@ export function handleApi(method: string, url: URL, body: unknown, email: string
       };
       const checks = db.uptime?.[pid] ?? (pid === 'prj_demo' ? UP.seedChecks(now) : []);
       return {
-        new: { 'site-review': count('site-review'), surveys: count('surveys'), outreach: count('outreach'), 'google-ads': count('google-ads'), 'ai-search': count('ai-search'), competitors: count('competitors') },
+        new: { 'site-review': count('site-review'), surveys: count('surveys'), outreach: count('outreach'), 'google-ads': count('google-ads'), 'ai-search': count('ai-search'), competitors: count('competitors'), 'agent-workspace': count('agent-workspace') },
         uptimeDown: checks.filter((c) => c.enabled && c.state === 'down').length,
       };
     }

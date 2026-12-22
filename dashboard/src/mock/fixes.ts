@@ -51,14 +51,16 @@ function advance(r: FixRun, now = Date.now()): FixRun {
   const steps: FixStep[] = STEPS.filter(([at]) => at <= t).map(([at, tool, summary]) => ({ ts: new Date(Date.parse(r.createdAt) + at * 1000).toISOString(), tool, summary }));
   if (t < 2.5) return r;
   if (t < DONE_S) return { ...r, status: 'running', startedAt: new Date(Date.parse(r.createdAt) + 2500).toISOString(), steps, inputTokens: Math.round(t * 9000), outputTokens: Math.round(t * 180) };
-  const fixed = r.kind === 'site' || !/Script error|ResizeObserver/i.test(r.message ?? '');
+  const fixed = r.kind === 'site' || r.kind === 'session' || !/Script error|ResizeObserver/i.test(r.message ?? '');
   const n = 40 + (Date.parse(r.createdAt) % 50);
   return {
     ...r, status: fixed ? 'pr_opened' : 'no_fix', steps: [...steps, { ts: new Date().toISOString(), tool: 'commit', summary: '2 files' }, { ts: new Date().toISOString(), tool: 'pull_request', summary: `#${n}` }].slice(0, fixed ? undefined : steps.length),
     startedAt: new Date(Date.parse(r.createdAt) + 2500).toISOString(), finishedAt: new Date(Date.parse(r.createdAt) + DONE_S * 1000).toISOString(),
     inputTokens: 148_000, outputTokens: 3_900, costUsd: 0.31,
-    ...(fixed ? { prNumber: n, prUrl: `https://github.com/acme/storefront/pull/${n}`, prState: 'open' as const, branch: `wgo-fix/${r.fingerprint.slice(0, 12)}-${r.runId.slice(0, 8)}` } : {}),
-    result: r.kind === 'site'
+    ...(fixed ? { prNumber: n, prUrl: `https://github.com/acme/storefront/pull/${n}`, prState: 'open' as const, branch: r.kind === 'session' ? `wgo-session/${r.runId.slice(0, 8)}` : `wgo-fix/${r.fingerprint.slice(0, 12)}-${r.runId.slice(0, 8)}` } : {}),
+    result: r.kind === 'session'
+      ? { outcome: 'fixed', rootCause: 'Follows how the other preferences are stored.', summary: 'Implemented the open requirements of the session, with a test for each.', confidence: 'high', testsAdded: true, files: ['src/components/DateRangePicker.tsx', 'src/lib/preferences.ts'], prTitle: r.message ?? 'Development session' }
+      : r.kind === 'site'
       ? { outcome: 'fixed', rootCause: '', summary: 'Applied the selected site review findings: corrected the text, and left the findings it could not change in the code for you to look at.', confidence: 'high', testsAdded: false, files: ['src/pages/pricing.tsx', 'src/pages/about.tsx'], prTitle: r.message ?? 'Site review fixes' }
       : fixed
       ? { outcome: 'fixed', rootCause: 'computeTotal assumes every cart line still has its product. When a product is removed from the catalog while it sits in someone\'s cart, the line keeps its quantity but product is undefined, so reading product.price throws.', summary: 'Skip cart lines whose product no longer exists when computing the total, the same way the cart page already hides them. Added a test with a line whose product was removed.', confidence: 'high', testsAdded: true, files: ['src/lib/cart.ts', 'src/lib/cart.test.ts'] }
@@ -75,6 +77,26 @@ export function attachFixes(pid: string, groups: ErrorGroup[]): ErrorGroup[] {
     const a = advance(r);
     return { ...g, fix: { runId: a.runId, status: a.status, prUrl: a.prUrl, prNumber: a.prNumber, prState: a.prState } };
   });
+}
+
+/** Development sessions (mock/devSessions.ts): a session's runs, and starting one. */
+export function sessionRuns(pid: string, id: string): FixRun[] {
+  const st = load(pid);
+  st.runs = st.runs.map((r) => advance(r));
+  return st.runs.filter((r) => r.fingerprint === `session:${id}`);
+}
+export function startSessionRun(pid: string, email: string, id: string, title: string, instructions: string | null, repo?: string): FixRun {
+  const st = load(pid);
+  const s = settingsOf(pid, st, email);
+  if (!s.enabled || !s.repos.length) throw new FixMockError(409, 'The GitHub Agent is off for this project: a project owner turns it on on the GitHub Agent page');
+  const run: FixRun = {
+    runId: crypto.randomUUID(), status: 'queued', prUrl: null, prNumber: null, prState: null, kind: 'session', target: { kind: 'session', sessionId: id, instructions, seq: 0 }, fingerprint: `session:${id}`, message: title,
+    trigger: 'manual', requestedBy: email, repo: repo ?? s.repos[0].fullName, branch: null, steps: [], result: null, error: null, modelId: adminConfig().modelId,
+    inputTokens: 0, outputTokens: 0, costUsd: null, createdAt: new Date().toISOString(), startedAt: null, finishedAt: null, prMergedAt: null,
+  };
+  st.runs.unshift(run);
+  save(pid, st);
+  return run;
 }
 
 export class FixMockError extends Error { constructor(public status: number, m: string) { super(m); } }

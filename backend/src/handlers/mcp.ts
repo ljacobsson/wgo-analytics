@@ -1,59 +1,42 @@
 import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from 'aws-lambda';
-import { getSecret, mcpOn } from '../lib/installSettings';
-import { allowRegistration, invokeMcpAuth, resolveAccess, saveRegisteredClient } from '../lib/mcpGrants';
+import { mcpOn } from '../lib/installSettings';
+import { allowRegistration, isApproved, registerClient, resolveAccess } from '../lib/mcpGrants';
 import { AdminGetUserCommand, CognitoIdentityProviderClient, UserNotFoundException } from '@aws-sdk/client-cognito-identity-provider';
 import { OAuthError, OAuthErrorCode, type AuthInfo } from '@modelcontextprotocol/server';
 import { CognitoJwtVerifier } from 'aws-jwt-verify';
 import { header } from '../lib/http';
-import { mcpFetch, type McpAuthConfig } from '../lib/mcp/http';
+import { mcpFetch, readScope, type McpAuthConfig } from '../lib/mcp/http';
+import { ACCESS_PREFIX, exchangeCode, refresh, revokeToken, verifyAccessToken } from '../lib/mcp/oauth';
 
 /**
- * MCP server Lambda: /mcp and the OAuth discovery documents (see lib/mcp/http.ts).
+ * MCP server Lambda: /mcp, its OAuth endpoints and discovery documents (see lib/mcp/http.ts).
  * No API Gateway authorizer: unauthenticated requests must get the 401 + WWW-Authenticate challenge that
  * starts the MCP OAuth flow, so the access token is verified here.
  */
 
-const { USER_POOL_ID, COGNITO_DOMAIN, EDGE_SECRET, AWS_REGION } = process.env;
+const { USER_POOL_ID, EDGE_SECRET } = process.env;
 
+// Access tokens Cognito issued to assistants that signed in before WGO issued its own (lib/mcp/oauth.ts)
 const jwt = CognitoJwtVerifier.create({
   userPoolId: USER_POOL_ID!,
   tokenUse: 'access',
-  clientId: null, // MCP clients register themselves (Cognito DCR), so any app client of the pool; `aud` is what binds the token to us
+  clientId: null, // MCP clients register themselves (Cognito DCR), so any app client of the pool; `aud` binds the token to us
 });
 
 const cognito = new CognitoIdentityProviderClient({});
 const emails = new Map<string, { email: string | null; exp: number }>();
 
-/** The registrar client's credentials (the MCP auth function keeps them in Secrets Manager as <stack>/mcp-registrar). */
-interface Registrar { clientId: string; clientSecret: string }
-let iat: { token: string; exp: number } | null = null;
-
-/**
- * An initial access token for Cognito's authenticated registration: the client credentials grant of the registrar
- * client, the only one with the aws.cognito/dcr/register scope. Kept until a minute before it expires.
- */
-async function initialAccessToken(fresh = false): Promise<string> {
-  if (!fresh && iat && iat.exp > Date.now() + 60_000) return iat.token;
-  const raw = await getSecret('mcp-registrar', fresh);
-  if (!raw) throw new Error('No MCP registrar client: deploy again, or turn MCP off and on');
-  const r = JSON.parse(raw) as Registrar;
-  const res = await fetch(`https://${COGNITO_DOMAIN}/oauth2/token`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/x-www-form-urlencoded', authorization: `Basic ${Buffer.from(`${r.clientId}:${r.clientSecret}`).toString('base64')}` },
-    body: new URLSearchParams({ grant_type: 'client_credentials', scope: 'aws.cognito/dcr/register' }),
-    signal: AbortSignal.timeout(8000),
-  });
-  const j = (await res.json().catch(() => ({}))) as { access_token?: string; expires_in?: number; error?: string };
-  if (!res.ok || !j.access_token) throw new Error(`Cognito refused the registrar client: ${j.error ?? res.status}`);
-  iat = { token: j.access_token, exp: Date.now() + (j.expires_in ?? 300) * 1000 };
-  return iat.token;
-}
-
 const auth: McpAuthConfig = {
-  cognitoDomain: COGNITO_DOMAIN!,
-  cognitoIssuer: `https://cognito-idp.${AWS_REGION}.amazonaws.com/${USER_POOL_ID}`,
   verifier: {
     async verifyAccessToken(token) {
+      if (token.startsWith(ACCESS_PREFIX)) {
+        const t = await verifyAccessToken(token);
+        if (!t) throw new OAuthError(OAuthErrorCode.InvalidToken, 'Unknown or expired token');
+        return {
+          token, clientId: t.clientId, scopes: [readScope(t.resource)], expiresAt: Math.floor(t.expiresAt.getTime() / 1000),
+          resource: new URL(t.resource), extra: { username: t.username },
+        } satisfies AuthInfo;
+      }
       let claims;
       try {
         claims = await jwt.verify(token);
@@ -71,7 +54,7 @@ const auth: McpAuthConfig = {
       } satisfies AuthInfo;
     },
   },
-  // Access tokens have no email claim. Look the user up (also catches disabled and deleted users), cached briefly.
+  // Look the user up: catches disabled and deleted users and changed emails (cached briefly)
   async resolveEmail(info) {
     const username = String(info.extra?.username ?? '');
     const hit = emails.get(username);
@@ -89,21 +72,8 @@ const auth: McpAuthConfig = {
     return email;
   },
   resolveAccess: (info, email) => resolveAccess(info.clientId, email),
-  registration: {
-    initialAccessToken,
-    allow: (ip) => allowRegistration(ip),
-    async registered(client) {
-      await saveRegisteredClient(client);
-      // registered clients may also sign in with passwords (InitiateAuth) and custom auth: only the OAuth flow
-      // (and its refresh tokens) is left. If that fails, the client goes again rather than staying as it was.
-      try {
-        await invokeMcpAuth({ action: 'lockClient', clientId: client.clientId });
-      } catch (err) {
-        await invokeMcpAuth({ action: 'deleteClient', clientId: client.clientId }).catch(() => undefined);
-        throw err;
-      }
-    },
-  },
+  registration: { allow: (ip) => allowRegistration(ip), register: registerClient },
+  tokens: { exchange: (p) => exchangeCode(p), refresh: (p) => refresh(p, isApproved), revoke: revokeToken },
 };
 
 /**

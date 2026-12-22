@@ -86,7 +86,7 @@ d('nav badges (PostgreSQL)', async () => {
   afterAll(async () => closeDb());
 
   it('is all zero for a new project', async () => {
-    expect(await navBadges(pid, {}, now)).toEqual({ new: { 'site-review': 0, surveys: 0, outreach: 0, 'google-ads': 0, 'ai-search': 0 }, uptimeDown: 0 });
+    expect(await navBadges(pid, {}, now)).toEqual({ new: { 'site-review': 0, surveys: 0, outreach: 0, 'google-ads': 0, 'ai-search': 0, competitors: 0, 'agent-workspace': 0 }, uptimeDown: 0 });
   });
 
   it('counts what arrived since each page was opened, and only what still waits', async () => {
@@ -101,10 +101,10 @@ d('nav badges (PostgreSQL)', async () => {
 
     const since = iso(24);
     const b = await navBadges(pid, { 'site-review': since, surveys: since, outreach: since, 'google-ads': since, 'ai-search': since }, now);
-    expect(b).toEqual({ new: { 'site-review': 1, surveys: 2, outreach: 1, 'google-ads': 2, 'ai-search': 1 }, uptimeDown: 1 });
+    expect(b).toEqual({ new: { 'site-review': 1, surveys: 2, outreach: 1, 'google-ads': 2, 'ai-search': 1, competitors: 0, 'agent-workspace': 0 }, uptimeDown: 1 });
 
     // never opened (or a garbled time): the last week
-    expect((await navBadges(pid, { surveys: 'yesterday-ish' }, now)).new).toEqual({ 'site-review': 2, surveys: 3, outreach: 2, 'google-ads': 3, 'ai-search': 1 });
+    expect((await navBadges(pid, { surveys: 'yesterday-ish' }, now)).new).toEqual({ 'site-review': 2, surveys: 3, outreach: 2, 'google-ads': 3, 'ai-search': 1, competitors: 0, 'agent-workspace': 0 });
     // opened just now
     expect((await navBadges(pid, { surveys: iso(0) }, now)).new.surveys).toBe(0);
   });

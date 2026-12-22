@@ -47,7 +47,7 @@ export function mcpApi(method: string, parts: string[], url: URL, body: unknown,
     const workspaces = ws?.map((w) => ({ id: w.id, name: w.name, available: w.mcpEnabled && w.features.mcp !== false, granted: !!g?.workspaceIds?.includes(w.id) })) ?? null;
     return {
       clientId, clientName: client.name, redirectUri: redirect.toString(), redirectHost: redirect.hostname, local: redirect.hostname === 'localhost',
-      approved: !!g && (!workspaces || workspaces.some((w) => w.granted && w.available)), workspaces,
+      approved: !!g && redirect.protocol === 'https:' && (!workspaces || workspaces.some((w) => w.granted && w.available)), workspaces,
     } satisfies McpAuthorizeInfo;
   }
   if (parts[1] === 'consent' && method === 'POST') {
@@ -61,7 +61,7 @@ export function mcpApi(method: string, parts: string[], url: URL, body: unknown,
     if (ws && !b.workspaceIds?.length) throw new McpMockError(400, 'Pick at least one workspace');
     const rest = grants.filter((g) => !(g.clientId === clientId && g.email === email));
     save([...rest, { clientId, clientName: client.name, email, redirectHost: redirect.hostname, workspaceIds: ws ? b.workspaceIds! : null, createdAt: new Date().toISOString(), lastUsedAt: null }]);
-    return { redirect: 'about:blank#mock-cognito-sign-in' };
+    return { redirect: 'about:blank#mock-back-to-assistant' };
   }
   if (parts[1] === 'grants' && !parts[2] && method === 'GET') {
     const wid = url.searchParams.get('workspace');

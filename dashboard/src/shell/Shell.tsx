@@ -219,15 +219,16 @@ export function Shell({ page, children }: { page: string; children: ReactNode })
     window.addEventListener('keydown', h); return () => window.removeEventListener('keydown', h);
   }, [project.id, paramsKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const title = page === 'report' ? 'Website Experience Report' : page === 'settings' ? 'Settings' : page === 'get-started' ? 'Get started' : page === 'widget' ? 'Mobile widget' : page === 'kiosks' ? 'Kiosks' : page === 'costs' ? 'Costs' : page === 'usage' ? 'Usage' : page === 'fix-agent' ? 'GitHub Agent' : page === 'pull-requests' ? 'Pull requests' : page === 'agent-activity' ? 'Agent activity' : page === 'mcp' ? 'AI assistants (MCP)' : page === 'workspaces' ? 'Workspaces' : PAGES.find((p) => p.id === page)?.label ?? '';
+  const title = page === 'report' ? 'Website Experience Report' : page === 'settings' ? 'Settings' : page === 'get-started' ? 'Get started' : page === 'widget' ? 'Mobile widget' : page === 'kiosks' ? 'Kiosks' : page === 'costs' ? 'Costs' : page === 'usage' ? 'Usage' : page === 'fix-agent' ? 'GitHub Agent' : page === 'pull-requests' ? 'Pull requests' : page === 'agent-activity' ? 'Agent activity' : page === 'agent-workspace' ? 'Agent workspace' : page === 'mcp' ? 'AI assistants (MCP)' : page === 'workspaces' ? 'Workspaces' : PAGES.find((p) => p.id === page)?.label ?? '';
   // Pages outside PAGES that sit in the "Connect" section, after Triggers.
   const connectExtras: [string, string][] = [['mcp', 'AI assistants (MCP)'], ['kiosks', 'Kiosks'], ['widget', 'Mobile widget']];
-  // The GitHub Agent's pages, in their own section before Connect: what it did, its pull requests, its configuration
-  // (admins see the configuration before it's on, to turn it on).
+  // The agents' pages, in their own section before Connect: the development sessions people and assistants share, and
+  // the GitHub Agent's: what it did, its pull requests, its configuration (admins see that before it's on, to turn it on).
   const features = useFeatures(); // the install's switches and, in Workspaces mode, what the project's workspace allows
   const workspace = useProjectWorkspace();
   const agentOn = features.fixAgent || demo;
   const agentItems: [string, string][] = [
+    ['agent-workspace', 'Workspace'],
     ...(agentOn ? [['agent-activity', 'Activity'], ['pull-requests', 'Pull requests']] as Array<[string, string]> : []),
     ...((agentOn || me.data?.admin) ? [['fix-agent', 'Configuration'] as [string, string]] : []),
   ];
@@ -397,10 +398,11 @@ const NEW_LABELS: Record<NavBadgePage, [string, string]> = {
   'google-ads': ['proposed Google Ads change', 'to review'],
   'ai-search': ['new competitor suggestion', 'to review'],
   competitors: ['new competitor report', ''],
+  'agent-workspace': ['development session', 'agents added to'],
 };
 const plural = (n: number, noun: string, after: string) => `${n > 99 ? '99+' : n} ${noun}${n === 1 ? '' : 's'}${after ? ' ' + after : ''}`;
 
-const NO_HISTORY_PAGES = new Set(['settings', 'widget', 'live', 'mcp', 'retention', 'get-started', 'company-context', 'experiments', 'datasets']);
+const NO_HISTORY_PAGES = new Set(['settings', 'widget', 'live', 'mcp', 'retention', 'get-started', 'company-context', 'experiments', 'datasets', 'agent-workspace']);
 
 /** Shown when the range reaches back past the project's raw data. */
 function RetentionNote({ page, range }: { page: string; range: TimeRange }) {

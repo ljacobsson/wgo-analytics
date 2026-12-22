@@ -175,6 +175,26 @@ draft pull request for you to review.
 
 ---
 
+## Agent workspace: start with ChatGPT, continue in Claude Code
+
+Talk an idea through with one assistant and carry on with another, without explaining it again. WGO keeps each piece
+of work as a development session that ChatGPT, Claude Code, Codex and any other assistant connected over MCP can read
+and add to.
+
+- 💬 "Save this in WGO so I can continue with Claude later." Then, at your desk: "Pick up where I left off with ChatGPT."
+- 🧭 A session holds the idea, a summary of where things stand, decisions with their reasons, rejected approaches,
+  requirements, open questions and progress.
+- 🚀 "Send it to the agent and have it create a pull request." The GitHub Agent implements it in a draft pull request,
+  and adds to the same one when you send feedback. Nothing changes your code until you ask.
+- 📊 Link the evidence: the errors, recordings and funnel numbers that started the idea.
+- 🔒 Sessions are private to you until you share them with the project.
+- 👀 The Agent workspace page shows what each person and assistant added, what waits for your answer and which pull
+  requests are open.
+
+[How to use it](docs/agent-workspace.md)
+
+---
+
 ## Site review: an agent that reviews your website (opt-in)
 
 Click **Run review now**, or let it run nightly or weekly, and an agent reads your site the way visitors see it, next to what

@@ -28,6 +28,8 @@ import * as AIAF from '../lib/aiSearch/autofill';
 import * as AICC from '../lib/aiSearch/competitorCrawl';
 import * as GH from '../lib/github';
 import * as CTX from '../lib/companyContext';
+import * as DEV from '../lib/devSessions';
+import { dispatchSession } from '../lib/devSessions/runs';
 import * as DB from '../lib/dashboards';
 import * as SH from '../lib/dashboardShares';
 import * as SUM from '../lib/summaries';
@@ -78,6 +80,12 @@ const projectName = (body: { name?: unknown }) => {
   if (!name || name.length > 100) throw new HttpError(400, 'Project name must be 1-100 characters');
   return name;
 };
+
+/** GET dev-sessions' query, for one project's sessions and for all of them. */
+const devQuery = (q: Q): DEV.ListQuery => ({
+  q: q.q, status: q.status, agent: q.agent, mine: q.mine === '1', attention: q.attention === '1', since: q.since, until: q.until, cursor: q.cursor,
+  limit: q.limit ? Number(q.limit) : undefined,
+});
 
 async function route(method: string, parts: string[], q: Q, email: string, event: APIGatewayProxyEventV2WithJWTAuthorizer): Promise<unknown> {
   // parts: ['api', ...]; for /api/devices/{id}, `pid` holds the device id
@@ -130,7 +138,10 @@ async function route(method: string, parts: string[], q: Q, email: string, event
   // AI assistants (lib/mcpGrants.ts): the consent page, and approvals (`pid`: authorize, consent or grants; `sub`: a client id)
   if (resource === 'mcp') {
     if (pid === 'authorize' && method === 'GET') return MG.authorizeInfo(email, event.rawQueryString ?? '');
-    if (pid === 'consent' && method === 'POST') return MG.consent(email, jsonBody(event));
+    if (pid === 'consent' && method === 'POST') {
+      const username = event.requestContext.authorizer?.jwt?.claims?.['cognito:username'];
+      return MG.consent(email, typeof username === 'string' ? username : email, jsonBody(event));
+    }
     if (pid === 'grants' && !sub && method === 'GET') return MG.listGrants(email, q.workspace || undefined);
     if (pid === 'grants' && sub && method === 'DELETE') {
       await MG.revokeGrant(email, decodeURIComponent(sub), { workspace: q.workspace || undefined, who: q.email || undefined });
@@ -246,6 +257,11 @@ async function route(method: string, parts: string[], q: Q, email: string, event
     const own = q.pid;
     if (own && !projects.some((p) => p.id === own)) throw new HttpError(404, 'Project not found');
     return C.getCosts(own);
+  }
+  // development sessions of every project the caller can open (the Agent workspace's "All projects")
+  if (resource === 'dev-sessions' && !pid && method === 'GET') {
+    const projects = await P.listProjects(email);
+    return DEV.listSessions(q.project ? projects.filter((p) => p.id === q.project) : projects, email, devQuery(q));
   }
   if (resource !== 'projects') throw new HttpError(404, 'Not found');
 
@@ -425,7 +441,7 @@ async function route(method: string, parts: string[], q: Q, email: string, event
   // the menu's indicators: what's new on each page since the caller last opened it, and uptime checks that are down
   if (sub === 'nav-badges' && method === 'GET') {
     await P.getProject(email, pid);
-    return navBadges(pid, q);
+    return navBadges(pid, q, Date.now(), email);
   }
 
   if (sub === 'error-suppressions') {
@@ -649,6 +665,33 @@ async function route(method: string, parts: string[], q: Q, email: string, event
     if (what === 'starter' && method === 'POST') return CTX.addStarter(project);
     throw new HttpError(405, 'Method not allowed');
   }
+  // Agent workspace (lib/devSessions/): a private development session is its creator's alone; a shared one any member
+  // reads, adds to and dispatches, and project owners delete
+  if (sub === 'dev-sessions') {
+    const project = await P.getProject(email, pid); // authorization: caller must be a member
+    const [id, action] = rest;
+    const me = { email, agent: null };
+    if (!id && method === 'GET') return DEV.listSessions([project], email, devQuery(q));
+    if (!id && method === 'POST') {
+      const made = await DEV.createSession(pid, me, jsonBody(event));
+      return DEV.getSession(pid, project.name, made.id);
+    }
+    const row = id ? await DEV.requireAccess(pid, id, email) : null; // 404 for a session private to someone else
+    if (id && !action && method === 'GET') return DEV.getSession(pid, project.name, id);
+    if (id && !action && method === 'PATCH') {
+      await DEV.updateSession(pid, id, me, jsonBody(event));
+      return DEV.getSession(pid, project.name, id);
+    }
+    if (id && !action && method === 'DELETE') {
+      if (project.role !== 'owner' && row?.visibility === 'project') throw new HttpError(403, 'Only project owners can delete a shared session. You can archive it');
+      await DEV.deleteSession(pid, id);
+      return { ok: true };
+    }
+    const num = (v: string | undefined) => (v ? Number(v) : undefined);
+    if (id && action === 'timeline' && method === 'GET') return DEV.timeline(pid, id, { before: num(q.before), after: num(q.after), limit: num(q.limit), kinds: q.kind?.split(',').filter(Boolean) });
+    if (id && action === 'dispatch' && method === 'POST') return dispatchSession(pid, id, me, jsonBody(event));
+    throw new HttpError(405, 'Method not allowed');
+  }
   if (sub === 'fixes') {
     await P.getProject(email, pid); // authorization: caller must be a member
     const [id, action] = rest;
@@ -776,7 +819,7 @@ export async function handler(event: APIGatewayProxyEventV2WithJWTAuthorizer): P
     const result = await route(event.requestContext.http.method, parts, event.queryStringParameters ?? {}, email, event);
     // reads may be reused by the browser for 5 s; these pages refetch right after a change (or show runs as they
     // go), and a cached copy would show the state from before it
-    const live = parts[1] === 'projects' && ['site-review', 'google-ads', 'lighthouse', 'ai-search', 'outreach', 'company-context', 'competitors'].includes(parts[3]);
+    const live = parts[1] === 'dev-sessions' || parts[1] === 'projects' && ['dev-sessions', 'site-review', 'google-ads', 'lighthouse', 'ai-search', 'outreach', 'company-context', 'competitors'].includes(parts[3]);
     return json(200, result, { 'cache-control': live ? 'no-store' : 'private, max-age=5' });
   } catch (err) {
     return handleError(err);

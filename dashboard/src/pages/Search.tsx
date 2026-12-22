@@ -335,6 +335,22 @@ function SearchReportView({ setup, connection }: { setup: SearchSetup; connectio
   );
 }
 
+/** A value's trend against the same number of days before; nothing when there's nothing to compare (or both are 0). */
+function trend(cur: number | null | undefined, prev: number | null | undefined, invert?: boolean): ReactNode {
+  if (cur == null || prev == null || (cur === 0 && prev === 0)) return null;
+  return <Delta cur={cur} prev={prev} invert={invert} />;
+}
+/** A table cell: the value, with its trend on a line under it (kept, empty, when the table shows trends at all). */
+function Cell({ children, t, lines, className }: { children: ReactNode; t?: ReactNode; lines: boolean; className?: string }) {
+  return (
+    <span className={cn('flex flex-col items-end text-right tnum', className)}>
+      <span>{children}</span>
+      {lines && <span className="h-4 leading-4">{t}</span>}
+    </span>
+  );
+}
+const rateOf = (n: number | null | undefined, of: number | null | undefined) => (n == null || !of ? null : n / of);
+
 export function Kpi({ label, value, sub, tip }: { label: string; value: ReactNode; sub?: ReactNode; tip?: ReactNode }) {
   return (
     <Card className="p-4">
@@ -350,6 +366,7 @@ function Kpis({ data }: { data: SearchReport }) {
   const { clicks, impressions, ctr, position: pos } = searchTotals(data);
   const p = data.previous;
   const t = data.totals;
+  const pv = data.previousVisits;
   const reach = ratio(t.visits, t.clicks);
   return (
     <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
@@ -357,12 +374,13 @@ function Kpis({ data }: { data: SearchReport }) {
       <Kpi label="Impressions" value={fmtNum(impressions)} sub={p ? <Delta cur={impressions} prev={p.impressions} /> : 'in Google Search'} />
       <Kpi label="CTR" value={fmtRate(ctr)} sub={p?.ctr != null && ctr != null ? <Delta cur={ctr} prev={p.ctr} /> : 'clicks ÷ impressions'} />
       <Kpi label="Average position" value={fmtPos(pos)} sub={p?.position != null && pos != null ? <Delta cur={pos} prev={p.position} invert /> : 'lower is better'} />
-      <Kpi label="Visits from Google" value={fmtNum(t.visits)} sub={reach != null ? `${fmtRate(reach)} of clicks` : 'no days to compare'}
+      <Kpi label="Visits from Google" value={fmtNum(t.visits)}
+        sub={<>{pv && <Delta cur={t.visits} prev={pv.visits} />}<span className={cn(pv && 'ml-1.5')}>{reach != null ? `${fmtRate(reach)} of clicks` : 'no days to compare'}</span></>}
         tip={<>Sessions whose first page came from a google.* referrer, without an ad click, over the days Search Console and WGO’s raw events both cover
           {data.compareFrom && data.compareTo ? ` (${fmtDay(data.compareFrom)} to ${fmtDay(data.compareTo)})` : ''}. Fewer visits than clicks is normal: visitors who
           block scripts or leave before the page loads aren’t recorded, and Search Console counts some clicks twice.</>} />
       <Kpi label={data.goal ? `Converted: ${data.goal.name}` : 'Conversions'} value={t.conversions == null ? '–' : fmtNum(t.conversions)}
-        sub={t.conversions == null ? 'no goal' : `${fmtRate(ratio(t.conversions, t.visits))} of visits from Google`} />
+        sub={t.conversions == null ? 'no goal' : <>{pv?.conversions != null && <Delta cur={t.conversions} prev={pv.conversions} />}<span className={cn(pv?.conversions != null && 'ml-1.5')}>{fmtRate(ratio(t.conversions, t.visits))} of visits from Google</span></>} />
     </div>
   );
 }
@@ -451,6 +469,7 @@ const PAGE_SORT: Record<PageKey, (p: SearchPageRow) => string | number | null> =
 function PagesCard({ data, goals, goal, setGoal, onPage }: { data: SearchReport; goals: Array<{ id: string; name: string }>; goal: string | undefined; setGoal: (g: string | undefined) => void; onPage: (p: string) => void }) {
   const { sorted, sort, onSort } = useSort(data.pages, PAGE_SORT, { key: 'clicks', dir: 'desc' });
   const compared = data.compareFrom && data.compareTo ? `${fmtDay(data.compareFrom)} to ${fmtDay(data.compareTo)}` : null;
+  const lines = data.pages.some((p) => p.previous || p.previousVisits);
   return (
     <Card className="overflow-x-auto">
       <CardHeader title="Landing pages"
@@ -470,25 +489,26 @@ function PagesCard({ data, goals, goal, setGoal, onPage }: { data: SearchReport;
         {!sorted?.length ? <EmptyState pinned icon={<Search size={20} />} title="No landing pages yet">Search Console has no pages with impressions in this range.</EmptyState>
           : sorted.slice(0, 200).map((p) => (
             <button key={p.path} onClick={() => onPage(p.path)} className={`grid w-full ${PAGE_COLS} items-center gap-4 border-b border-line/60 px-4 py-2.5 text-left text-[13px] transition-colors hover:bg-[var(--hl)] cursor-pointer`}>
-              <span className="min-w-0 truncate font-medium" title={p.path}>{p.path}</span>
-              <span className="text-right tnum text-muted">{fmtNum(p.impressions)}</span>
-              <span className="text-right tnum">{fmtNum(p.clicks)}</span>
-              <span className="text-right tnum text-muted">{fmtRate(p.ctr)}</span>
-              <span className="text-right tnum text-muted">{fmtPos(p.position)}</span>
-              <span className="text-right tnum">{fmtNum(p.visits)}</span>
-              <span className="text-right tnum text-muted">{p.visits ? fmtRate(p.bounces / p.visits) : '–'}</span>
-              <span className="text-right tnum">{p.conversions == null || !p.visits ? '–' : fmtRate(p.conversions / p.visits)}</span>
-              <span className={cn('text-right tnum', p.errorSessions && p.visits && p.errorSessions / p.visits >= 0.05 ? 'text-bad' : 'text-muted')}>{p.errorSessions ? fmtNum(p.errorSessions) : '–'}</span>
+              <span className="min-w-0 truncate font-medium" title={p.path}>{p.path}{lines && <span className="block h-4" />}</span>
+              <Cell lines={lines} className="text-muted" t={trend(p.impressions, p.previous?.impressions)}>{fmtNum(p.impressions)}</Cell>
+              <Cell lines={lines} t={trend(p.clicks, p.previous?.clicks)}>{fmtNum(p.clicks)}</Cell>
+              <Cell lines={lines} className="text-muted" t={trend(p.ctr, p.previous?.ctr)}>{fmtRate(p.ctr)}</Cell>
+              <Cell lines={lines} className="text-muted" t={trend(p.position, p.previous?.position, true)}>{fmtPos(p.position)}</Cell>
+              <Cell lines={lines} t={trend(p.visits, p.previousVisits?.visits)}>{fmtNum(p.visits)}</Cell>
+              <Cell lines={lines} className="text-muted" t={trend(rateOf(p.bounces, p.visits), rateOf(p.previousVisits?.bounces, p.previousVisits?.visits), true)}>{p.visits ? fmtRate(p.bounces / p.visits) : '–'}</Cell>
+              <Cell lines={lines} t={trend(rateOf(p.conversions, p.visits), rateOf(p.previousVisits?.conversions, p.previousVisits?.visits))}>{p.conversions == null || !p.visits ? '–' : fmtRate(p.conversions / p.visits)}</Cell>
+              <Cell lines={lines} className={p.errorSessions && p.visits && p.errorSessions / p.visits >= 0.05 ? 'text-bad' : 'text-muted'} t={trend(p.errorSessions, p.previousVisits?.errorSessions, true)}>{p.errorSessions ? fmtNum(p.errorSessions) : '–'}</Cell>
             </button>
           ))}
       </div>
       <p className="flex items-center gap-1 px-4 py-2.5 text-[11.5px] text-faint">
         Visits, bounces, conversions and errors count sessions that landed on the page from Google Search.
+        {lines && !data.previousVisits && ' They have no trend: raw events don’t reach back to the days before.'}
         <InfoTip label="How are these counted?" align="end">
           <b className="text-fg">Visits</b>: sessions whose first page view came from a google.* referrer, leaving out ad clicks (a gclid or a paid utm_medium).
           {' '}<b className="text-fg">Bounced</b>: viewed only that page and clicked nothing. <b className="text-fg">Converted</b>: reached the goal in the same session.
           {' '}<b className="text-fg">Errors</b>: hit a JavaScript error. Search Console counts days in Pacific Time, so WGO counts the same days. Page URLs are matched
-          by path, without query strings.
+          by path, without query strings. The arrows compare each number with the same number of days just before; “new” means it was 0 then.
         </InfoTip>
       </p>
     </Card>
@@ -504,6 +524,7 @@ const QUERY_SORT: Record<QueryKey, (q: SearchQueryRow) => string | number | null
 function QueryRows({ rows, showPage }: { rows: SearchQueryRow[]; showPage: boolean }) {
   const { sorted, sort, onSort } = useSort(rows, QUERY_SORT, { key: 'clicks', dir: 'desc' });
   const cols = showPage ? QUERY_COLS : 'grid-cols-[minmax(180px,2fr)_repeat(4,minmax(70px,0.8fr))]';
+  const lines = rows.some((q) => q.previous);
   return (<>
     <TableHead className={cols} sort={sort} onSort={(k) => onSort(k as QueryKey)} cols={[
       ['Query', '', 'query'], ['Impressions', 'text-right', 'impressions'], ['Clicks', 'text-right', 'clicks'], ['CTR', 'text-right', 'ctr'], ['Position', 'text-right', 'position'],
@@ -511,13 +532,13 @@ function QueryRows({ rows, showPage }: { rows: SearchQueryRow[]; showPage: boole
     ]} />
     {sorted?.map((q) => (
       <div key={q.query} className={`grid ${cols} items-center gap-4 border-b border-line/60 px-4 py-2.5 text-[13px]`}>
-        <span className="min-w-0 truncate font-medium" title={q.query}>{q.query}</span>
-        <span className="text-right tnum text-muted">{fmtNum(q.impressions)}</span>
-        <span className="text-right tnum">{fmtNum(q.clicks)}</span>
-        <span className="text-right tnum text-muted">{fmtRate(q.ctr)}</span>
-        <span className="text-right tnum text-muted">{fmtPos(q.position)}</span>
-        {showPage && <span className="min-w-0 truncate text-muted" title={q.path ?? ''}>{q.path ?? '–'}{q.paths > 1 && <span className="text-faint"> +{q.paths - 1}</span>}</span>}
-        {showPage && <span className="text-right tnum">{q.estConversions == null ? '–' : q.estConversions < 0.5 && q.estConversions > 0 ? '<1' : fmtNum(Math.round(q.estConversions))}</span>}
+        <span className="min-w-0 truncate font-medium" title={q.query}>{q.query}{lines && <span className="block h-4" />}</span>
+        <Cell lines={lines} className="text-muted" t={trend(q.impressions, q.previous?.impressions)}>{fmtNum(q.impressions)}</Cell>
+        <Cell lines={lines} t={trend(q.clicks, q.previous?.clicks)}>{fmtNum(q.clicks)}</Cell>
+        <Cell lines={lines} className="text-muted" t={trend(q.ctr, q.previous?.ctr)}>{fmtRate(q.ctr)}</Cell>
+        <Cell lines={lines} className="text-muted" t={trend(q.position, q.previous?.position, true)}>{fmtPos(q.position)}</Cell>
+        {showPage && <span className="min-w-0 truncate text-muted" title={q.path ?? ''}>{q.path ?? '–'}{q.paths > 1 && <span className="text-faint"> +{q.paths - 1}</span>}{lines && <span className="block h-4" />}</span>}
+        {showPage && <Cell lines={lines} t={trend(q.estConversions, q.previous?.estConversions)}>{q.estConversions == null ? '–' : q.estConversions < 0.5 && q.estConversions > 0 ? '<1' : fmtNum(Math.round(q.estConversions))}</Cell>}
       </div>
     ))}
   </>);
@@ -560,6 +581,7 @@ function ReferrersCard({ range, goal }: { range: { from: string; to: string }; g
   const data = res.data;
   const { sorted, sort, onSort } = useSort(data?.sites, REF_SORT, { key: 'visits', dir: 'desc' });
   const site = data?.sites.find((x) => x.host === open) ?? null;
+  const lines = !!data?.previousFrom;
   return (
     <Card className="overflow-x-auto">
       <CardHeader title="Sites linking here"
@@ -578,17 +600,22 @@ function ReferrersCard({ range, goal }: { range: { from: string; to: string }; g
           : !sorted.length ? <EmptyState pinned icon={<Link2 size={20} />} title="No visits from other sites yet">Visits that arrive by a link on another site show up here, with the site and the page they landed on.</EmptyState>
           : sorted.map((x) => (
             <button key={x.host} onClick={() => setOpen(x.host)} className={`grid w-full ${REF_COLS} items-center gap-4 border-b border-line/60 px-4 py-2.5 text-left text-[13px] transition-colors hover:bg-[var(--hl)] cursor-pointer`}>
-              <span className="min-w-0 truncate font-medium" title={x.host}>{x.host}{x.links.length > 0 && <span className="font-normal text-faint"> · {x.links.length} {x.links.length === 1 ? 'page' : 'pages'}</span>}</span>
-              <span className="text-right tnum">{fmtNum(x.visits)}</span>
-              <span className="text-right tnum text-muted">{x.visits ? fmtRate(x.bounces / x.visits) : '–'}</span>
-              <span className="text-right tnum">{x.conversions == null || !x.visits ? '–' : fmtRate(x.conversions / x.visits)}</span>
-              <span className="min-w-0 truncate text-muted" title={x.landings[0]?.path ?? ''}>{x.landings[0]?.path ?? '–'}{x.landings.length > 1 && <span className="text-faint"> +{x.landings.length - 1}</span>}</span>
-              <span className="text-right tnum text-muted">{fmtDate(x.firstSeen)}</span>
-              <span className="text-right tnum text-muted">{relTime(x.lastSeen)}</span>
+              <span className="min-w-0 truncate font-medium" title={x.host}>{x.host}{x.links.length > 0 && <span className="font-normal text-faint"> · {x.links.length} {x.links.length === 1 ? 'page' : 'pages'}</span>}{lines && <span className="block h-4" />}</span>
+              <Cell lines={lines} t={trend(x.visits, x.previous?.visits)}>{fmtNum(x.visits)}</Cell>
+              <Cell lines={lines} className="text-muted" t={trend(rateOf(x.bounces, x.visits), rateOf(x.previous?.bounces, x.previous?.visits), true)}>{x.visits ? fmtRate(x.bounces / x.visits) : '–'}</Cell>
+              <Cell lines={lines} t={trend(rateOf(x.conversions, x.visits), rateOf(x.previous?.conversions, x.previous?.visits))}>{x.conversions == null || !x.visits ? '–' : fmtRate(x.conversions / x.visits)}</Cell>
+              <span className="min-w-0 truncate text-muted" title={x.landings[0]?.path ?? ''}>{x.landings[0]?.path ?? '–'}{x.landings.length > 1 && <span className="text-faint"> +{x.landings.length - 1}</span>}{lines && <span className="block h-4" />}</span>
+              <Cell lines={lines} className="text-muted">{fmtDate(x.firstSeen)}</Cell>
+              <Cell lines={lines} className="text-muted">{relTime(x.lastSeen)}</Cell>
             </button>
           ))}
       </div>
-      {!!data?.otherSites && <p className="px-4 py-2.5 text-[11.5px] text-faint">{fmtNum(data.otherSites)} more {data.otherSites === 1 ? 'site' : 'sites'} with fewer visits.</p>}
+      {(!!data?.otherSites || (!!data?.sites.length && !data.previousFrom)) && (
+        <p className="px-4 py-2.5 text-[11.5px] text-faint">
+          {!!data.otherSites && `${fmtNum(data.otherSites)} more ${data.otherSites === 1 ? 'site' : 'sites'} with fewer visits. `}
+          {!lines && !!data.sites.length && 'No trends: raw events don’t reach back as far before the range.'}
+        </p>
+      )}
       <SiteDrawer site={site} goal={data?.goal ?? null} onClose={() => setOpen(null)} />
     </Card>
   );
@@ -614,9 +641,11 @@ function SiteDrawer({ site, goal, onClose }: { site: SearchReferrerSite | null; 
       {site && (
         <div className="p-5">
           <div className="grid grid-cols-3 gap-2 text-[12.5px]">
-            {([['Visits', fmtNum(site.visits)], ['Bounced', site.visits ? fmtRate(site.bounces / site.visits) : '–'],
-              [goal ? `Reached ${goal.name}` : 'Converted', site.conversions == null || !site.visits ? '–' : fmtRate(site.conversions / site.visits)]] as const).map(([k, v]) => (
-              <div key={k} className="rounded-lg border border-line px-3 py-2"><div className="truncate text-faint">{k}</div><div className="mt-0.5 text-[15px] font-semibold tnum">{v}</div></div>
+            {([['Visits', fmtNum(site.visits), trend(site.visits, site.previous?.visits)],
+              ['Bounced', site.visits ? fmtRate(site.bounces / site.visits) : '–', trend(rateOf(site.bounces, site.visits), rateOf(site.previous?.bounces, site.previous?.visits), true)],
+              [goal ? `Reached ${goal.name}` : 'Converted', site.conversions == null || !site.visits ? '–' : fmtRate(site.conversions / site.visits),
+                trend(rateOf(site.conversions, site.visits), rateOf(site.previous?.conversions, site.previous?.visits))]] as const).map(([k, v, t]) => (
+              <StatBox key={k} label={k} value={v} t={t} />
             ))}
           </div>
           <p className="mt-3 text-[12.5px] text-muted">First visit {fmtDate(site.firstSeen)}, latest {relTime(site.lastSeen)}.</p>
@@ -634,6 +663,16 @@ function SiteDrawer({ site, goal, onClose }: { site: SearchReferrerSite | null; 
   );
 }
 
+/** A drawer's number, with its trend next to it. */
+function StatBox({ label, value, t }: { label: string; value: ReactNode; t: ReactNode }) {
+  return (
+    <div className="rounded-lg border border-line px-3 py-2">
+      <div className="truncate text-faint">{label}</div>
+      <div className="mt-0.5 flex flex-wrap items-baseline gap-x-1.5"><span className="text-[15px] font-semibold tnum">{value}</span>{t}</div>
+    </div>
+  );
+}
+
 function PageDrawer({ path, onClose, range, data }: { path: string | null; onClose: () => void; range: { from: string; to: string }; data: SearchReport }) {
   const { project } = useProject(); const route = useRoute();
   const queries = useSearchPageQueries(project.id, range, path);
@@ -644,9 +683,12 @@ function PageDrawer({ path, onClose, range, data }: { path: string | null; onClo
       <div className="p-5">
       {row && (
         <div className="grid grid-cols-3 gap-2 text-[12.5px]">
-          {([['Clicks', fmtNum(row.clicks)], ['Position', fmtPos(row.position)], ['CTR', fmtRate(row.ctr)], ['Visits from Google', fmtNum(row.visits)],
-            ['Bounced', row.visits ? fmtRate(row.bounces / row.visits) : '–'], ['Converted', row.conversions == null || !row.visits ? '–' : fmtRate(row.conversions / row.visits)]] as const).map(([k, v]) => (
-            <div key={k} className="rounded-lg border border-line px-3 py-2"><div className="text-faint">{k}</div><div className="mt-0.5 text-[15px] font-semibold tnum">{v}</div></div>
+          {([['Clicks', fmtNum(row.clicks), trend(row.clicks, row.previous?.clicks)], ['Position', fmtPos(row.position), trend(row.position, row.previous?.position, true)],
+            ['CTR', fmtRate(row.ctr), trend(row.ctr, row.previous?.ctr)], ['Visits from Google', fmtNum(row.visits), trend(row.visits, row.previousVisits?.visits)],
+            ['Bounced', row.visits ? fmtRate(row.bounces / row.visits) : '–', trend(rateOf(row.bounces, row.visits), rateOf(row.previousVisits?.bounces, row.previousVisits?.visits), true)],
+            ['Converted', row.conversions == null || !row.visits ? '–' : fmtRate(row.conversions / row.visits),
+              trend(rateOf(row.conversions, row.visits), rateOf(row.previousVisits?.conversions, row.previousVisits?.visits))]] as const).map(([k, v, t]) => (
+            <StatBox key={k} label={k} value={v} t={t} />
           ))}
         </div>
       )}

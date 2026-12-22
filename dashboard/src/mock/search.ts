@@ -1,4 +1,4 @@
-import type { Goal, GoogleAppSettings, SearchConnection, SearchDay, SearchPageRow, SearchQueryRow, SearchReferrers, SearchReport, SearchSetup, SearchSite, SearchTotals } from '../api/contract';
+import type { Goal, GoogleAppSettings, SearchConnection, SearchDay, SearchPageRow, SearchQueryRow, SearchReferrers, SearchReport, SearchSetup, SearchSite, SearchTotals, SearchVisits } from '../api/contract';
 import { SEARCH_HISTORY_DAYS } from '../api/contract';
 import { rnd } from './rng';
 
@@ -76,6 +76,18 @@ const tot = (clicks: number, impressions: number, posSum: number): SearchTotals 
   clicks, impressions, ctr: impressions ? clicks / impressions : null, position: impressions ? posSum / impressions : null,
 });
 
+/** The trends: a row's numbers the same number of days before, a steady 0.75-1.25 times today's per row and number. */
+const was = (x: number, ...seed: number[]) => Math.round(x * (0.75 + 0.5 * rnd(...seed)));
+const totalsBefore = (t: SearchTotals, seed: number): SearchTotals => {
+  const imp = was(t.impressions, seed, 11), clicks = was(t.clicks, seed, 12);
+  return tot(clicks, imp, (t.position ?? 0) * (0.88 + 0.28 * rnd(seed, 13)) * imp);
+};
+const visitsBefore = (v: SearchVisits, seed: number): SearchVisits => ({
+  visits: was(v.visits, seed, 14), bounces: was(v.bounces, seed, 15), conversions: v.conversions == null ? null : was(v.conversions, seed, 16), errorSessions: was(v.errorSessions, seed, 17),
+});
+const NONE: SearchVisits = { visits: 0, bounces: 0, conversions: 0, errorSessions: 0 };
+const NEW_PAGE = '/blog/launch-week'; // published during the range: nothing before
+
 function report(conn: SearchConnection, from: number, to: number, goal: Goal | null): SearchReport {
   const now = Date.now();
   const fromDay = iso(from), toDay = iso(to - 1);
@@ -102,25 +114,41 @@ function report(conn: SearchConnection, from: number, to: number, goal: Goal | n
     const visits = day >= visitsFrom ? Math.round(clicks * (0.86 + 0.06 * rnd(Math.floor(t / DAY), 9))) : null;
     series.push({ day, ...(has ? tot(clicks, impressions, posSum) : tot(0, 0, 0)), hasSearch: has, visits });
   }
+  // the days before the compared ones: Search Console has them (186 days back), raw events only within 89 days
+  const m = Math.round((Date.parse(searchThrough) - Date.parse(compareFrom)) / DAY) + 1;
+  const visitsBack = iso(Date.parse(compareFrom) - m * DAY) >= visitsFrom;
+  const withBefore = (r: Omit<SearchPageRow, 'previous' | 'previousVisits'>, i: number): SearchPageRow => {
+    const fresh = r.path === NEW_PAGE;
+    return {
+      ...r, previous: fresh ? tot(0, 0, 0) : totalsBefore(r, i),
+      previousVisits: !visitsBack ? null : fresh ? { ...NONE, conversions: goal ? 0 : null } : visitsBefore(r, i),
+    };
+  };
   const pages: SearchPageRow[] = PAGES.map((p, i) => {
     const a = pageAgg[i];
-    return {
+    return withBefore({
       path: p.path, ...tot(a.clicks, a.impressions, a.pos), visits: a.visits, bounces: Math.round(a.visits * p.bounce),
       conversions: goal ? Math.round(a.visits * p.conv) : null, errorSessions: Math.round(a.visits * p.err),
-    };
-  }).concat([{ path: '/cart', ...tot(0, 0, 0), visits: 14, bounces: 6, conversions: goal ? 2 : null, errorSessions: 0 }])
+    }, i);
+  }).concat([withBefore({ path: '/cart', ...tot(0, 0, 0), visits: 14, bounces: 6, conversions: goal ? 2 : null, errorSessions: 0 }, 99)])
     .sort((a, b) => b.clicks - a.clicks);
   const rate = new Map(pages.map((p) => [p.path, p.visits && p.conversions != null ? p.conversions / p.visits : 0]));
   const queries: SearchQueryRow[] = QUERIES.map((q) => {
     const page = pages.find((p) => p.path === PAGES[q.page].path)!;
     const imp = Math.round(page.impressions * q.share * 1.15);
     const clicks = Math.round(imp * ctrAt(q.pos) * PAGES[q.page].ctr);
-    return { query: q.q, ...tot(clicks, imp, q.pos * imp), path: page.path, paths: 1 + Math.floor(rnd(q.page, q.q.length) * 2), estConversions: goal ? clicks * (rate.get(page.path) ?? 0) : null };
+    const est = goal ? clicks * (rate.get(page.path) ?? 0) : null;
+    const before = page.path === NEW_PAGE ? tot(0, 0, 0) : totalsBefore(tot(clicks, imp, q.pos * imp), 40 + q.q.length);
+    return {
+      query: q.q, ...tot(clicks, imp, q.pos * imp), path: page.path, paths: 1 + Math.floor(rnd(q.page, q.q.length) * 2), estConversions: est,
+      previous: { ...before, estConversions: est == null || !visitsBack ? null : clicks ? (est * before.clicks) / clicks * (0.8 + 0.4 * rnd(q.q.length, 18)) : 0 },
+    };
   }).sort((a, b) => b.clicks - a.clicks);
   const compared = series.filter((d) => d.hasSearch && d.day >= compareFrom);
   const sum = (k: 'clicks' | 'impressions') => compared.reduce((s, d) => s + d[k], 0);
   const n = series.length;
   const prevImp = series.reduce((s, d) => s + d.impressions, 0) * 0.93;
+  const pv = pages.map((p) => p.previousVisits);
   return {
     from: fromDay, to: toDay, searchThrough, visitsFrom, compareFrom, compareTo: searchThrough,
     totals: {
@@ -129,6 +157,10 @@ function report(conn: SearchConnection, from: number, to: number, goal: Goal | n
       conversions: goal ? pages.reduce((s, p) => s + (p.conversions ?? 0), 0) : null, errorSessions: pages.reduce((s, p) => s + p.errorSessions, 0),
     },
     previous: n ? tot(Math.round(series.reduce((s, d) => s + d.clicks, 0) * 0.88), Math.round(prevImp), prevImp * 6.4) : null,
+    previousVisits: visitsBack ? {
+      visits: pv.reduce((s, v) => s + (v?.visits ?? 0), 0), bounces: pv.reduce((s, v) => s + (v?.bounces ?? 0), 0),
+      conversions: goal ? pv.reduce((s, v) => s + (v?.conversions ?? 0), 0) : null, errorSessions: pv.reduce((s, v) => s + (v?.errorSessions ?? 0), 0),
+    } : null,
     goal: goal ? { id: goal.id, name: goal.name } : null,
     series, pages, queries,
   };
@@ -152,6 +184,8 @@ const REFERRERS: Array<{ host: string; perDay: number; bounce: number; conv: num
 function referrers(from: number, to: number, goal: Goal | null): SearchReferrers {
   const now = Date.now();
   const start = Math.max(from, now - 89 * DAY);
+  const prevFrom = start - (to - start);
+  const hasPrev = prevFrom >= now - 89 * DAY;
   const sites = REFERRERS.map((r, i) => {
     const first = r.since ? Math.max(start, now - r.since * DAY) : start;
     const days = Math.max(0, (to - first) / DAY);
@@ -165,10 +199,14 @@ function referrers(from: number, to: number, goal: Goal | null): SearchReferrers
       host: r.host, visits, bounces: Math.round(visits * r.bounce), conversions: goal ? Math.round(visits * r.conv) : null,
       links: r.links.map((url, j) => ({ url, visits: kv[j] })), landings: r.landings.map((path, j) => ({ path, visits: lv[j] })),
       firstSeen: new Date(first + rnd(i, 5) * 6 * 3600e3).toISOString(), lastSeen: new Date(to - (1 + rnd(i, 6) * 30) * 3600e3).toISOString(),
+      // a site that started linking during the range had no visits before
+      previous: !hasPrev ? null : r.since && now - r.since * DAY > start ? { visits: 0, bounces: 0, conversions: goal ? 0 : null }
+        : { visits: was(visits, i, 21), bounces: was(Math.round(visits * r.bounce), i, 22), conversions: goal ? was(Math.round(visits * r.conv), i, 23) : null },
     };
   }).filter((s) => s.visits > 0).sort((a, b) => b.visits - a.visits);
   return {
     from: new Date(start).toISOString(), to: new Date(to).toISOString(), rawFrom: start > from ? new Date(start).toISOString() : null,
+    previousFrom: hasPrev ? new Date(prevFrom).toISOString() : null,
     goal: goal ? { id: goal.id, name: goal.name } : null, sites, otherSites: sites.length ? 23 : 0,
   };
 }

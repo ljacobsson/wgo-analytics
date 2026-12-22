@@ -6,13 +6,16 @@ import { AnthropicModel } from '@strands-agents/sdk/models/anthropic';
 import type { AiResponse, FixResult, FixStep } from '../../contract';
 import { execute, query } from '../db';
 import { apiKey, effectiveConfig, type EffectiveConfig } from '../fixConfig';
+import { getSession } from '../devSessions';
+import { buildSessionBrief, markDone, sessionTools } from '../devSessions/brief';
+import { syncRuns } from '../devSessions/runs';
 import { runRow, runSettings, type RunSettings } from '../fixes';
-import { Repo } from '../github';
+import { GithubError, Repo } from '../github';
 import { HttpError } from '../http';
 import { workspacesOn } from '../tenancy';
 import { buildBackendBrief, buildBrief, buildLighthouseBrief, buildSiteBrief, errorGroup, siteBriefAi } from './context';
 import { resolveBackend } from './targets';
-import { firstMessage, LIGHTHOUSE_SYSTEM_PROMPT, SITE_SYSTEM_PROMPT, SYSTEM_PROMPT } from './prompt';
+import { firstMessage, LIGHTHOUSE_SYSTEM_PROMPT, SESSION_SYSTEM_PROMPT, SITE_SYSTEM_PROMPT, SYSTEM_PROMPT } from './prompt';
 import { listFindings } from '../siteReviews';
 import { fixTools, stepSummary, type SubmittedResult } from './tools';
 import { Workspace } from './workspace';
@@ -20,7 +23,8 @@ import { contextFor } from '../companyContext';
 
 /**
  * One GitHub Agent run (invoked asynchronously by lib/fixes.ts startRun): download the repository, give the error to a
- * Strands agent with the tools in tools.ts, and turn its changes into a draft pull request.
+ * Strands agent with the tools in tools.ts, and turn its changes into a draft pull request. A run can also implement a
+ * development session (lib/devSessions/): then it adds to the session's own pull request while that is open.
  *
  * Bounded three ways: model turns and tokens (Strands limits), wall-clock time (stops itself before the Lambda's
  * 15 minutes) and cancellation from the dashboard (checked after every tool call).
@@ -82,7 +86,7 @@ export async function makeModel(cfg: EffectiveConfig): Promise<Model> {
 /** Seam for tests: everything that talks to the outside world. */
 export interface Deps {
   model: (cfg: EffectiveConfig) => Model | Promise<Model>;
-  openRepo: (installationId: number, fullName: string) => Promise<Pick<Repo, 'defaultBranch' | 'head' | 'download' | 'commit' | 'openPr'>>;
+  openRepo: (installationId: number, fullName: string) => Promise<Pick<Repo, 'defaultBranch' | 'head' | 'download' | 'commit' | 'commitTo' | 'openPr'>>;
   aiAnswers?: (pid: string, ids: string[]) => Promise<AiResponse[]>; // the AI answers AI visibility findings rest on (default: the stored ones)
 }
 
@@ -131,6 +135,22 @@ export function prBody(r: SubmittedResult, ctx: { message: string; detail: strin
   ].join('\n');
 }
 
+/** The pull request description of a development session's run. */
+export function sessionPrBody(r: SubmittedResult, ctx: { title: string; link: string | null; runId: string; modelId: string }): string {
+  return [
+    r.summary.trim(),
+    '',
+    '### Approach',
+    r.rootCause.trim(),
+    '',
+    '---',
+    `**From the development session:** ${ctx.title.replace(/[\r\n]+/g, ' ')}${ctx.link ? `. [Open in WGO](${ctx.link})` : ''}`,
+    `**Confidence:** ${r.confidence}. **Tests:** ${r.testsAdded ? 'added' : 'none'}.`,
+    '',
+    `Opened by WGO's GitHub Agent (run \`${ctx.runId}\`, ${ctx.modelId}). It never ran this code: review the change and let CI run before merging. To ask for changes, add them to the session and dispatch it again.`,
+  ].join('\n');
+}
+
 export async function runFixAgent(pid: string, runId: string, deps: Deps = DEFAULT_DEPS): Promise<void> {
   const started = await execute(`UPDATE fix_runs SET status = 'running', started_at = now() WHERE project_id = $1 AND id = $2 AND status = 'queued'`, [pid, runId]);
   if (!started) return; // cancelled before it started, or a duplicate invocation
@@ -175,8 +195,15 @@ export async function runFixAgent(pid: string, runId: string, deps: Deps = DEFAU
     if (!s) throw new HttpError(409, `The GitHub Agent was turned off for this project, or ${run.repo} was removed from it`);
     const repo = await deps.openRepo(s.installationId, run.repo);
     const branch = s.baseBranch ?? (await repo.defaultBranch());
-    const base = await repo.head(branch);
-    step('download', `${run.repo}@${branch} (${base.sha.slice(0, 7)})`);
+    // a development session's next run goes on with its open pull request, from that branch
+    const session = run.kind === 'session' && run.target?.kind === 'session' ? await getSession(pid, '', run.target.sessionId) : null;
+    let openPr = session?.runs.find((r) => r.runId !== runId && r.prState === 'open' && r.repo === run.repo && r.branch) ?? null;
+    let base = openPr && (await repo.head(openPr.branch!).catch((err) => {
+      if (err instanceof GithubError && err.ghStatus === 404) return null; // the branch was deleted
+      throw err;
+    }));
+    if (!base) { openPr = null; base = await repo.head(branch); }
+    step('download', `${run.repo}@${openPr?.branch ?? branch} (${base.sha.slice(0, 7)})`);
     await rm(dir, { recursive: true, force: true });
     await mkdir(dir, { recursive: true });
     const tree = await repo.download(base.sha, dir);
@@ -185,7 +212,12 @@ export async function runFixAgent(pid: string, runId: string, deps: Deps = DEFAU
     // what the run is about, and how the pull request refers back to it
     const kind = run.kind ?? 'browser';
     let subject: { brief: string; message: string; detail: string; linkPath: string } | null = null;
-    if (kind === 'site' && run.target?.kind === 'site') {
+    if (session && run.target?.kind === 'session') {
+      subject = {
+        brief: await buildSessionBrief(pid, session, { instructions: run.target.instructions, runId, pr: openPr, ws }), message: session.title,
+        detail: session.title, linkPath: `agent-workspace/${session.id}`,
+      };
+    } else if (kind === 'site' && run.target?.kind === 'site') {
       const findings = await listFindings(pid, { ids: run.target.findingIds });
       if (findings.length) {
         const ai = findings.some((f) => f.category === 'ai_visibility')
@@ -231,14 +263,19 @@ export async function runFixAgent(pid: string, runId: string, deps: Deps = DEFAU
     const site = kind === 'site' || kind === 'lighthouse';
     const brief = site
       ? firstMessage(subject.brief, s, branch, tree, kind === 'site' ? 'Implement these findings where you can, then call submit_result.' : 'Fix these audits where you can, then call submit_result.')
-      : firstMessage(subject.brief, s, branch, tree);
+      : session ? firstMessage(subject.brief, s, openPr?.branch ?? branch, tree, 'Implement this session, then call submit_result.', 'this is about')
+        : firstMessage(subject.brief, s, branch, tree);
     await flush(true);
 
     let result: SubmittedResult | null = null;
+    const requirementsDone = new Set<string>();
     const agent = new Agent({
       model: await deps.model(cfg),
-      systemPrompt: kind === 'site' ? SITE_SYSTEM_PROMPT : kind === 'lighthouse' ? LIGHTHOUSE_SYSTEM_PROMPT : SYSTEM_PROMPT,
-      tools: fixTools(ws, pid, { kind, fingerprint: run.fingerprint }, (r) => { result = r; }),
+      systemPrompt: kind === 'site' ? SITE_SYSTEM_PROMPT : kind === 'lighthouse' ? LIGHTHOUSE_SYSTEM_PROMPT : session ? SESSION_SYSTEM_PROMPT : SYSTEM_PROMPT,
+      tools: [
+        ...fixTools(ws, pid, { kind, fingerprint: run.fingerprint }, (r) => { result = r; }),
+        ...(session ? sessionTools(pid, session.id, run.requested_by, requirementsDone) : []),
+      ],
       conversationManager: new NullConversationManager(),
       printer: false,
       name: 'wgo-fix-agent',
@@ -274,25 +311,42 @@ export async function runFixAgent(pid: string, runId: string, deps: Deps = DEFAU
       return;
     }
 
-    const head = kind === 'site' ? `wgo-site/${runId.slice(0, 8)}` : kind === 'lighthouse' ? `wgo-lighthouse/${runId.slice(0, 8)}` : `wgo-fix/${run.fingerprint.replace(/[^A-Za-z0-9]/g, '').slice(0, 12) || 'error'}-${runId.slice(0, 8)}`;
-    const title = (r.prTitle.trim() || (site ? subject.message : `Fix: ${subject.message}`)).replace(/\s+/g, ' ').slice(0, 120);
+    if (session && openPr) {
+      await repo.commitTo(openPr.branch!, `${(r.prTitle.trim() || 'More changes').replace(/\s+/g, ' ').slice(0, 120)}\n\nMore changes for the development session "${session.title}".\nProposed by WGO's GitHub Agent (run ${runId}).`, changes, base).catch((err) => {
+        if (err instanceof GithubError && err.ghStatus === 422) throw new HttpError(409, `Someone pushed to ${openPr!.branch} while the agent worked, so its changes weren’t added. Dispatch the session again`);
+        throw err;
+      });
+      step('commit', `${changes.length} file${changes.length === 1 ? '' : 's'} on ${openPr.branch}`);
+      await finish(pid, runId, {
+        status: 'pr_opened', steps, result: { ...fixResult, prTitle: openPr.result?.prTitle ?? r.prTitle }, branch: openPr.branch,
+        pr_number: openPr.prNumber, pr_url: openPr.prUrl, pr_state: 'open', ...costFields(),
+      });
+      await markDone(pid, session.id, run.requested_by, requirementsDone, openPr.prNumber!);
+      return;
+    }
+
+    const head = session ? `wgo-session/${runId.slice(0, 8)}` : kind === 'site' ? `wgo-site/${runId.slice(0, 8)}` : kind === 'lighthouse' ? `wgo-lighthouse/${runId.slice(0, 8)}` : `wgo-fix/${run.fingerprint.replace(/[^A-Za-z0-9]/g, '').slice(0, 12) || 'error'}-${runId.slice(0, 8)}`;
+    const title = (r.prTitle.trim() || (site || session ? subject.message : `Fix: ${subject.message}`)).replace(/\s+/g, ' ').slice(0, 120);
     const aiOnly = subject.linkPath.startsWith('ai-search');
-    const why = kind === 'site' ? (aiOnly ? 'Implements AI visibility findings from WGO\'s AI search.' : 'Implements findings from WGO\'s site review.') : kind === 'lighthouse' ? 'Fixes failing Lighthouse audits WGO found.' : `Fixes the WGO error ${run.fingerprint}.`;
+    const why = kind === 'site' ? (aiOnly ? 'Implements AI visibility findings from WGO\'s AI search.' : 'Implements findings from WGO\'s site review.') : kind === 'lighthouse' ? 'Fixes failing Lighthouse audits WGO found.' : session ? `Implements the development session "${session.title}".` : `Fixes the WGO error ${run.fingerprint}.`;
     await repo.commit(base, head, `${title}\n\n${why}\nProposed by WGO's GitHub Agent (run ${runId}).`, changes);
     step('commit', `${changes.length} file${changes.length === 1 ? '' : 's'} on ${head}`);
     const origin = s.dashboardUrl || process.env.DASHBOARD_URL || null;
     const link = origin ? `${origin.replace(/\/$/, '')}/#/p/${pid}/${subject.linkPath}` : null;
     const pr = await repo.openPr({
       title, head, base: branch,
-      body: prBody(r, { message: subject.message, detail: subject.detail, link, runId, modelId: run.model_id, site: site ? (kind === 'lighthouse' ? 'Lighthouse audits' : aiOnly ? 'AI search' : 'site review') : undefined }),
+      body: session ? sessionPrBody(r, { title: session.title, link, runId, modelId: run.model_id }) : prBody(r, { message: subject.message, detail: subject.detail, link, runId, modelId: run.model_id, site: site ? (kind === 'lighthouse' ? 'Lighthouse audits' : aiOnly ? 'AI search' : 'site review') : undefined }),
     });
     step('pull_request', `#${pr.number}`);
     await finish(pid, runId, { status: 'pr_opened', steps, result: { ...fixResult, prTitle: title }, branch: head, pr_number: pr.number, pr_url: pr.url, pr_state: 'open', ...costFields() });
+    if (session) await markDone(pid, session.id, run.requested_by, requirementsDone, pr.number);
   } catch (err) {
     console.error(JSON.stringify({ msg: 'GitHub Agent run failed', run: runId, error: String(err), stack: (err as Error)?.stack }));
     const message = err instanceof HttpError ? err.message : `The run failed: ${String((err as Error)?.message ?? err).slice(0, 300)}`;
     await finish(pid, runId, { status: 'failed', error: message, steps, ...costFields() }).catch(() => {});
   } finally {
+    // however it ended, the development session's timeline and status say so
+    if (run.target?.kind === 'session') await syncRuns(pid, run.target.sessionId).catch((err) => console.warn('updating the development session failed', err));
     await rm(dir, { recursive: true, force: true }).catch(() => {});
   }
 }

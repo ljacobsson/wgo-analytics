@@ -112,6 +112,9 @@ d('Google Search Console (PostgreSQL)', async () => {
       ...batch('anon-13', chrome, [ev('www', 'pageview', '/', { ref: 'https://www.shop.test/blog' })]),
       ...batch('anon-14', chrome, [ev('paid', 'pageview', '/pricing', { ref: 'https://news.test/', url: 'https://shop.test/pricing?utm_source=news&utm_medium=cpc' })]),
       ...batch('anon-15', googlebot, [ev('bot2', 'pageview', '/', { ref: 'https://homeoffice.test/' })]),
+      // four days ago, before the range: what the trends compare with
+      ...batch('anon-16', chrome, [ev('g-before', 'pageview', '/pricing', google, now - 4 * 86400_000)]),
+      ...batch('anon-17', chrome, [ev('blog-before', 'pageview', '/pricing', { ref: 'https://homeoffice.test/' }, now - 4 * 86400_000)]),
     ]);
   });
 
@@ -171,6 +174,37 @@ d('Google Search Console (PostgreSQL)', async () => {
 
     const onPage = await GSC.pageQueries(pid, { ...range, path: '/blog' });
     expect(onPage.map((x) => x.query)).toEqual(['shop pricing', 'how to shop']);
+
+    // trends: the 4 days before have one Search Console day (today - 4), but raw events don't cover all of them
+    expect(r.previousVisits).toBeNull();
+    expect(pricing.previousVisits).toBeNull();
+    expect(pricing.previous).toMatchObject({ clicks: 6, impressions: 100 });
+    expect(q.previous).toMatchObject({ clicks: 6, estConversions: null }); // no rates from those days
+    expect(onPage[0].previous).toMatchObject({ clicks: 2, estConversions: null });
+  });
+
+  it('compares each page and query with the same number of days before', async () => {
+    // one day (today - 3), against the day before, which raw events cover
+    const day = { from: new Date(GSC.ptMidnight(GSC.addDays(today, -3))).toISOString(), to: new Date(GSC.ptMidnight(GSC.addDays(today, -2))).toISOString() };
+    const r = await GSC.report(pid, day);
+    expect(r).toMatchObject({ from: GSC.addDays(today, -3), to: GSC.addDays(today, -3), compareFrom: GSC.addDays(today, -3) });
+    expect(r.totals).toMatchObject({ visits: 0 });
+    // g-before landed on /pricing and left
+    expect(r.previousVisits).toEqual({ visits: 1, bounces: 1, conversions: 0, errorSessions: 0 });
+    const pricing = r.pages.find((x) => x.path === '/pricing')!;
+    expect(pricing.previousVisits).toEqual({ visits: 1, bounces: 1, conversions: 0, errorSessions: 0 });
+    expect(pricing.previous).toMatchObject({ clicks: pricing.clicks, impressions: pricing.impressions, position: pricing.position });
+    expect(r.pages.find((x) => x.path === '/blog')!.previousVisits).toEqual({ visits: 0, bounces: 0, conversions: 0, errorSessions: 0 });
+    // the queries: Search Console's numbers the day before, and conversions estimated from that day's rates (none)
+    const q = r.queries.find((x) => x.query === 'shop pricing')!;
+    expect(q.previous).toMatchObject({ clicks: q.clicks, impressions: q.impressions, estConversions: 0 });
+
+    // before Search Console's first day: nothing to compare with
+    const first = { from: new Date(GSC.ptMidnight(GSC.addDays(today, -4))).toISOString(), to: new Date(GSC.ptMidnight(GSC.addDays(today, -3))).toISOString() };
+    const early = await GSC.report(pid, first);
+    expect(early.previous).toBeNull();
+    expect(early.pages.find((x) => x.path === '/pricing')!.previous).toBeNull();
+    expect(early.queries[0].previous).toBeNull();
   });
 
   it('lists the sites visitors followed a link from', async () => {
@@ -187,6 +221,13 @@ d('Google Search Console (PostgreSQL)', async () => {
     expect(Date.parse(r.sites[0].firstSeen)).toBeLessThanOrEqual(Date.parse(r.sites[0].lastSeen));
     expect(r.otherSites).toBe(0);
     expect((await referrers(pid, { ...range, goal: 'none' })).sites[0].conversions).toBeNull();
+    // the 3 days before reach back past the raw events: no trend
+    expect(r.previousFrom).toBeNull();
+    expect(r.sites[0].previous).toBeNull();
+    // the last 2 days, against the 2 before: blog-before
+    const two = await referrers(pid, { from: new Date(now - 2 * 86400_000).toISOString(), to: range.to });
+    expect(two.previousFrom).not.toBeNull();
+    expect(two.sites[0]).toMatchObject({ host: 'homeoffice.test', visits: 2, previous: { visits: 1, bounces: 1, conversions: 0 } });
   });
 
   it('replaces revised days and fetches history newest first', async () => {

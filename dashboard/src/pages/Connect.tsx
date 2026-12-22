@@ -9,8 +9,8 @@ import { Button } from '../ui/kit';
 
 /**
  * The consent page for AI assistants (#/connect?<OAuth query>). /mcp/authorize sends the browser here; nothing reaches
- * the assistant until the person approves it: then the browser goes on to Cognito's sign-in, which sends the
- * assistant its authorization code. Deny sends the assistant access_denied.
+ * the assistant until the person approves it: then the browser goes back to the assistant with its authorization code.
+ * Deny sends the assistant access_denied.
  */
 
 const OPAQUE = { background: 'linear-gradient(var(--surface), var(--surface)), var(--bg)' };
@@ -27,7 +27,7 @@ function Frame({ children }: { children: React.ReactNode }) {
   );
 }
 
-/** Leaves the dashboard for the next step (Cognito's sign-in, or back to the assistant). */
+/** Leaves the dashboard, back to the assistant. */
 const go = (url: string) => window.location.assign(url);
 
 export function ConnectPage({ query, email }: { query: string; email: string }) {
@@ -40,7 +40,7 @@ export function ConnectPage({ query, email }: { query: string; email: string }) 
     onSuccess: ({ redirect }) => { setLeaving(true); go(redirect); },
   });
 
-  // approved before (and it still reaches something): straight on to the sign-in
+  // a web assistant approved before (and it still reaches something): straight back to it
   const d = info.data;
   useEffect(() => {
     if (!d?.approved || auto.current) return;
@@ -51,7 +51,7 @@ export function ConnectPage({ query, email }: { query: string; email: string }) 
   if (info.isLoading || (d?.approved && !consent.isError) || leaving) {
     return (
       <Frame>
-        <div className="flex items-center gap-3 text-[13.5px] text-muted"><Loader2 size={16} className="animate-spin text-accent" />{leaving || d?.approved ? 'Continuing to sign-in…' : 'Checking the request…'}</div>
+        <div className="flex items-center gap-3 text-[13.5px] text-muted"><Loader2 size={16} className="animate-spin text-accent" />{leaving || d?.approved ? `Returning to ${d?.clientName ?? 'your assistant'}…` : 'Checking the request…'}</div>
       </Frame>
     );
   }

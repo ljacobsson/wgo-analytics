@@ -83,6 +83,14 @@ export const MCP_TOOLS: Array<{ group: string; tools: Array<[string, string]> }>
     ],
   },
   {
+    group: 'Agent workspace',
+    tools: [
+      ['create_development_session', 'Save a discussion for later'], ['list_development_sessions', 'Find sessions, and what waits for you'],
+      ['get_development_session', 'Continue where you left off'], ['get_development_session_updates', 'What changed since you last spoke'],
+      ['update_development_session', 'Add decisions, progress, answers'], ['dispatch_development_session', 'Have the GitHub Agent implement it'],
+    ],
+  },
+  {
     group: 'GitHub Agent',
     tools: [['list_fix_runs', 'Runs and their pull requests'], ['start_fix_run', 'Have the agent open a fix']],
   },

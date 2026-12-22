@@ -79,6 +79,37 @@ async function run<T extends QueryResultRow>(sql: string, params: unknown[]) {
   throw lastErr;
 }
 
+export type TxQuery = <T extends QueryResultRow = QueryResultRow>(sql: string, params?: unknown[]) => Promise<T[]>;
+
+/**
+ * Runs `fn`'s statements in one transaction. DSQL has no lock waits: two transactions that change the same row both run,
+ * and the later one fails at COMMIT, so the whole of `fn` runs again (it must have no effects but its statements).
+ * Change the row that orders the writers first, so plain PostgreSQL (which waits there instead) behaves the same.
+ */
+export async function transaction<T>(fn: (q: TxQuery) => Promise<T>): Promise<T> {
+  const ATTEMPTS = 8;
+  for (let attempt = 1; ; attempt++) {
+    const client = await getPool().connect();
+    let committing = false;
+    try {
+      await client.query('BEGIN');
+      const out = await fn(async (sql, params = []) => (await client.query(sql, params as never[])).rows as never);
+      committing = true;
+      await client.query('COMMIT');
+      client.release();
+      return out;
+    } catch (err) {
+      const lost = isConnectionError(err);
+      if (!lost) await client.query('ROLLBACK').catch(() => {});
+      client.release(lost ? (err as Error) : undefined);
+      // a connection lost during COMMIT may have committed: running it again could do it twice
+      const again = RETRYABLE.has((err as { code?: string }).code ?? '') || (lost && !committing);
+      if (!again || attempt >= ATTEMPTS) throw err;
+      await new Promise((r) => setTimeout(r, 20 * 2 ** Math.min(attempt, 5) * (0.5 + Math.random())));
+    }
+  }
+}
+
 /** DSQL caps rows modified per transaction (3,000); keep inserts well below. */
 export const MAX_ROWS_PER_INSERT = 500;
 

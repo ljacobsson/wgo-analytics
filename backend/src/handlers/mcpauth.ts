@@ -1,28 +1,32 @@
 import type { CloudFormationCustomResourceEvent, Context } from 'aws-lambda';
 import {
   CognitoIdentityProviderClient, CreateUserPoolClientCommand, DeleteUserPoolClientCommand, DescribeUserPoolClientCommand,
-  DescribeUserPoolCommand, ListUserPoolClientsCommand, ResourceNotFoundException, UpdateUserPoolClientCommand, UpdateUserPoolCommand,
-  type DcrConfigurationType, type UpdateUserPoolClientRequest, type UpdateUserPoolRequest, type UserPoolClientType, type UserPoolType,
+  DescribeUserPoolCommand, ListUserPoolClientsCommand, ResourceNotFoundException, UpdateUserPoolCommand,
+  type DcrConfigurationType, type UpdateUserPoolRequest, type UserPoolClientType, type UserPoolType,
 } from '@aws-sdk/client-cognito-identity-provider';
 import { query } from '../lib/db';
+import { sweepExpired } from '../lib/mcp/oauth';
 import { getSecret, getSetting, putSecret, setSetting, type McpSetting } from '../lib/installSettings';
 
 /**
  * Cognito's MCP auth for the user pool: dynamic client registration (DCR, which CloudFormation has no property for
  * yet) and the app clients AI assistants registered. This is the only code with permission to change the pool.
  *
- * Registration is authenticated, never open: only WGO's /mcp/register (lib/mcp/http.ts) registers clients, with an
- * initial access token from the *registrar*, a confidential app client this function creates while MCP is on. It
- * holds the aws.cognito/dcr/register scope and only the client credentials grant; its secret is kept in Secrets
- * Manager (<stack>/mcp-registrar). Registering at Cognito's own /oauth2/register without a token gets 401.
+ * New clients no longer register with Cognito: WGO registers them and issues their tokens itself (lib/mcp/oauth.ts).
+ * What's here about registered clients is for the ones from before that, which keep working until they sign in again.
+ * Once they're gone, so can Cognito's registration, the registrar and the MCP resource server.
+ *
+ * Cognito's registration is authenticated, never open: it needs an initial access token from the *registrar*, a
+ * confidential app client this function creates while MCP is on. It holds the aws.cognito/dcr/register scope and only the
+ * client credentials grant; its secret is kept in Secrets Manager (<stack>/mcp-registrar). Registering at Cognito's own
+ * /oauth2/register without a token gets 401.
  *
  * Invoked:
  * - as a CloudFormation custom resource on every deploy: applies the admins' choice saved in install_settings ('mcp').
  *   MCP is on unless an admin turned it off. It also saves the pool id and allowed scopes for the actions below;
  * - by the API ({ action: 'set', enabled }) when an admin flips the install's switch on the MCP page;
- * - by the MCP server and the API for one client: 'lockClient' after WGO registered it (only the OAuth flow, no
- *   password or custom sign-in), 'describeClient' (name and callback URLs of a client registered before WGO did the
- *   registering) and 'deleteClient' (its last approval was revoked);
+ * - by the API for one client: 'describeClient' (name and callback URLs of a client that registered with Cognito before
+ *   WGO did the registering) and 'deleteClient' (its last approval was revoked);
  * - every day ({ action: 'sweep' }): deletes registered clients nobody approved (lib/mcpGrants.ts) after a while.
  *
  * UpdateUserPool resets every setting it isn't given to its default, so the current configuration is read
@@ -136,23 +140,6 @@ async function applyMcp(userPoolId: string, enabled: boolean, scopes: string[]):
 
 // ---------------------------------------------------------------- registered clients
 
-/** UpdateUserPoolClient fields that DescribeUserPoolClient returns: everything is sent back, or Cognito resets it. */
-const CLIENT_COPIED = [
-  'ClientName', 'RefreshTokenValidity', 'AccessTokenValidity', 'IdTokenValidity', 'TokenValidityUnits', 'ReadAttributes',
-  'WriteAttributes', 'SupportedIdentityProviders', 'CallbackURLs', 'LogoutURLs', 'DefaultRedirectURI', 'AllowedOAuthFlows',
-  'AllowedOAuthScopes', 'AllowedOAuthFlowsUserPoolClient', 'AnalyticsConfiguration', 'PreventUserExistenceErrors',
-  'EnableTokenRevocation', 'EnablePropagateAdditionalUserContextData', 'AuthSessionValidity', 'RefreshTokenRotation',
-] as const satisfies ReadonlyArray<keyof UpdateUserPoolClientRequest & keyof UserPoolClientType>;
-
-/** A registered client limited to the OAuth flow and its refresh tokens: no InitiateAuth with passwords or custom auth. */
-export function lockRequest(c: UserPoolClientType): UpdateUserPoolClientRequest {
-  const req: UpdateUserPoolClientRequest = { UserPoolId: c.UserPoolId, ClientId: c.ClientId, ExplicitAuthFlows: ['ALLOW_REFRESH_TOKEN_AUTH'] };
-  for (const key of CLIENT_COPIED) if (c[key] !== undefined) (req as unknown as Record<string, unknown>)[key] = c[key];
-  // a registered client can't hold the register scope (Cognito rejects the update)
-  if (req.AllowedOAuthScopes) req.AllowedOAuthScopes = req.AllowedOAuthScopes.filter((s) => s !== REGISTER_SCOPE);
-  return req;
-}
-
 /** Only clients AI assistants registered: never the dashboard's or the registrar. */
 async function registeredClient(userPoolId: string, clientId: string): Promise<UserPoolClientType | null> {
   const c = await describeClient(userPoolId, clientId);
@@ -163,14 +150,6 @@ async function poolId(): Promise<string> {
   const s = await getSetting<McpSetting>('mcp');
   if (!s?.userPoolId) throw new Error('MCP auth was never deployed: deploy the stack again');
   return s.userPoolId;
-}
-
-async function lockClient(clientId: string): Promise<{ ok: true }> {
-  const pool = await poolId();
-  const c = await registeredClient(pool, clientId);
-  if (!c) throw new Error(`No registered client ${clientId}`);
-  await cognito.send(new UpdateUserPoolClientCommand(lockRequest(c)));
-  return { ok: true };
 }
 
 async function describeRegistered(clientId: string): Promise<{ name: string | null; callbackUrls: string[] } | { missing: true }> {
@@ -192,11 +171,27 @@ export function staleClients(rows: { client_id: string; source: string; created_
     .map((r) => r.client_id);
 }
 
+/** Daily: WGO's own clients (not in the user pool) that nobody approved within a day, and expired codes and tokens. */
+export async function sweepOwn(now = new Date()): Promise<void> {
+  await sweepExpired(now);
+  const since = new Date(now.getTime() - UNAPPROVED_HOURS.wgo * 3_600_000);
+  for (;;) {
+    const gone = await query(
+      `DELETE FROM mcp_clients WHERE client_id IN (
+         SELECT c.client_id FROM mcp_clients c WHERE c.source = 'own' AND c.created_at < $1
+            AND NOT EXISTS (SELECT 1 FROM mcp_grants g WHERE g.client_id = c.client_id) LIMIT 1000) RETURNING client_id`,
+      [since],
+    );
+    if (gone.length < 1000) break;
+  }
+}
+
 /**
- * Daily: registered clients that nobody approved go after a day (a week or two for those from before WGO did the
- * registering), so registrations that never reached the consent page don't use up the pool's client quota.
+ * Daily: clients registered in the user pool that nobody approved go after a day (two weeks for those from before WGO
+ * did the registering), so registrations that never reached the consent page don't use up the pool's client quota.
  */
 async function sweep(now = new Date()): Promise<{ deleted: number }> {
+  await sweepOwn(now);
   const s = await getSetting<McpSetting>('mcp');
   if (!s?.userPoolId) return { deleted: 0 };
   const inPool: string[] = [];
@@ -206,7 +201,7 @@ async function sweep(now = new Date()): Promise<{ deleted: number }> {
     for (const c of r.UserPoolClients ?? []) if (c.ClientId) inPool.push(c.ClientId);
     next = r.NextToken;
   } while (next);
-  const known = new Map((await query<{ client_id: string; source: string; created_at: Date }>('SELECT client_id, source, created_at FROM mcp_clients')).map((r) => [r.client_id, r]));
+  const known = new Map((await query<{ client_id: string; source: string; created_at: Date }>(`SELECT client_id, source, created_at FROM mcp_clients WHERE source <> 'own'`)).map((r) => [r.client_id, r]));
   for (const id of inPool) {
     if (known.has(id)) continue;
     await query(`INSERT INTO mcp_clients (client_id, source) VALUES ($1, 'legacy') ON CONFLICT (client_id) DO NOTHING`, [id]);
@@ -274,14 +269,13 @@ async function deployedState(props: { UserPoolId: string; AllowedScopes?: string
 
 type Action =
   | { action: 'set'; enabled: boolean }
-  | { action: 'lockClient' | 'describeClient' | 'deleteClient'; clientId: string }
+  | { action: 'describeClient' | 'deleteClient'; clientId: string }
   | { action: 'sweep' };
 
 export async function handler(event: CloudFormationCustomResourceEvent | Action, context: Context): Promise<unknown> {
   if ('action' in event) {
     switch (event.action) {
       case 'set': return setFromApi(event.enabled === true);
-      case 'lockClient': return lockClient(String(event.clientId));
       case 'describeClient': return describeRegistered(String(event.clientId));
       case 'deleteClient': return deleteClient(String(event.clientId));
       case 'sweep': return sweep();

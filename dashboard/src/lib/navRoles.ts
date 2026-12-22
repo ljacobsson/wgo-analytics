@@ -47,6 +47,7 @@ const PAGE_ROLES: Record<string, Filtered[]> = {
   datasets: ['developer', 'analyst'],
   triggers: ['developer', 'analyst'],
   mcp: ['developer', 'analyst'],
+  'agent-workspace': ['developer', 'designer'],
   'agent-activity': ['developer'],
   'pull-requests': ['developer'],
   'fix-agent': ['developer'],

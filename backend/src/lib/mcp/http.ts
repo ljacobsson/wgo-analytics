@@ -4,7 +4,8 @@ import {
   type AuthInfo, type AuthMetadataOptions, type OAuthTokenVerifier,
 } from '@modelcontextprotocol/server';
 import { allowlistMessage, emailAllowed } from '../allowlist';
-import { FULL_ACCESS, type McpAccess } from './access';
+import { agentName, FULL_ACCESS, type McpAccess } from './access';
+import { isOwnToken, type IssuedTokens } from './oauth';
 import { MAX_REDIRECT_URIS, redirectUriProblem } from './redirects';
 import { buildMcpServer } from './tools';
 
@@ -14,48 +15,52 @@ import { buildMcpServer } from './tools';
  *
  *   POST /mcp                                        Streamable HTTP, stateless (2026-07-28 + 2025-era clients)
  *   GET  /.well-known/oauth-protected-resource[/mcp] RFC 9728: the resource (= the /mcp URL) and its authorization server
- *   GET  /.well-known/oauth-authorization-server     RFC 8414 metadata describing Cognito's OAuth endpoints
- *   POST /mcp/register                               RFC 7591 registration, done for the client with Cognito DCR (see registerClient)
+ *   GET  /.well-known/oauth-authorization-server     RFC 8414 metadata: the endpoints below
+ *   POST /mcp/register                               RFC 7591 client registration
  *   GET  /mcp/authorize                              the authorization endpoint: opens the dashboard's consent page
+ *   POST /mcp/token                                  authorization code or refresh token -> tokens (lib/mcp/oauth.ts)
+ *   POST /mcp/revoke                                 RFC 7009 revocation
  *
- * Authorization is Cognito's MCP auth, with WGO in front of it where Cognito has no safeguards:
- * - registration: Cognito's open registration is off. Clients register here, and WGO registers them with an initial
- *   access token only it has (authenticated DCR), after checking their redirect URIs and how many registered lately;
- * - consent: the authorization endpoint is the dashboard's consent page (#/connect), which names the client and where
- *   it sends the sign-in, and records the person's approval before passing them on to Cognito managed login;
- * - every request: the token must be bound to this server's URL (RFC 8707 resource indicator, the token's `aud`)
- *   with the read scope, and its user must have approved its client (resolveAccess). A token from a sign-in that
- *   skipped the consent page gets 401, which makes the client sign in again through it.
+ * WGO is the authorization server. Cognito only signs people in to the dashboard, where the consent page (#/connect)
+ * names the client and where it sends the sign-in, records the approval and gives the client its code.
+ *
+ * On every request the token must be bound to this server's URL (RFC 8707, the token's resource) with the read scope,
+ * and its user must have approved its client (resolveAccess). Otherwise the client gets 401 and signs in again. Tokens
+ * Cognito issued, before WGO did, are accepted on the same terms until they run out.
  */
 
 export const MCP_PATH = '/mcp';
 export const REGISTER_PATH = '/mcp/register';
 export const AUTHORIZE_PATH = '/mcp/authorize';
+export const TOKEN_PATH = '/mcp/token';
+export const REVOKE_PATH = '/mcp/revoke';
 /** The dashboard's consent page (dashboard/src/pages/Connect.tsx), hash-routed. */
 export const CONSENT_PATH = '/#/connect';
 
-/** Cognito's authenticated registration, done for the client (handlers/mcp.ts wires it to Cognito and the database). */
+/** Client registration (handlers/mcp.ts wires it to the database). */
 export interface McpRegistration {
-  /** An initial access token (client credentials with aws.cognito/dcr/register). `fresh`: not a cached one. */
-  initialAccessToken(fresh?: boolean): Promise<string>;
   /** False when `ip` (or everyone together) registered too many clients lately. */
   allow(ip: string): Promise<boolean>;
-  /** After Cognito registered a client: remember it, and limit it to the OAuth flow. */
-  registered(client: { clientId: string; name: string | null; redirectUris: string[] }): Promise<void>;
+  /** Saves a client and returns its id. */
+  register(client: { name: string | null; redirectUris: string[] }): Promise<string>;
+}
+
+/** The token endpoint's work (lib/mcp/oauth.ts). null: the code or refresh token isn't good (any more). */
+export interface McpTokens {
+  exchange(p: { code: string; clientId: string; redirectUri: string; verifier: string }): Promise<IssuedTokens | null>;
+  refresh(p: { refreshToken: string; clientId: string }): Promise<IssuedTokens | null>;
+  revoke(token: string, clientId: string): Promise<void>;
 }
 
 export interface McpAuthConfig {
-  /** Cognito user pool domain, e.g. `wgo-1a2b3c4d.auth.eu-west-1.amazoncognito.com` (managed login). */
-  cognitoDomain: string;
-  /** `https://cognito-idp.{region}.amazonaws.com/{userPoolId}`: where the signing keys live. */
-  cognitoIssuer: string;
-  /** Verifies a Cognito access token and returns its claims as AuthInfo (resource = the token's `aud`). */
+  /** Verifies an access token (WGO's or, from before, Cognito's) and returns it as AuthInfo. */
   verifier: OAuthTokenVerifier;
-  /** Maps a verified token to the WGO user's email (Cognito access tokens carry no email claim). */
+  /** Maps a verified token to the WGO user's email in the user pool now (null: disabled or deleted). */
   resolveEmail: (auth: AuthInfo) => Promise<string | null>;
   /** What `email` approved the token's client for on the consent page; null: never approved (401). */
   resolveAccess: (auth: AuthInfo, email: string) => Promise<McpAccess | null>;
   registration: McpRegistration;
+  tokens: McpTokens;
 }
 
 export interface McpFetchOptions {
@@ -64,11 +69,13 @@ export interface McpFetchOptions {
   /** `null` = local development: no OAuth, every request acts as `devEmail`. */
   auth: McpAuthConfig | null;
   devEmail?: string;
+  /** Local development: where the dashboard runs, for links to its pages (deployed, it's the public origin). */
+  dashboardOrigin?: string;
   /** The caller's IP address, for rate-limiting registrations. */
   clientIp?: string;
 }
 
-/** The OAuth scope for read access: `<resource URL>/read`, the format Cognito gives resource server scopes. */
+/** The OAuth scope: `<resource URL>/read`. */
 export const readScope = (resourceUrl: string) => `${resourceUrl}/read`;
 
 const handler = createMcpHandler(
@@ -86,96 +93,139 @@ function jsonResponse(status: number, body: unknown, headers: Record<string, str
   return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
 }
 
-export function authMetadata(publicOrigin: string, auth: McpAuthConfig): AuthMetadataOptions {
+export function authMetadata(publicOrigin: string): AuthMetadataOptions {
   const resourceUrl = `${publicOrigin}${MCP_PATH}`;
-  const as = `https://${auth.cognitoDomain}`;
   return {
     resourceServerUrl: new URL(resourceUrl),
     resourceName: 'WGO analytics',
     scopesSupported: [readScope(resourceUrl)],
-    // Cognito publishes OIDC discovery under its issuer but no RFC 8414 document, and its tokens are
-    // issued from a different host than the one users sign in on. We describe Cognito's endpoints here
-    // so every MCP client (including ones that only try RFC 8414) finds them; clients never validate the
-    // access token's `iss`, and this server checks it against Cognito directly.
     oauthMetadata: {
       issuer: publicOrigin,
-      // ours, not Cognito's: the consent page, which passes the person on to Cognito's once they approve the client
       authorization_endpoint: `${publicOrigin}${AUTHORIZE_PATH}`,
-      token_endpoint: `${as}/oauth2/token`,
-      // ours, not Cognito's: registerClient registers the client with an initial access token, and with the read scope
+      token_endpoint: `${publicOrigin}${TOKEN_PATH}`,
       registration_endpoint: `${publicOrigin}${REGISTER_PATH}`,
-      revocation_endpoint: `${as}/oauth2/revoke`,
-      jwks_uri: `${auth.cognitoIssuer}/.well-known/jwks.json`,
+      revocation_endpoint: `${publicOrigin}${REVOKE_PATH}`,
       response_types_supported: ['code'],
       grant_types_supported: ['authorization_code', 'refresh_token'],
       code_challenge_methods_supported: ['S256'],
-      token_endpoint_auth_methods_supported: ['none', 'client_secret_basic', 'client_secret_post'],
-      revocation_endpoint_auth_methods_supported: ['none', 'client_secret_basic', 'client_secret_post'],
-      scopes_supported: [readScope(resourceUrl), 'openid', 'email', 'profile'],
+      token_endpoint_auth_methods_supported: ['none'],
+      revocation_endpoint_auth_methods_supported: ['none'],
+      authorization_response_iss_parameter_supported: true,
+      scopes_supported: [readScope(resourceUrl)],
     },
   };
 }
 
-/** Scopes every registered client may request: the read scope plus the OIDC ones in scopesSupported. */
-const registeredScopes = (resourceUrl: string) => [readScope(resourceUrl), 'openid', 'email', 'profile'];
-
-const regError = (status: number, error: string, description: string, headers: Record<string, string> = {}) =>
+const oauthError = (status: number, error: string, description: string, headers: Record<string, string> = {}) =>
   jsonResponse(status, { error, error_description: description }, { 'cache-control': 'no-store', ...headers });
 
 /**
- * Dynamic client registration (RFC 7591). Cognito's open registration is off: WGO registers the client with Cognito's
- * /oauth2/register using an initial access token only it holds, after checking the redirect URIs and the rate.
- * Cognito gives a client that registers without a `scope` only `openid`, so its later authorization request for the
- * read scope fails with invalid_scope. ChatGPT registers that way (Claude sends a scope). The scopes we advertise are
- * added to every registration. The client still gets only the scopes it asks for when it authorizes.
+ * Dynamic client registration (RFC 7591), open to anyone: the redirect URIs and the rate are checked, and a client gets
+ * nothing until a person approves it. Whatever it asks for, it becomes a public client (PKCE, no secret) with the read scope.
  */
 async function registerClient(request: Request, publicOrigin: string, auth: McpAuthConfig, clientIp: string): Promise<Response> {
   const text = await request.text();
-  if (text.length > 64 * 1024) return regError(413, 'invalid_client_metadata', 'Request too large');
+  if (text.length > 64 * 1024) return oauthError(413, 'invalid_client_metadata', 'Request too large');
   let metadata: unknown;
   try {
     metadata = JSON.parse(text);
   } catch {
-    return regError(400, 'invalid_client_metadata', 'Body must be JSON client metadata');
+    return oauthError(400, 'invalid_client_metadata', 'Body must be JSON client metadata');
   }
-  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return regError(400, 'invalid_client_metadata', 'Body must be a JSON object');
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return oauthError(400, 'invalid_client_metadata', 'Body must be a JSON object');
   const meta = metadata as Record<string, unknown>;
   const uris = meta.redirect_uris;
   if (!Array.isArray(uris) || !uris.length || uris.length > MAX_REDIRECT_URIS) {
-    return regError(400, 'invalid_redirect_uri', `redirect_uris must list 1 to ${MAX_REDIRECT_URIS} URLs`);
+    return oauthError(400, 'invalid_redirect_uri', `redirect_uris must list 1 to ${MAX_REDIRECT_URIS} URLs`);
   }
   for (const uri of uris) {
     const problem = redirectUriProblem(uri);
-    if (problem) return regError(400, 'invalid_redirect_uri', `Redirect URI ${String(uri).slice(0, 200)} ${problem}`);
+    if (problem) return oauthError(400, 'invalid_redirect_uri', `Redirect URI ${String(uri).slice(0, 200)} ${problem}`);
   }
   if (!(await auth.registration.allow(clientIp))) {
-    return regError(429, 'temporarily_unavailable', 'Too many registrations. Try again in an hour', { 'retry-after': '3600' });
+    return oauthError(429, 'temporarily_unavailable', 'Too many registrations. Try again in an hour', { 'retry-after': '3600' });
   }
-  const requested = typeof meta.scope === 'string' ? meta.scope.split(' ').filter(Boolean) : [];
-  const scope = [...new Set([...requested, ...registeredScopes(`${publicOrigin}${MCP_PATH}`)])].join(' ');
-  const body = JSON.stringify({ ...meta, scope });
+  const name = typeof meta.client_name === 'string' ? meta.client_name.replace(/\p{C}/gu, '').trim().slice(0, 128) || null : null;
+  const clientId = await auth.registration.register({ name, redirectUris: uris as string[] });
+  return jsonResponse(201, {
+    client_id: clientId,
+    client_id_issued_at: Math.floor(Date.now() / 1000),
+    ...(name ? { client_name: name } : {}),
+    redirect_uris: uris,
+    grant_types: ['authorization_code', 'refresh_token'],
+    response_types: ['code'],
+    token_endpoint_auth_method: 'none',
+    scope: readScope(`${publicOrigin}${MCP_PATH}`),
+  }, { 'cache-control': 'no-store' });
+}
 
-  const send = async (fresh: boolean) => fetch(`https://${auth.cognitoDomain}/oauth2/register`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', accept: 'application/json', authorization: `Bearer ${await auth.registration.initialAccessToken(fresh)}` },
-    body,
-  });
-  let res = await send(false);
-  // the cached initial access token expired (or the registrar client was replaced): once more with a new one
-  if (res.status === 401) res = await send(true);
-  const out = await res.text();
-  if (res.status === 201) {
-    const client = JSON.parse(out) as { client_id: string; client_name?: string; redirect_uris?: string[] };
-    await auth.registration.registered({ clientId: client.client_id, name: client.client_name ?? null, redirectUris: client.redirect_uris ?? (uris as string[]) });
-  } else if (res.status === 401) {
-    console.error('mcp: Cognito refused the initial access token', out.slice(0, 300));
-    return regError(503, 'temporarily_unavailable', 'Registration is not available right now');
+/** The form a client posts to /mcp/token and /mcp/revoke, or what's wrong with it. */
+async function oauthForm(request: Request): Promise<{ get: (k: string) => string | null; clientId: string } | Response> {
+  const text = await request.text();
+  if (text.length > 16 * 1024) return oauthError(413, 'invalid_request', 'Request too large');
+  const form = new URLSearchParams(text);
+  for (const k of new Set(form.keys())) if (form.getAll(k).length > 1) return oauthError(400, 'invalid_request', `${k} appears more than once`);
+  let clientId = form.get('client_id');
+  // Clients are public. Some that registered with Cognito have a secret from it and send it, maybe with their id only in
+  // the Authorization header: the id is all that's used
+  const basic = /^Basic\s+(\S+)$/i.exec(request.headers.get('authorization') ?? '')?.[1];
+  if (!clientId && basic) {
+    try {
+      clientId = decodeURIComponent(Buffer.from(basic, 'base64').toString().split(':')[0]);
+    } catch { /* missing */ }
   }
-  // only the body and status: Cognito also sets an XSRF cookie for its own host
-  return new Response(out, {
-    status: res.status,
-    headers: { 'content-type': res.headers.get('content-type') ?? 'application/json', 'cache-control': 'no-store' },
-  });
+  if (!clientId) return oauthError(400, 'invalid_request', 'client_id is missing');
+  return { get: (k) => form.get(k) || null, clientId };
+}
+
+/** The token endpoint: an authorization code (with its PKCE verifier) or a refresh token for new tokens. */
+async function tokenEndpoint(request: Request, publicOrigin: string, auth: McpAuthConfig): Promise<Response> {
+  const form = await oauthForm(request);
+  if (form instanceof Response) return form;
+  const { get, clientId } = form;
+  const resourceUrl = `${publicOrigin}${MCP_PATH}`;
+  const resource = get('resource');
+  if (resource && resource !== resourceUrl) return oauthError(400, 'invalid_target', `resource must be ${resourceUrl}`);
+  let tokens: IssuedTokens | null;
+  switch (get('grant_type')) {
+    case 'authorization_code': {
+      const code = get('code'), redirectUri = get('redirect_uri'), verifier = get('code_verifier');
+      if (!code || !redirectUri || !verifier) return oauthError(400, 'invalid_request', 'code, redirect_uri and code_verifier are required');
+      tokens = await auth.tokens.exchange({ code, clientId, redirectUri, verifier });
+      break;
+    }
+    case 'refresh_token': {
+      const refreshToken = get('refresh_token');
+      if (!refreshToken) return oauthError(400, 'invalid_request', 'refresh_token is missing');
+      // one from Cognito (before WGO issued tokens) is unknown here: the client signs in again
+      tokens = await auth.tokens.refresh({ refreshToken, clientId });
+      break;
+    }
+    default:
+      return oauthError(400, 'unsupported_grant_type', 'grant_type must be authorization_code or refresh_token');
+  }
+  if (!tokens) return oauthError(400, 'invalid_grant', 'The code or refresh token is not valid (any more): sign in again');
+  return jsonResponse(200, {
+    access_token: tokens.accessToken, token_type: 'Bearer', expires_in: tokens.expiresIn, refresh_token: tokens.refreshToken, scope: readScope(resourceUrl),
+  }, { 'cache-control': 'no-store' });
+}
+
+/** RFC 7009: 200 also for tokens that don't exist (any more). */
+async function revokeEndpoint(request: Request, auth: McpAuthConfig): Promise<Response> {
+  const form = await oauthForm(request);
+  if (form instanceof Response) return form;
+  const token = form.get('token');
+  if (!token) return oauthError(400, 'invalid_request', 'token is missing');
+  if (!isOwnToken(token)) return oauthError(400, 'unsupported_token_type', 'Not a token this server issued');
+  await auth.tokens.revoke(token, form.clientId);
+  return jsonResponse(200, {}, { 'cache-control': 'no-store' });
+}
+
+/** Local development has no registered client: the assistant's name is guessed from its User-Agent (claude-code/2.1.0). */
+function localAgent(request: Request): string {
+  const product = /^([\w.-]+)/.exec(request.headers.get('user-agent') ?? '')?.[1] ?? '';
+  const known: Record<string, string> = { 'claude-code': 'Claude Code', chatgpt: 'ChatGPT', codex: 'Codex', cursor: 'Cursor' };
+  return agentName(known[product.toLowerCase()] ?? (/^(node|undici|mozilla)$/i.test(product) ? '' : product));
 }
 
 export async function mcpFetch(request: Request, opts: McpFetchOptions): Promise<Response> {
@@ -184,7 +234,7 @@ export async function mcpFetch(request: Request, opts: McpFetchOptions): Promise
 
   if (url.pathname.startsWith('/.well-known/')) {
     if (!auth) return jsonResponse(404, { error: 'Not found (no OAuth in local development)' });
-    const meta = authMetadata(publicOrigin, auth);
+    const meta = authMetadata(publicOrigin);
     // RFC 9728 path-aware location (/.well-known/oauth-protected-resource/mcp) and the AS document
     const doc = oauthMetadataResponse(request, meta);
     if (doc) return doc;
@@ -199,6 +249,12 @@ export async function mcpFetch(request: Request, opts: McpFetchOptions): Promise
     if (!auth) return jsonResponse(404, { error: 'Not found (no OAuth in local development)' });
     if (request.method !== 'POST') return jsonResponse(405, { error: 'Method not allowed' }, { allow: 'POST' });
     return registerClient(request, publicOrigin, auth, opts.clientIp ?? 'unknown');
+  }
+
+  if (url.pathname === TOKEN_PATH || url.pathname === REVOKE_PATH) {
+    if (!auth) return jsonResponse(404, { error: 'Not found (no OAuth in local development)' });
+    if (request.method !== 'POST') return jsonResponse(405, { error: 'Method not allowed' }, { allow: 'POST' });
+    return url.pathname === TOKEN_PATH ? tokenEndpoint(request, publicOrigin, auth) : revokeEndpoint(request, auth);
   }
 
   // The authorization endpoint: always the dashboard's own consent page, with the OAuth query as it came. It checks
@@ -218,7 +274,7 @@ export async function mcpFetch(request: Request, opts: McpFetchOptions): Promise
 
   let authInfo: AuthInfo;
   if (!auth) {
-    authInfo = { token: 'dev', clientId: 'dev', scopes: [], extra: { email: opts.devEmail ?? 'dev@localhost.test', ingestOrigin: publicOrigin, access: FULL_ACCESS } };
+    authInfo = { token: 'dev', clientId: 'dev', scopes: [], extra: { email: opts.devEmail ?? 'dev@localhost.test', ingestOrigin: publicOrigin, origin: opts.dashboardOrigin, access: { ...FULL_ACCESS, agent: localAgent(request) } } };
   } else {
     const resourceUrl = `${publicOrigin}${MCP_PATH}`;
     const bearer = {
@@ -235,8 +291,8 @@ export async function mcpFetch(request: Request, opts: McpFetchOptions): Promise
     const email = await auth.resolveEmail(authInfo);
     if (!email) return bearerAuthChallengeResponse(new OAuthError(OAuthErrorCode.InvalidToken, 'Unknown or disabled user'), bearer);
     if (!emailAllowed(email)) return jsonResponse(403, { error: allowlistMessage() });
-    // not approved on the consent page (a sign-in that went to Cognito directly, a token from before consent existed,
-    // or an approval that was revoked): invalid_token makes the client sign in again, through the consent page
+    // not approved on the consent page (an approval that was revoked, or a Cognito token from a sign-in that skipped
+    // the page): invalid_token makes the client sign in again, through the consent page
     const access = await auth.resolveAccess(authInfo, email);
     if (!access) return bearerAuthChallengeResponse(new OAuthError(OAuthErrorCode.InvalidToken, 'This assistant is not approved: sign in again to approve it'), bearer);
     // through CloudFront, the public origin is the dashboard's: tools link to its pages

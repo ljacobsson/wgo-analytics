@@ -149,9 +149,11 @@ export function fixTools(ws: Workspace, pid: string, run: { kind: FixKind; finge
       description: 'Finish the run. Call exactly once, as your last action.',
       inputSchema: z.object({
         outcome: z.enum(['fixed', 'not_fixable', 'needs_more_info']),
-        root_cause: z.string().max(4000).describe('What causes the error, in a few sentences'),
-        summary: z.string().max(8000).describe('For the reviewer: what was wrong, why it produced this error, what you changed (or why you could not), how you checked it. Markdown.'),
-        pr_title: z.string().max(120).describe('Pull request title, e.g. "Fix TypeError when the cart is empty"'),
+        root_cause: z.string().max(4000).describe(run.kind === 'session' ? 'The approach you took and why, in a few sentences' : 'What causes the error, in a few sentences'),
+        summary: z.string().max(8000).describe(run.kind === 'session'
+          ? 'For the reviewer: what you built and how it works, requirement by requirement, what you left out and why, how you checked it. Markdown.'
+          : 'For the reviewer: what was wrong, why it produced this error, what you changed (or why you could not), how you checked it. Markdown.'),
+        pr_title: z.string().max(120).describe(run.kind === 'session' ? 'Pull request title, e.g. "Remember the selected date range"' : 'Pull request title, e.g. "Fix TypeError when the cart is empty"'),
         confidence: z.enum(['high', 'medium', 'low']),
         tests_added: z.boolean(),
       }),
@@ -177,6 +179,9 @@ export function stepSummary(name: string, input: unknown): string {
     case 'get_trace': return s(i.trace_id);
     case 'search_logs': return [i.query ? `"${s(i.query)}"` : '', i.service ? s(i.service) : '', i.trace_id ? s(i.trace_id).slice(0, 8) : ''].filter(Boolean).join(' ');
     case 'submit_result': return s(i.outcome);
+    // their text goes to the development session, which may be private; every member sees a run's steps
+    case 'report_progress': case 'record_decision': case 'ask_question': return '';
+    case 'complete_requirements': return Array.isArray(i.ids) ? `${i.ids.length}` : '';
     default: return '';
   }
 }

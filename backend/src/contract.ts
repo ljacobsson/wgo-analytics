@@ -339,7 +339,7 @@ export interface McpAuthorizeInfo {
   redirectUri: string; // where the sign-in goes back to
   redirectHost: string; // e.g. "localhost" or "claude.ai"
   local: boolean; // redirectUri is on this computer (localhost): only an app running here receives the sign-in
-  approved: boolean; // already approved by you: the page continues straight away
+  approved: boolean; // already approved by you, and a website: the page continues straight away (apps are approved every time)
   workspaces: McpConsentWorkspace[] | null; // Workspaces mode: what you can approve; null: all your projects
 }
 export interface McpConsentRequest {
@@ -357,7 +357,7 @@ export interface McpGrant {
   lastUsedAt: string | null;
 }
 // GET    /api/mcp/authorize?<OAuth query>            -> McpAuthorizeInfo (400 when the request isn't valid)
-// POST   /api/mcp/consent  McpConsentRequest         -> {redirect}  (where the browser goes next: Cognito sign-in, or back to the assistant with access_denied)
+// POST   /api/mcp/consent  McpConsentRequest         -> {redirect}  (where the browser goes next: back to the assistant, with its code or access_denied)
 // GET    /api/mcp/grants[?workspace={wid}]           -> McpGrant[]  (yours; with workspace: everyone's for it, owners and admins)
 // DELETE /api/mcp/grants/{clientId}[?workspace={wid}&email=] -> {ok: true} (yours, or with workspace: removes that workspace from anyone's, owners and admins)
 
@@ -3337,7 +3337,11 @@ export type FixTarget =
   | { kind: 'span'; traceId: string; spanId: string; at?: string }
   | { kind: 'log'; logId: string; at: string }
   | { kind: 'site'; findingIds: string[] } // 1-20 open site review findings, fixed in one pull request
-  | LighthouseFixTarget;
+  | LighthouseFixTarget
+  // a development session (Agent workspace), started with POST …/dev-sessions/{id}/dispatch only; instructions: what to
+  // do this time (null in API answers: every member sees runs, and the session may be private); seq: the session's
+  // last event when it was dispatched
+  | { kind: 'session'; sessionId: string; instructions: string | null; seq: number };
 /**
  * Failing Lighthouse audits of one page (1-20), fixed in one pull request. Send pageId, formFactor and auditIds; the
  * run keeps the page's URL and the audits as they were when it started (`url`, `audits`), as the next audit replaces them.
@@ -3790,19 +3794,29 @@ export interface SearchDay extends SearchTotals {
   hasSearch: boolean; // Search Console has data for the day (false for the last day or two)
   visits: number | null; // sessions that landed from Google Search (null: before the raw events still stored)
 }
-/** A landing page: what Search Console says about it, and what the visitors Google sent there did. */
-export interface SearchPageRow extends SearchTotals {
-  path: string;
-  visits: number; // sessions that landed on the page from Google Search
+/** What the visitors Google sent did. */
+export interface SearchVisits {
+  visits: number; // sessions that landed from Google Search
   bounces: number; // …that viewed only that page
   conversions: number | null; // …that reached the goal (null without a goal)
   errorSessions: number; // …that hit a JavaScript error
+}
+/**
+ * A landing page: what Search Console says about it, and what the visitors Google sent there did. `previous` and
+ * `previousVisits` cover the same number of days just before the page's days, for the trend.
+ */
+export interface SearchPageRow extends SearchTotals, SearchVisits {
+  path: string;
+  previous: SearchTotals | null; // Search Console's (null: it has no days there)
+  previousVisits: SearchVisits | null; // null: raw events don't reach back that far
 }
 export interface SearchQueryRow extends SearchTotals {
   query: string;
   path: string | null; // the page it sends the most clicks to
   paths: number; // pages it sends clicks to
   estConversions: number | null; // its clicks per page × that page's conversion rate from Google Search (null without a goal)
+  /** The same number of days just before (null: Search Console has no days there). estConversions: null also when raw events don't reach back that far. */
+  previous: (SearchTotals & { estConversions: number | null }) | null;
 }
 // GET /api/projects/{pid}/search/report?from&to&goal -> SearchReport (any member)
 // GET /api/projects/{pid}/search/queries?from&to&path&goal -> SearchQueryRow[] (queries landing on one page; any member)
@@ -3816,6 +3830,7 @@ export interface SearchReport {
   compareTo: string | null;
   totals: SearchTotals & { visits: number; bounces: number; conversions: number | null; errorSessions: number };
   previous: SearchTotals | null; // Search Console, the same number of days before
+  previousVisits: SearchVisits | null; // the visits, the same number of compared days before compareFrom (null: raw events don't reach back that far)
   goal: { id: string; name: string } | null; // conversions are counted for this goal (?goal=, else the first goal)
   series: SearchDay[];
   pages: SearchPageRow[]; // by clicks; pages Google sent visits to without clicks in Search Console too
@@ -3837,11 +3852,13 @@ export interface SearchReferrerSite {
   landings: Array<{ path: string; visits: number }>; // the pages visitors landed on, by visits (top 5)
   firstSeen: string; // the first and the latest visit in the range (ISO)
   lastSeen: string;
+  previous: { visits: number; bounces: number; conversions: number | null } | null; // from `previousFrom` to `from` (null: no such window)
 }
 export interface SearchReferrers {
   from: string; // the range counted (ISO); starts later than asked when raw events do
   to: string;
   rawFrom: string | null; // raw events start after the asked `from` (the project's raw retention); null: they cover it
+  previousFrom: string | null; // the sites' `previous`: as long as the range, just before it (null: raw events don't reach back that far)
   goal: { id: string; name: string } | null; // as SearchReport
   sites: SearchReferrerSite[]; // by visits, top 100
   otherSites: number; // sites beyond those 100
@@ -4556,17 +4573,17 @@ export interface CompetitorComparison {
 // ---------------------------------------------------------------- the menu's indicators
 
 /** Pages whose menu item counts what arrived since the caller last opened the page (kept per browser). */
-export type NavBadgePage = 'site-review' | 'surveys' | 'outreach' | 'google-ads' | 'ai-search' | 'competitors';
+export type NavBadgePage = 'site-review' | 'surveys' | 'outreach' | 'google-ads' | 'ai-search' | 'competitors' | 'agent-workspace';
 export interface NavBadges {
   /**
    * site-review: reviews finished; surveys: responses; outreach: posts waiting for review; google-ads: proposed changes
    * of plans finished; ai-search: competitor suggestions waiting for a decision; competitors: competitor reports with
-   * changes. Each stops at 100.
+   * changes; agent-workspace: development sessions an AI agent added to. Each stops at 100.
    */
   new: Record<NavBadgePage, number>;
   uptimeDown: number; // enabled uptime checks that are down now
 }
-// GET /api/projects/{pid}/nav-badges?site-review=ISO&surveys=ISO&outreach=ISO&google-ads=ISO&ai-search=ISO&competitors=ISO -> NavBadges
+// GET /api/projects/{pid}/nav-badges?site-review=ISO&surveys=ISO&outreach=ISO&google-ads=ISO&ai-search=ISO&competitors=ISO&agent-workspace=ISO -> NavBadges
 //     (any member; each page counts since its time, a week ago when it's missing)
 
 // ---------------------------------------------------------------- executive summaries
@@ -5077,4 +5094,129 @@ export interface ExperimentResults {
   // days that takes at the current rate of new users
   sampleSize: { mde: number; baseline: number | null; perVariant: number | null; daysLeft: number | null };
   recordings: Record<string, string[]>; // up to 10 session ids per variant
+}
+
+// ---------------------------------------------------------------- Agent workspace: development sessions
+// A development session is a piece of work people and AI assistants think through together: the idea, a living summary
+// (the handover), decisions, requirements, options, open questions and references, plus an append-only timeline of who
+// (which person, through which assistant) added what. Assistants use it over MCP (backend/src/lib/mcp/devSessionTools.ts),
+// people in the dashboard. Dispatching one, always a separate and explicit step, hands it to the GitHub Agent.
+// GET    /api/dev-sessions?…                                    -> DevSessionList (every project the caller can open; ?project=ID for one)
+// GET    /api/projects/{pid}/dev-sessions?q&status&agent&mine=1&attention=1&since&until&cursor&limit -> DevSessionList
+// POST   /api/projects/{pid}/dev-sessions          DevSessionCreateInput   -> DevSession
+// GET    /api/projects/{pid}/dev-sessions/{id}                             -> DevSession
+// PATCH  /api/projects/{pid}/dev-sessions/{id}     DevSessionUpdateInput   -> DevSession  (409 when expectedVersion is old)
+// DELETE /api/projects/{pid}/dev-sessions/{id}                             -> { ok: true }  (a shared one: project owners; a private one: its creator; the whole history goes)
+// GET    /api/projects/{pid}/dev-sessions/{id}/timeline?before&after&kind&limit -> DevSessionTimeline
+// POST   /api/projects/{pid}/dev-sessions/{id}/dispatch  DevSessionDispatchInput -> DevSessionDispatchResult
+export const DEV_SESSION_STATUSES = ['idea', 'ready', 'in_progress', 'in_review', 'done', 'archived'] as const;
+export type DevSessionStatus = (typeof DEV_SESSION_STATUSES)[number];
+export const DEV_ITEM_TYPES = ['requirement', 'decision', 'option', 'question', 'reference'] as const;
+export type DevItemType = (typeof DEV_ITEM_TYPES)[number];
+/** The states each type of item can be in; the first is what a new one starts as. */
+export const DEV_ITEM_STATES = {
+  requirement: ['open', 'done', 'dropped'],
+  decision: ['active', 'superseded'],
+  option: ['proposed', 'chosen', 'rejected'],
+  question: ['open', 'answered', 'dropped'],
+  reference: ['active', 'removed'],
+} as const satisfies Record<DevItemType, readonly string[]>;
+export type DevItemState = (typeof DEV_ITEM_STATES)[DevItemType][number];
+/** What a reference points at: code and GitHub, WGO's own evidence, or any page on the web. */
+export const DEV_REFERENCE_KINDS = ['file', 'repository', 'branch', 'commit', 'pull_request', 'issue', 'error', 'recording', 'trace', 'goal', 'analytics', 'url'] as const;
+export type DevReferenceKind = (typeof DEV_REFERENCE_KINDS)[number];
+
+/** Who contributed: a person (email), through an assistant (agent) or in the dashboard themselves (agent null). */
+export interface DevAuthor { email: string | null; agent: string | null }
+export interface DevContributor extends DevAuthor { lastAt: string; contributions: number }
+export interface DevReference {
+  kind: DevReferenceKind;
+  ref: string; // file: path; repository: owner/name; branch, commit: name or sha; pull_request, issue, url: https URL; error: fingerprint; recording: session id; trace: trace id; goal: goal id; analytics: a dashboard page, e.g. flows
+  repo?: string; // owner/name, for file, branch and commit
+  prState?: PrState; // pull_request: as last seen on GitHub (only for repositories the GitHub App is installed on)
+}
+export interface DevItem {
+  id: string;
+  type: DevItemType;
+  text: string;
+  detail: string | null; // why (decision, option), what it means or shows (reference), the answer (question)
+  state: DevItemState;
+  forAgent: boolean; // question: for the next agent to look into, not for a person to answer
+  reference: DevReference | null;
+  createdBy: DevAuthor;
+  createdAt: string;
+  updatedBy: DevAuthor;
+  updatedAt: string;
+}
+export type DevEventKind = DevItemType | 'created' | 'message' | 'progress' | 'summary' | 'edited' | 'status' | 'item' | 'dispatch' | 'run';
+export interface DevEvent {
+  seq: number; // 1, 2, 3… within the session; the cursor for "what changed since"
+  kind: DevEventKind; // an item type: that item was added; item: one changed
+  text: string;
+  author: DevAuthor;
+  at: string;
+  speaker?: 'user' | 'assistant'; // message: who said it (a person's words can arrive through their assistant)
+  itemId?: string;
+  data?: { from?: string; to?: string; note?: string; previous?: string; itemType?: DevItemType; detail?: string; runId?: string; prNumber?: number; prUrl?: string; prState?: PrState; runStatus?: FixRunStatus; files?: string[]; repo?: string; field?: string };
+}
+export interface DevPullRequest { url: string; number: number; repo: string; state: PrState | null; title: string | null; openedBy: 'github_agent' | 'linked' }
+export interface DevSessionSummary {
+  id: string;
+  shared: boolean; // false (how it starts): only the person who created it sees it, through any of their assistants; true: every project member
+  projectId: string;
+  projectName: string;
+  title: string;
+  status: DevSessionStatus;
+  preview: string; // the start of the summary, or of the idea when there is none
+  createdBy: DevAuthor;
+  createdAt: string;
+  updatedAt: string;
+  lastAuthor: DevAuthor;
+  contributors: DevContributor[];
+  counts: { requirements: number; requirementsDone: number; decisions: number; openQuestions: number };
+  attention: string[]; // what waits for a person, in words; empty: nothing
+  pullRequests: DevPullRequest[];
+  agentWorking: boolean; // a GitHub Agent run is going
+}
+export interface DevSessionList { sessions: DevSessionSummary[]; next: string | null } // most recently updated first; next: pass as cursor
+export interface DevSession extends DevSessionSummary {
+  version: number; // of the title, idea and summary: send it as expectedVersion to change them
+  idea: string; // the original problem or idea
+  summary: string | null; // the living handover summary
+  summaryBy: DevAuthor | null;
+  summaryAt: string | null;
+  summaryBehind: number; // contributions since the summary was written
+  items: DevItem[]; // oldest first
+  runs: FixRun[]; // the GitHub Agent's, newest first
+  lastSeq: number;
+}
+export interface DevSessionTimeline { events: DevEvent[]; before: number | null; lastSeq: number } // oldest first; before: pass it for the page before this one (null: the start)
+
+export interface DevItemInput { text: string; detail?: string | null; state?: DevItemState; forAgent?: boolean }
+export interface DevReferenceInput { kind: DevReferenceKind; ref: string; title?: string; note?: string; repo?: string }
+/** Things to add. Everything is optional; they land in the timeline in this order. */
+export interface DevContribution {
+  messages?: Array<{ text: string; speaker?: 'user' | 'assistant' }>;
+  requirements?: DevItemInput[];
+  options?: DevItemInput[];
+  decisions?: DevItemInput[];
+  questions?: DevItemInput[];
+  references?: DevReferenceInput[];
+  progress?: string[];
+}
+export interface DevSessionCreateInput extends DevContribution { title: string; idea: string; summary?: string; status?: DevSessionStatus; shared?: boolean }
+export interface DevSessionUpdateInput extends DevContribution {
+  title?: string;
+  idea?: string;
+  summary?: string;
+  expectedVersion?: number; // required with title, idea or summary
+  status?: DevSessionStatus;
+  shared?: boolean; // only its creator can share it or make it private again
+  changes?: Array<{ itemId: string; state?: DevItemState; text?: string; detail?: string | null; note?: string }>; // e.g. answer a question
+}
+export interface DevSessionDispatchInput { instructions?: string; repo?: string }
+export interface DevSessionDispatchResult {
+  run: FixRun | null; // null: another request is starting it right now
+  started: boolean; // false: this was already dispatched, nothing new was started
+  message: string;
 }

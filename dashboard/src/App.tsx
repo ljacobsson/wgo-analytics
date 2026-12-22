@@ -51,6 +51,7 @@ import { UsagePage } from './pages/Usage';
 import { GithubAgentPage } from './pages/FixAgentAdmin';
 import { PullRequestsPage } from './pages/PullRequests';
 import { AgentActivityPage } from './pages/AgentActivity';
+import { AgentWorkspacePage } from './pages/AgentWorkspace';
 import { McpPage } from './pages/Mcp';
 import { GetStartedPage } from './pages/GetStarted';
 import { OtelDocs } from './docs/OtelDocs';
@@ -142,6 +143,7 @@ function Authed({ email }: { email: string }) {
       case 'fix-agent': return <GithubAgentPage />;
       case 'site-review': return <SiteReviewPage />;
       case 'pull-requests': return <PullRequestsPage />;
+      case 'agent-workspace': return <AgentWorkspacePage sub={sub} />;
       case 'agent-activity': return <AgentActivityPage />;
       case 'mcp': return <McpPage />;
       case 'get-started': return <GetStartedPage />;

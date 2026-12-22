@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
-  Bot, BotMessageSquare, Bug, CircleAlert, CircleCheck, CircleSlash, ExternalLink, Gauge, GitMerge, GitPullRequest, GitPullRequestClosed, History, Loader2,
+  Bot, BotMessageSquare, Bug, CircleAlert, CircleCheck, CircleSlash, ExternalLink, Gauge, GitMerge, GitPullRequest, GitPullRequestClosed, History, Loader2, MessagesSquare,
   ScanSearch, Search, Server, Square,
 } from 'lucide-react';
 import type { FixRun } from '../api/contract';
@@ -19,7 +19,7 @@ import { runHref } from './FixAgent';
  */
 
 type Status = 'all' | 'working' | 'open' | 'merged' | 'closed' | 'none';
-type Source = 'js' | 'backend' | 'site' | 'ai' | 'lighthouse';
+type Source = 'js' | 'backend' | 'site' | 'ai' | 'lighthouse' | 'session';
 
 const LIVE = (r: FixRun) => r.status === 'queued' || r.status === 'running';
 const statusOf = (r: FixRun): Exclude<Status, 'all'> =>
@@ -27,7 +27,7 @@ const statusOf = (r: FixRun): Exclude<Status, 'all'> =>
 /** Site runs are for site review findings or AI search's (AI visibility) ones; their message says which. */
 export const sourceOf = (r: FixRun): Source =>
   r.kind === 'site' ? (/^AI search:|AI visibility/.test(r.message ?? '') ? 'ai' : 'site')
-    : r.kind === 'lighthouse' ? 'lighthouse' : r.kind === 'span' || r.kind === 'log' ? 'backend' : 'js';
+    : r.kind === 'lighthouse' ? 'lighthouse' : r.kind === 'span' || r.kind === 'log' ? 'backend' : r.kind === 'session' ? 'session' : 'js';
 
 const STATUS_LABEL: Record<Status, string> = { all: 'All', working: 'Working', open: 'Open pull request', merged: 'Merged', closed: 'Closed', none: 'No pull request' };
 const SOURCE: Record<Source, { label: string; icon: typeof Bug; what: string }> = {
@@ -36,6 +36,7 @@ const SOURCE: Record<Source, { label: string; icon: typeof Bug; what: string }> 
   site: { label: 'Site review findings', icon: ScanSearch, what: 'the findings' },
   ai: { label: 'AI search', icon: BotMessageSquare, what: 'the opportunities' },
   lighthouse: { label: 'Lighthouse audits', icon: Gauge, what: 'the audits' },
+  session: { label: 'Development session', icon: MessagesSquare, what: 'the session' },
 };
 const OUTCOME: Record<string, string> = {
   fixed: 'Proposed a change',

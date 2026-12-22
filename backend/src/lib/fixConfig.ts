@@ -191,8 +191,8 @@ async function usage(email: string, now = new Date()): Promise<FixAgentAdmin['us
   const since = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
   const rows = await query<{ project_id: string; runs: number; opened: number; merged: number; tokens: string; cost: number | null }>(
     `SELECT project_id, count(*)::int AS runs,
-            sum(CASE WHEN pr_number IS NOT NULL THEN 1 ELSE 0 END)::int AS opened,
-            sum(CASE WHEN pr_state = 'merged' THEN 1 ELSE 0 END)::int AS merged,
+            count(DISTINCT CASE WHEN pr_number IS NOT NULL THEN repo || '#' || pr_number END)::int AS opened,
+            count(DISTINCT CASE WHEN pr_state = 'merged' THEN repo || '#' || pr_number END)::int AS merged,
             sum(input_tokens + output_tokens) AS tokens, sum(cost_usd)::float8 AS cost
        FROM fix_runs WHERE created_at >= $1 GROUP BY project_id`,
     [since],

@@ -6,7 +6,7 @@ import type { NavBadgePage } from '../api/contract';
  * arrived after it (GET …/nav-badges). Opening a page marks it seen, and so does leaving it. Pull requests keep their
  * own time (lib/prSeen.ts), because that page marks them as new.
  */
-export const NAV_BADGE_PAGES: readonly NavBadgePage[] = ['site-review', 'surveys', 'outreach', 'google-ads', 'ai-search', 'competitors'];
+export const NAV_BADGE_PAGES: readonly NavBadgePage[] = ['site-review', 'surveys', 'outreach', 'google-ads', 'ai-search', 'competitors', 'agent-workspace'];
 export const isNavBadgePage = (page: string): page is NavBadgePage => (NAV_BADGE_PAGES as readonly string[]).includes(page);
 
 const KEY = (pid: string, page: NavBadgePage) => `wgo.seen.${pid}.${page}`;

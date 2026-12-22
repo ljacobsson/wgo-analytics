@@ -1603,7 +1603,8 @@ export const SCHEMA_STATEMENTS: string[] = [
      PRIMARY KEY (project_id, name)
    )`,
   // MCP (lib/mcpGrants.ts). The OAuth clients AI assistants registered in the Cognito user pool through /mcp/register
-  // (source 'wgo': name and redirect URIs from the registration) or before WGO did the registering (source 'legacy':
+  // (source 'own': with WGO itself, not in the user pool; 'wgo': WGO registered it in the Cognito user pool, until
+  // 2026-12; name and redirect URIs from the registration) or before WGO did the registering (source 'legacy':
   // filled in when first seen; created_at is then when WGO first saw it). Unapproved ones are deleted after a while.
   `CREATE TABLE IF NOT EXISTS mcp_clients (
      client_id text PRIMARY KEY,
@@ -1648,4 +1649,105 @@ export const SCHEMA_STATEMENTS: string[] = [
      PRIMARY KEY (project_id, dashboard_id)
    )`,
   `CREATE UNIQUE INDEX ASYNC IF NOT EXISTS dashboard_shares_token_idx ON dashboard_shares (token)`,
+  // Agent workspace (lib/devSessions/): one row per development session. `seq` is its last event's number; every change
+  // updates this row in the same transaction, so writers of one session are put in order. `version` covers title, idea
+  // and summary (optimistic concurrency). claim_*: a dispatch on its way to the GitHub Agent; dispatch_key: what the last
+  // one was for, so a retried request starts nothing; run_mark: the runs' state last written to the timeline.
+  `CREATE TABLE IF NOT EXISTS dev_sessions (
+     project_id uuid NOT NULL,
+     id uuid NOT NULL,
+     title text NOT NULL,
+     idea text NOT NULL,
+     status text NOT NULL,
+     summary text,
+     summary_by text,
+     summary_agent text,
+     summary_at timestamptz,
+     summary_seq int,
+     version int NOT NULL DEFAULT 1,
+     seq int NOT NULL DEFAULT 0,
+     contributors jsonb,
+     created_by text NOT NULL,
+     created_agent text,
+     created_at timestamptz NOT NULL,
+     updated_by text,
+     updated_agent text,
+     updated_at timestamptz NOT NULL,
+     last_agent_at timestamptz,
+     claim_id uuid,
+     claim_at timestamptz,
+     dispatched_at timestamptz,
+     dispatch_key text,
+     dispatch_run uuid,
+     run_mark text,
+     PRIMARY KEY (project_id, id)
+   )`,
+  `CREATE INDEX ASYNC IF NOT EXISTS dev_sessions_updated_idx ON dev_sessions (project_id, updated_at)`,
+  // a session's requirements, decisions, options, questions and references as they are now
+  `CREATE TABLE IF NOT EXISTS dev_session_items (
+     project_id uuid NOT NULL,
+     session_id uuid NOT NULL,
+     id uuid NOT NULL,
+     seq int NOT NULL,
+     type text NOT NULL,
+     text text NOT NULL,
+     detail text,
+     state text NOT NULL,
+     for_agent boolean NOT NULL DEFAULT false,
+     reference jsonb,
+     created_by text,
+     created_agent text,
+     created_at timestamptz NOT NULL,
+     updated_by text,
+     updated_agent text,
+     updated_at timestamptz NOT NULL,
+     PRIMARY KEY (project_id, session_id, id)
+   )`,
+  // a session's timeline: append-only, also the record of who changed what (every summary and earlier text stays here)
+  `CREATE TABLE IF NOT EXISTS dev_session_events (
+     project_id uuid NOT NULL,
+     session_id uuid NOT NULL,
+     seq int NOT NULL,
+     kind text NOT NULL,
+     text text NOT NULL,
+     speaker text,
+     item_id uuid,
+     data jsonb,
+     author text,
+     agent text,
+     dedupe_key text,
+     created_at timestamptz NOT NULL,
+     PRIMARY KEY (project_id, session_id, seq)
+   )`,
+  `CREATE INDEX ASYNC IF NOT EXISTS dev_session_events_time_idx ON dev_session_events (project_id, created_at)`,
+  // who sees a session: 'project' = every member; anything else = only its creator (created_by), which is how it starts
+  `ALTER TABLE dev_sessions ADD COLUMN IF NOT EXISTS visibility text`,
+  // authorization codes and tokens WGO issues to AI assistants (lib/mcp/oauth.ts). hash = SHA-256 of the code or token,
+  // which isn't stored; family = everything that came from one approval on the consent page, revoked together
+  `CREATE TABLE IF NOT EXISTS mcp_codes (
+     hash text PRIMARY KEY,
+     client_id text NOT NULL,
+     email text NOT NULL,
+     username text NOT NULL,
+     resource text NOT NULL,
+     redirect_uri text NOT NULL,
+     challenge text NOT NULL,
+     family uuid NOT NULL,
+     expires_at timestamptz NOT NULL,
+     used_at timestamptz
+   )`,
+  // kind 'access' or 'refresh'; rotated_at = when a refresh token was replaced
+  `CREATE TABLE IF NOT EXISTS mcp_tokens (
+     hash text PRIMARY KEY,
+     kind text NOT NULL,
+     family uuid NOT NULL,
+     client_id text NOT NULL,
+     email text NOT NULL,
+     username text NOT NULL,
+     resource text NOT NULL,
+     expires_at timestamptz NOT NULL,
+     rotated_at timestamptz
+   )`,
+  `CREATE INDEX ASYNC IF NOT EXISTS mcp_tokens_family_idx ON mcp_tokens (family)`,
+  `CREATE INDEX ASYNC IF NOT EXISTS mcp_tokens_client_idx ON mcp_tokens (client_id, email)`,
 ];

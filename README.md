@@ -317,6 +317,24 @@ runs too, with the `start_fix_run` [MCP tool](#ai-assistants-mcp).
 > repository's secrets. Treat the agent's changes like a contributor's: for repositories whose CI holds
 > sensitive secrets, require approval before workflows run for the app, or leave automatic runs off.
 
+### Agent workspace: one place for ChatGPT, Claude Code and the GitHub Agent
+
+Discuss an idea with ChatGPT, say "save this in WGO", and later tell Claude Code to pick up where you left off. A
+**development session** keeps the idea, a summary, the decisions and why they were made, requirements, open questions
+and everything that was done, so nothing has to be explained twice. Any assistant connected over
+[MCP](#ai-assistants-mcp) can read it and add to it, and the **Agent workspace** page shows it.
+
+- **Say it in your own words:** "what was I working on yesterday?", "how did Claude get on with that?", "which pull
+  requests wait for me?". Assistants find the session without ids or tool names.
+- **From idea to pull request:** ask for it, or click **Send to GitHub Agent**, and
+  [the GitHub Agent](#github-agent-ai-fixes-for-your-errors-opt-in) implements the session in a draft pull request. Add
+  feedback and send it again: it adds a commit to the same one. Saving a session never changes code.
+- **Evidence included:** link errors, recordings and analytics from WGO, with the numbers as they were.
+- **Private until you share it:** only you and your assistants see a new session. Share it with the project when you're ready.
+- **Several assistants at once** never overwrite each other, and the timeline keeps who added what.
+
+[docs/agent-workspace.md](docs/agent-workspace.md) has the setup, example workflows and how it works.
+
 ### Site review: an agent that reviews your website (opt-in)
 
 Once an admin turns on **Site reviews** (on the **GitHub Agent** page; they run on the same model), a project's
@@ -606,8 +624,7 @@ Google's consent screen names the domain the sign-in goes through: without more 
 `wgo-….auth.<region>.amazoncognito.com`. To show your own, set `SIGN_IN_DOMAIN`, e.g. `auth.example.com`:
 - Its zone, certificate and DNS records are set up like `CUSTOM_DOMAIN`'s, including `DNS_PROFILE`.
 - Its parent domain (`example.com`) must have an A record, which Cognito requires.
-- Add `https://auth.example.com/oauth2/idpresponse` to the OAuth client's redirect URIs before you deploy. Keep the
-  amazoncognito.com one: MCP sign-in still uses it.
+- Add `https://auth.example.com/oauth2/idpresponse` to the OAuth client's redirect URIs before you deploy.
 - To show your app's name and logo instead of a domain, Google also needs to verify your brand (Google Auth Platform,
   Branding), which needs a domain you own.
 
@@ -880,8 +897,8 @@ privacy for your site. If you need consent first:
   to touch the device at all.
 
 **The dashboard** keeps your sign-in tokens in `sessionStorage`, or in `localStorage` if you tick "Keep me
-signed in", plus a few display preferences in `localStorage`. MCP sign-in goes through Cognito's managed login
-page, which sets its own session cookies on the Cognito domain.
+signed in", plus a few display preferences in `localStorage`. "Continue with Google" goes through Cognito's
+managed login, which sets its own session cookies on the Cognito domain.
 
 ## AI assistants (MCP)
 
@@ -907,6 +924,7 @@ goes back to, you approve it, and you sign in with your WGO account. It then see
 - **OpenTelemetry:** `get_topology` (the architecture map: visitors → website → services → databases, queues and external APIs, each edge with the clicks and pages that caused its traffic), `list_services`, `list_traces`, `get_trace`, `search_logs`, `list_metrics`, `get_metric_series`
 - **LLM apps:** `get_llm_usage` (spend, calls, tokens, errors and latency, grouped by model, provider, function, user, the page or click that started the call, or service) and `list_llm_calls` (single calls with their cost, tokens, latency and origin in the browser; `get_trace` opens one call's conversation)
 - **Uptime and Lighthouse:** `list_uptime_checks`; `get_lighthouse` (scores, lab metrics and a 30-day trend per page; for one page its failing audits and run history), `run_lighthouse` (audit pages again now), and `pin_lighthouse_url` (add a page to audit; owners only).
+- **[Agent workspace](docs/agent-workspace.md):** `create_development_session`, `list_development_sessions`, `get_development_session`, `get_development_session_updates` and `update_development_session` save, find, continue and add to development sessions shared between assistants. `dispatch_development_session` has the GitHub Agent implement one in a draft pull request; the others never change code.
 - **GitHub Agent** (when the install has [the GitHub Agent](#github-agent-ai-fixes-for-your-errors-opt-in)): `list_fix_runs` shows each run's status, pull request and root cause. `start_fix_run` starts one on an error group, a failed span, an error log, site review findings, a page's failing Lighthouse audits or a reason a competitor's pages are cited, for projects whose owners turned the agent on.
 - **Site review** (when the install has [Site reviews](#site-review-an-agent-that-reviews-your-website-opt-in)): `list_site_reviews`, `get_site_review` (findings with the page, evidence, suggestion and exact before/after text), `start_site_review`, and `update_site_findings` to mark findings done or dismissed once you've made the changes.
 - **AI search** (when an admin turned on [AI search](#ai-search-what-ai-assistants-answer-about-you-beta-opt-in)): `get_ai_visibility` (mention, citation and source rates per provider, model, topic and question, with competitors and the businesses answers name that aren't competitors yet; with a `findingId`, the before/after measurement of a finding's deployed change), `list_ai_prompts`, `list_ai_responses` (answers with their sources and what WGO found in them), `get_ai_citations` (the most cited domains and pages), and `start_ai_visibility_check`, which asks the project's questions now (owners only; it costs API credits). `list_competitor_crawls` says why a competitor's pages get cited and whether the brand's pages do the same, `start_competitor_crawl` finds out for one competitor (owners only; it costs model tokens), and `decide_competitor_suggestion` adds or dismisses a business the answers name (owners only). Visits from AI assistants are `get_ai_traffic`, under product analytics.
@@ -914,23 +932,23 @@ goes back to, you approve it, and you sign in with your WGO account. It then see
 - **Google** (when a project owner connected them in the dashboard): `search_console` puts Google's clicks, impressions and position next to what those visitors did; `google_ads_campaigns` gives each campaign's spend, conversions and verdict; `start_google_ads_plan` and `get_google_ads_plan` propose budget changes, which owners apply in the dashboard.
 - **Personal data** (owners only): `erase_user` deletes or de-identifies one person's data, and `list_erasure_requests` shows how those requests went.
 
-The tools that change anything only do what the caller could also do in the dashboard: any member creates projects, names click targets, defines goals, surveys, feature flags, experiments, triggers, alert destinations and dashboards, uploads source maps, marks site findings, starts GitHub Agent runs, site reviews, Google Ads plans and Lighthouse runs. Only owners start AI search checks and competitor crawls, add suggested competitors, pin Lighthouse URLs and erase a person's data. `erase_user` is the only tool that changes recorded data. Tools that cost model tokens or API credits say so, and assistants are told to start them only when asked.
+The tools that change anything only do what the caller could also do in the dashboard: any member creates projects, names click targets, defines goals, surveys, feature flags, experiments, triggers, alert destinations and dashboards, uploads source maps, marks site findings, adds to development sessions, starts GitHub Agent runs, site reviews, Google Ads plans and Lighthouse runs. Only owners start AI search checks and competitor crawls, add suggested competitors, pin Lighthouse URLs and erase a person's data. `erase_user` is the only tool that changes recorded data. Tools that cost model tokens or API credits say so, and assistants are told to start them only when asked.
 
 Use the dashboard's host (the `McpUrl` stack output). The raw API Gateway URL has no OAuth resource of its own.
 
-**How auth works.** Cognito issues the tokens. WGO sits in front of it where Cognito has no safeguards of its own:
+**How auth works.** WGO is the OAuth 2.1 authorization server for assistants. Cognito only signs people in to the dashboard, where they approve an assistant.
 - **Discovery.** `/mcp` answers unauthenticated calls with a `401` pointing at `/.well-known/oauth-protected-resource/mcp` (RFC 9728). That document names the authorization server, and `/.well-known/oauth-authorization-server` describes its endpoints.
-- **Registration.** The client registers at `/mcp/register` (RFC 7591). Cognito's open [dynamic client registration](https://docs.aws.amazon.com/cognito/latest/developerguide/cognito-user-pools-dynamic-client-registration.html) is off. WGO registers the client with Cognito, using an initial access token that only it can get, from a private *registrar* app client (its secret is in Secrets Manager as `<stack>/mcp-registrar`). Before that, WGO checks the redirect URIs: `https`, `http` only on localhost, or an app's own scheme. It also allows 20 registrations per IP address and 300 in total per hour. After registration, the new client may only sign in through the OAuth flow.
-- **Consent.** The authorization endpoint is `/mcp/authorize`, which opens the dashboard's consent page. It names the client and the host the sign-in goes back to, and says that it acts as you. In Workspaces mode you also pick the workspaces it may use. Only after you approve it does the browser go on to Cognito managed login (with PKCE). If you approved it before, the page continues straight away.
-- **Binding.** The client asks for a token bound to the MCP URL with an RFC 8707 resource indicator. A Cognito resource server whose identifier is the MCP URL gives that token `aud` = the MCP URL and the scope `<MCP URL>/read`. The MCP function rejects tokens for any other audience or without that scope, then looks up the user's email in Cognito. The email allowlist applies here too.
-- **Approval on every request.** The token's user must have approved the token's client. Otherwise `/mcp` answers `401 invalid_token`, and the client signs in again through the consent page. A phishing link straight to Cognito's sign-in for a client you never approved therefore gets its sender nothing.
+- **Registration.** The client registers at `/mcp/register` (RFC 7591). WGO checks the redirect URIs: `https`, `http` only on localhost, or an app's own scheme. It allows 20 registrations per IP address and 300 in total per hour. Clients are public: they use PKCE and have no secret.
+- **Consent.** The authorization endpoint is `/mcp/authorize`, which opens the dashboard's consent page (after signing in to WGO, if you aren't yet). It names the client and the host the sign-in goes back to, and says that it acts as you. In Workspaces mode you also pick the workspaces it may use. Once you approve it, the browser goes back to the client with an authorization code. If you approved a web assistant before, the page continues straight away. Apps on your computer ask every time they sign in, because any program there could pass itself off as one you approved.
+- **Tokens.** The client exchanges the code at `/mcp/token`. A code works once, within a minute, and only for its client, redirect URI and PKCE challenge. Access tokens last an hour. Refresh tokens last 30 days from their last use and are replaced on every use. A replaced one still works for a minute, for parallel sessions. After that, using it again ends the whole connection. WGO stores only SHA-256 hashes of codes and tokens. `/mcp/revoke` gives tokens up (RFC 7009).
+- **Every request.** The token must be bound to the MCP URL (RFC 8707), and its user must have approved its client. The user is looked up in Cognito, so a disabled or deleted account stops working within five minutes. The email allowlist applies here too. Otherwise `/mcp` answers `401`, and the client signs in again through the consent page.
 
-This needs the Cognito Essentials tier (set on the pool) and a managed login domain (created by the stack).
+**Assistants connected before WGO issued the tokens** have tokens from Cognito. Those keep working until they run out. The assistant may then ask you to approve it again. The stack keeps the Cognito resource server and registration for them.
 
 **Turning it off and disconnecting.**
 - **For the whole install:** the switch on the **AI assistants (MCP)** page turns registration off and cuts every assistant off at once.
 - **For one workspace** (Workspaces mode): its owners and admins have their own switch, and its plan can leave `mcp` out.
-- **For one assistant:** **Connected apps**, on the same page, lists the assistants you approved, and you can disconnect each one there. Workspace owners and admins can also remove anyone's access to their workspace. Revoking takes effect within a minute. When nobody's approval of a client is left, WGO deletes the client from the user pool, which also ends its refresh tokens.
+- **For one assistant:** **Connected apps**, on the same page, lists the assistants you approved, and you can disconnect each one there. Workspace owners and admins can also remove anyone's access to their workspace. Revoking takes effect within a minute. When nobody's approval of a client is left, WGO deletes the client.
 
 Every day, registered clients that nobody approved are deleted: after a day, or after two weeks for clients registered before WGO did the registering. Approving an assistant is still a decision people make, so the consent page tells them to approve only an assistant they're connecting themselves, right then. Only the small MCP auth function may change the user pool; the API and the MCP server ask it to.
 

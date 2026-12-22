@@ -35,6 +35,7 @@ import * as P from '../projects';
 import { workspacesOn } from '../tenancy';
 import { workspacesWhere } from '../workspaceAccess';
 import { FULL_ACCESS, type McpAccess } from './access';
+import { DEV_SESSION_INSTRUCTIONS, registerDevSessionTools } from './devSessionTools';
 import { BEHAVIOR_ACTIONS, findRecordings } from '../recordingSearch';
 import * as U from '../uptime';
 import * as LH from '../lighthouse';
@@ -63,7 +64,8 @@ import { normalizeMapFile, normalizeRelease, UPLOAD_URL_TTL_SECONDS, uploadUrl }
  * WGO's MCP tools: read-only views over the same queries the dashboard uses, plus the changes a member could also make
  * in the dashboard: creating a project, naming click targets, defining goals, surveys, triggers, alert destinations and
  * dashboards, marking site review findings, and starting the agents and audits (GitHub Agent runs, site reviews,
- * Google Ads plans, AI search runs, competitor crawls, Lighthouse runs, outreach posts). Tools that only owners may use
+ * Google Ads plans, AI search runs, competitor crawls, Lighthouse runs, outreach posts), and development sessions
+ * (devSessionTools.ts). Tools that only owners may use
  * (GDPR erasure, AI search runs and competitors, pinning Lighthouse URLs, writing, editing, picturing and sending outreach posts) check it
  * like the API does. Every tool that takes a
  * `projectId` checks membership for the signed-in user first, exactly like /api/projects/{pid}/*.
@@ -75,7 +77,8 @@ const INSTRUCTIONS = `WGO ("What's going on?") is a product analytics and observ
 Browser data (pageviews, clicks, JavaScript errors, failed HTTP requests, Web Vitals, custom events) and
 OpenTelemetry traces, logs and metrics are stored per project.
 
-Call list_projects first to get project ids. Every other tool takes a projectId.
+Call list_projects first to get project ids. Every other tool takes a projectId (optional for development sessions).
+${DEV_SESSION_INSTRUCTIONS}
 To start tracking a site or app, call create_project (unless list_projects already has a project for it) and
 add the returned snippet to the site's HTML <head>; get_install_snippet gives the snippet of an existing project.
 Time windows: pass \`range\` (e.g. "15m", "1h", "24h", "7d", max "92d") or ISO-8601 \`from\`/\`to\`. Without
@@ -703,6 +706,8 @@ export function buildMcpServer(email: string, origin?: string, ingestOrigin?: st
     },
   );
 
+  registerDevSessionTools(server, email, access, origin, { ok, fail });
+
   const install = (project: Project) => {
     if (!ingestOrigin) throw new HttpError(503, 'This server does not know its public URL; copy the snippet from the dashboard (Settings → Install)');
     return installInfo(project, ingestOrigin, origin);
@@ -1321,7 +1326,7 @@ export function buildMcpServer(email: string, origin?: string, ingestOrigin?: st
   projectTool(
     'search_console',
     'Google Search: Search Console next to visits',
-    'Google Search Console numbers (clicks, impressions, CTR, average position) next to what the visitors Google Search sent did on the site. `series`: per day (Pacific Time, as Search Console counts), Search Console\'s numbers and `visits` (sessions that landed from Google Search; null before the raw events still stored). `pages`: per landing page over the days both have (`compareFrom`-`compareTo`), clicks vs visits, `bounces` (viewed one page and clicked nothing), `conversions` on a goal (`goalId`, default the first goal) and `errorSessions` (hit a JavaScript error). `queries`: top search queries with their main landing page and `estConversions` (clicks per page × that page\'s conversion rate from Google, an estimate: Google doesn\'t pass the query). With `path`, only the queries landing on that page. Search Console is a day or two behind (`searchThrough`). Default window: the last 28 days. Fails when the project hasn\'t connected Search Console (the dashboard\'s Google Search page).',
+    'Google Search Console numbers (clicks, impressions, CTR, average position) next to what the visitors Google Search sent did on the site. `series`: per day (Pacific Time, as Search Console counts), Search Console\'s numbers and `visits` (sessions that landed from Google Search; null before the raw events still stored). `pages`: per landing page over the days both have (`compareFrom`-`compareTo`), clicks vs visits, `bounces` (viewed one page and clicked nothing), `conversions` on a goal (`goalId`, default the first goal) and `errorSessions` (hit a JavaScript error). `queries`: top search queries with their main landing page and `estConversions` (clicks per page × that page\'s conversion rate from Google, an estimate: Google doesn\'t pass the query). With `path`, only the queries landing on that page. Trends: `previous` (Search Console) and `previousVisits` (the visits) on the totals and each page, and `previous` on each query, cover the same number of days just before; null when there is nothing to compare with (Search Console or raw events don\'t reach back that far). Search Console is a day or two behind (`searchThrough`). Default window: the last 28 days. Fails when the project hasn\'t connected Search Console (the dashboard\'s Google Search page).',
     {
       ...windowShape,
       goalId: z.string().optional().describe('Goal id (list_goals) to count conversions for; default the first goal, "none" for none'),

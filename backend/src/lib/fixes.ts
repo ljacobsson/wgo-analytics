@@ -19,7 +19,8 @@ import { requireFeature } from './limits';
  * A run starts from the dashboard ("Fix with agent" on an error group), from MCP, or by itself (autoSweep) for error
  * groups that cross the project's thresholds and never had a run. Every start goes through startRun, which refuses
  * when the project hasn't opted in, a cost budget stopped the project, the group already has a run going or an open
- * pull request, or the day's limit is reached.
+ * pull request, or the day's limit is reached. Development sessions (lib/devSessions/runs.ts) start runs through it too;
+ * those may go on with their own open pull request.
  */
 
 export const DEFAULT_DENIED_PATHS = [
@@ -263,7 +264,8 @@ export async function saveSettings(pid: string, email: string, body: Partial<Fix
 export function toRun(r: RunRow): FixRun {
   return {
     runId: r.id, status: r.status, prUrl: r.pr_url, prNumber: r.pr_number, prState: r.pr_state,
-    kind: r.kind ?? 'browser', target: r.target ?? { kind: 'browser', fingerprint: r.fingerprint },
+    // what a development session's dispatch asked for stays with the session, which may be private; runs are for every member
+    kind: r.kind ?? 'browser', target: r.target?.kind === 'session' ? { ...r.target, instructions: null } : r.target ?? { kind: 'browser', fingerprint: r.fingerprint },
     fingerprint: r.fingerprint, message: r.message, trigger: r.trigger, requestedBy: r.requested_by, repo: r.repo, branch: r.branch,
     steps: r.steps ?? [], result: r.result, error: r.error, modelId: r.model_id,
     inputTokens: Number(r.input_tokens), outputTokens: Number(r.output_tokens), costUsd: r.cost_usd,
@@ -280,7 +282,15 @@ async function failStale(rows: RunRow[], now = Date.now()): Promise<void> {
     await execute(`UPDATE fix_runs SET status = 'failed', error = 'The run stopped without finishing', finished_at = now() WHERE project_id = $1 AND id = $2 AND status IN ('queued', 'running')`, [r.project_id, r.id]);
     r.status = 'failed';
     r.error = 'The run stopped without finishing';
+    await tellSession(r);
   }
+}
+
+/** A development session's run changed: its timeline and status follow. Reads catch up when this fails. */
+async function tellSession(r: Pick<RunRow, 'project_id' | 'id' | 'target'>): Promise<void> {
+  if (r.target?.kind !== 'session') return;
+  const { syncRuns } = await import('./devSessions/runs');
+  await syncRuns(r.project_id, r.target.sessionId).catch((err) => console.warn(JSON.stringify({ msg: 'updating the development session failed', run: r.id, error: String(err) })));
 }
 
 /**
@@ -301,6 +311,7 @@ async function refreshPrStates(pid: string, rows: RunRow[], now = Date.now(), ma
       r.pr_merged_at = mergedAt;
       await execute('UPDATE fix_runs SET pr_state = $3, pr_merged_at = $4, pr_checked_at = now() WHERE project_id = $1 AND id = $2', [pid, r.id, r.pr_state, mergedAt]);
       if (mergedAt && r.kind === 'site') await fixMerged(pid, r.id, mergedAt, now);
+      if (pr.state !== 'open') await tellSession(r);
     } catch (err) {
       console.warn(JSON.stringify({ msg: 'checking pull request failed', run: r.id, error: String(err) }));
     }
@@ -349,7 +360,36 @@ export async function listRuns(pid: string, q: { fingerprint?: string; limit?: s
   const rows = await query<RunRow>(`SELECT * FROM fix_runs WHERE ${where.join(' AND ')} ORDER BY ${order} LIMIT $${params.push(limit)}`, params);
   await failStale(rows);
   await refreshPrStates(pid, rows);
-  return rows.map(toRun);
+  if (!pr) return rows.map(toRun);
+  // a development session's runs can add to one pull request: it's listed once, as of its last run
+  const seen = new Set<string>();
+  return rows.map(toRun).filter((r) => !seen.has(`${r.repo}#${r.prNumber}`) && seen.add(`${r.repo}#${r.prNumber}`));
+}
+
+/**
+ * The runs for these fingerprints, newest first (at most 500). `refresh`: ask GitHub about their open pull requests.
+ * Runs that worked on one pull request are asked about separately; once one of them knows it's merged or closed, it is.
+ */
+export async function runsOf(pid: string, fingerprints: string[], refresh = true): Promise<FixRun[]> {
+  if (!fingerprints.length) return [];
+  const rows = await query<RunRow>('SELECT * FROM fix_runs WHERE project_id = $1 AND fingerprint = ANY($2::text[]) ORDER BY created_at DESC LIMIT 500', [pid, fingerprints]);
+  if (refresh) {
+    await failStale(rows);
+    await refreshPrStates(pid, rows);
+  }
+  const ended = new Map(rows.filter((r) => r.pr_number && r.pr_state !== 'open').map((r) => [`${r.repo}#${r.pr_number}`, r]));
+  return rows.map((r) => {
+    const end = r.pr_number ? ended.get(`${r.repo}#${r.pr_number}`) : undefined;
+    return toRun(end ? { ...r, pr_state: end.pr_state, pr_merged_at: end.pr_merged_at } : r);
+  });
+}
+
+/** A pull request's state on GitHub; null when it's in a repository the project hasn't connected. */
+export async function prStateOf(pid: string, repo: string, n: number): Promise<PrState | null> {
+  const [s, repos] = await Promise.all([settingsRow(pid), projectRepos(pid)]);
+  const known = repos.find((r) => r.fullName.toLowerCase() === repo.toLowerCase());
+  if (!s?.installation_id || !known) return null;
+  return (await (await Repo.open(Number(s.installation_id), known.fullName)).prState(n)).state;
 }
 
 export async function runRow(pid: string, id: string): Promise<RunRow> {
@@ -368,8 +408,9 @@ export async function getRun(pid: string, id: string): Promise<FixRun> {
 
 /** The agent checks for this after every tool call and stops. */
 export async function cancelRun(pid: string, id: string): Promise<FixRun> {
-  await runRow(pid, id);
+  const row = await runRow(pid, id);
   await execute(`UPDATE fix_runs SET status = 'cancelled', finished_at = now() WHERE project_id = $1 AND id = $2 AND status IN ('queued', 'running')`, [pid, id]);
+  await tellSession(row);
   return getRun(pid, id);
 }
 
@@ -425,9 +466,13 @@ export async function targetInfo(pid: string, q: Record<string, string | undefin
  * Start a run. `body` is {fingerprint} for a JavaScript error group, a FixTarget, or a CiteReasonFixInput (made a site
  * finding first), optionally with `repo`
  * (one of the project's repositories; otherwise routeRepo picks it); `by` is the member who asked (null for automatic
- * runs). `message` (error groups) is the message as shown, kept for the run list only.
+ * runs). `message` (error groups) is the message as shown, kept for the run list only. `opts.session`: a development
+ * session instead of `body`'s target, only from lib/devSessions/runs.ts dispatchSession, which prevents double starts.
  */
-export async function startRun(pid: string, by: string | null, body: Record<string, unknown>, trigger: 'manual' | 'auto' = 'manual'): Promise<FixRun> {
+export async function startRun(
+  pid: string, by: string | null, body: Record<string, unknown>, trigger: 'manual' | 'auto' = 'manual',
+  opts: { runId?: string; session?: { id: string; title: string; instructions: string | null; seq: number } } = {},
+): Promise<FixRun> {
   if (!(await fixAgentEnabled())) throw new HttpError(409, 'The GitHub Agent is off for this WGO: an admin turns it on on the GitHub Agent page');
   await requireFeature(pid, 'fixAgent');
   const [s, repos] = await Promise.all([settingsRow(pid), projectRepos(pid)]);
@@ -438,13 +483,16 @@ export async function startRun(pid: string, by: string | null, body: Record<stri
   if (await collectionPaused(pid)) throw new HttpError(409, 'A cost budget stopped this project, so the GitHub Agent doesn’t run either');
   // a reason why answers cite a competitor becomes an AI visibility finding first (aiSearch/citeFindings.ts)
   if (body.kind === 'cite_reason') body = { ...body, kind: 'site', findingIds: [await citeReasonFinding(pid, body.crawlId, body.reason)] };
-  let target = parseTarget(body);
+  let target: FixTarget = opts.session ? { kind: 'session', sessionId: opts.session.id, instructions: opts.session.instructions, seq: opts.session.seq } : parseTarget(body);
   let fingerprint: string;
   let message = typeof body.message === 'string' ? body.message.slice(0, 500) : null;
   if (target.kind === 'browser') {
     fingerprint = target.fingerprint;
     const [known] = await query('SELECT 1 FROM error_stacks WHERE project_id = $1 AND fingerprint = $2', [pid, fingerprint]);
     if (!known) throw new HttpError(404, 'No error group with a stack has that fingerprint');
+  } else if (target.kind === 'session') {
+    fingerprint = `session:${target.sessionId}`;
+    message = opts.session!.title;
   } else if (target.kind === 'site') {
     const found = await findingsForFix(pid, target.findingIds);
     fingerprint = fixFingerprint(target.findingIds);
@@ -465,13 +513,14 @@ export async function startRun(pid: string, by: string | null, body: Record<stri
   const prev = await query<RunRow>('SELECT * FROM fix_runs WHERE project_id = $1 AND fingerprint = $2 ORDER BY created_at DESC LIMIT 5', [pid, fingerprint]);
   await failStale(prev);
   await refreshPrStates(pid, prev);
-  const what = target.kind === 'site' ? 'these findings' : target.kind === 'lighthouse' ? 'these audits' : 'this error';
+  const what = target.kind === 'site' ? 'these findings' : target.kind === 'lighthouse' ? 'these audits' : target.kind === 'session' ? 'this session' : 'this error';
   if (prev.some((r) => LIVE.includes(r.status))) throw new HttpError(409, `The agent is already working on ${what}`);
   const open = prev.find((r) => r.pr_state === 'open');
-  if (open) throw new HttpError(409, `Pull request #${open.pr_number} for ${what} is still open`);
+  // a session's next run adds to its open pull request (fixAgent/agent.ts)
+  if (open && target.kind !== 'session') throw new HttpError(409, `Pull request #${open.pr_number} for ${what} is still open`);
   const auto = { ...DEFAULT_AUTO, ...(s.auto ?? {}) };
   if (trigger === 'auto' && (await autoRunsToday(pid)) >= auto.maxPerDay) throw new HttpError(429, `The GitHub Agent started ${auto.maxPerDay} automatic runs today, this project’s limit`);
-  const id = randomUUID();
+  const id = opts.runId ?? randomUUID();
   await query(
     `INSERT INTO fix_runs (project_id, id, fingerprint, message, trigger, requested_by, repo, status, steps, model_id, kind, target)
      VALUES ($1, $2, $3, $4, $5, $6, $7, 'queued', '[]'::jsonb, $8, $9, $10)`,

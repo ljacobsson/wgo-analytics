@@ -355,14 +355,15 @@ export class Repo {
 
   /**
    * Commit `changes` on top of `branch` and move the branch to it (fast-forward only). GitHub refuses with 422 when
-   * the branch moved meanwhile or is protected; the caller decides what to do then.
+   * the branch moved meanwhile or is protected; the caller decides what to do then. `onto`: the head the changes were
+   * made from, when that was some time ago, so commits pushed since are never undone.
    */
-  async commitTo(branch: string, message: string, changes: Array<{ path: string; content: string | null }>): Promise<string> {
-    const base = await this.head(branch);
+  async commitTo(branch: string, message: string, changes: Array<{ path: string; content: string | null; executable?: boolean }>, onto?: { sha: string; tree: string }): Promise<string> {
+    const base = onto ?? (await this.head(branch));
     const tree = await Promise.all(changes.map(async (c) => {
       if (c.content === null) return { path: c.path, mode: '100644', type: 'blob', sha: null };
       const blob = await this.api<{ sha: string }>('/git/blobs', { method: 'POST', body: { content: c.content, encoding: 'utf-8' } });
-      return { path: c.path, mode: '100644', type: 'blob', sha: blob.sha };
+      return { path: c.path, mode: c.executable ? '100755' : '100644', type: 'blob', sha: blob.sha };
     }));
     const t = await this.api<{ sha: string }>('/git/trees', { method: 'POST', body: { base_tree: base.tree, tree } });
     const commit = await this.api<{ sha: string }>('/git/commits', { method: 'POST', body: { message, tree: t.sha, parents: [base.sha] } });

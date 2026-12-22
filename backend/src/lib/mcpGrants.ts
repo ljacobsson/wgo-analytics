@@ -1,23 +1,24 @@
+import { randomBytes } from 'node:crypto';
 import { InvokeCommand, LambdaClient } from '@aws-sdk/client-lambda';
 import type { McpAuthorizeInfo, McpConsentRequest, McpConsentWorkspace, McpGrant } from '../contract';
 import { query } from './db';
 import { HttpError } from './http';
 import { getSetting, mcpOn, type McpSetting } from './installSettings';
 import { limitsOf } from './limits';
-import { FULL_ACCESS, type McpAccess } from './mcp/access';
+import { agentName, FULL_ACCESS, type McpAccess } from './mcp/access';
+import { deleteTokens, issueCode } from './mcp/oauth';
 import { isLoopback, redirectMatches } from './mcp/redirects';
 import { workspacesOn } from './tenancy';
 import { requireWorkspace, workspaceMcpOn, workspaceOfProject } from './workspaceAccess';
 
 /**
- * Approving AI assistants (MCP clients). An assistant registers through /mcp/register (WGO registers it with Cognito,
- * lib/mcp/http.ts) and signs in through /mcp/authorize, which opens the dashboard's consent page (#/connect). There the
- * person sees which assistant it is and where the sign-in goes back to, and approves it for some of their workspaces
- * (Workspaces mode) or all of their projects. Only then are they passed on to Cognito's sign-in.
+ * Approving AI assistants (MCP clients). An assistant registers through /mcp/register (lib/mcp/http.ts) and signs in
+ * through /mcp/authorize, which opens the dashboard's consent page (#/connect). There the person, already signed in to
+ * the dashboard, sees which assistant it is and where the sign-in goes back to, and approves it for some of their
+ * workspaces (Workspaces mode) or all of their projects. Only then does the assistant get its authorization code.
  *
- * Every MCP request checks the approval (resolveAccess): a token from a sign-in that skipped the consent page is
- * useless. That is what makes it safe to let anyone register a client: a phishing link to Cognito's sign-in for a
- * client the person never approved gets its sender nothing.
+ * Every MCP request checks the approval (resolveAccess). That also covers assistants that signed in with Cognito,
+ * before WGO issued the tokens itself (lib/mcp/oauth.ts).
  *
  * In Workspaces mode an approval reaches a workspace's projects only while the workspace has MCP on (its own switch,
  * owners and admins) and its plan includes `mcp`.
@@ -43,17 +44,15 @@ export async function invokeMcpAuth<T>(payload: Record<string, unknown>): Promis
 export interface McpClient { clientId: string; name: string | null; redirectUris: string[] }
 interface ClientRow { client_id: string; name: string | null; redirect_uris: string[] | null; source: string }
 
-/** After WGO registered a client with Cognito (lib/mcp/http.ts registerClient). */
-export async function saveRegisteredClient(c: McpClient): Promise<void> {
-  await query(
-    `INSERT INTO mcp_clients (client_id, name, redirect_uris, source) VALUES ($1, $2, $3::jsonb, 'wgo')
-     ON CONFLICT (client_id) DO UPDATE SET name = EXCLUDED.name, redirect_uris = EXCLUDED.redirect_uris, source = 'wgo'`,
-    [c.clientId, c.name, JSON.stringify(c.redirectUris)],
-  );
+/** Registers a client (lib/mcp/http.ts registerClient) and returns its id. WGO keeps it: it isn't in the user pool. */
+export async function registerClient(c: Omit<McpClient, 'clientId'>): Promise<string> {
+  const clientId = `wgo_${randomBytes(16).toString('hex')}`;
+  await query(`INSERT INTO mcp_clients (client_id, name, redirect_uris, source) VALUES ($1, $2, $3::jsonb, 'own')`, [clientId, c.name, JSON.stringify(c.redirectUris)]);
+  return clientId;
 }
 
 /**
- * A client that registered in the user pool, or null. Clients from before WGO did the registering aren't in
+ * A registered client, or null. Clients that registered with Cognito before WGO did the registering may not be in
  * mcp_clients with their redirect URIs yet: the MCP auth function looks them up (registered clients only, never the
  * dashboard's own), once.
  */
@@ -95,15 +94,17 @@ export interface AuthorizeRequest {
   clientId: string;
   redirectUri: string;
   state: string | null;
-  /** What goes on to Cognito's /oauth2/authorize: the query as it came, with `resource` added when it was missing. */
-  params: URLSearchParams;
+  /** The PKCE challenge (S256). */
+  challenge: string;
+  /** This MCP server's URL. */
+  resource: string;
 }
 
 const bad = (msg: string) => new HttpError(400, msg);
 
 /**
  * Checks an OAuth authorization request (the query /mcp/authorize received) against what this server accepts:
- * the code flow with PKCE (S256), for this MCP server's URL as the resource. Cognito checks it again.
+ * the code flow with PKCE (S256), for this MCP server's URL as the resource.
  */
 export function parseAuthorize(raw: string, mcpUrl: string): AuthorizeRequest {
   const params = new URLSearchParams(raw.startsWith('?') ? raw.slice(1) : raw);
@@ -117,12 +118,12 @@ export function parseAuthorize(raw: string, mcpUrl: string): AuthorizeRequest {
   if (!clientId || !/^[\w-]{1,128}$/.test(clientId)) throw bad('client_id is missing or not valid');
   const redirectUri = one('redirect_uri');
   if (!redirectUri || !URL.canParse(redirectUri)) throw bad('redirect_uri is missing or not a URL');
-  if (!one('code_challenge')) throw bad('code_challenge is missing: PKCE is required');
+  const challenge = one('code_challenge');
+  if (!challenge) throw bad('code_challenge is missing: PKCE is required');
   if (one('code_challenge_method') !== 'S256') throw bad('code_challenge_method must be S256');
   const resource = one('resource');
-  if (resource === null) params.set('resource', mcpUrl);
-  else if (resource !== mcpUrl) throw bad(`resource must be ${mcpUrl}`);
-  return { clientId, redirectUri, state: one('state'), params };
+  if (resource !== null && resource !== mcpUrl) throw bad(`resource must be ${mcpUrl}`);
+  return { clientId, redirectUri, state: one('state'), challenge, resource: mcpUrl };
 }
 
 /** This install's MCP URL, the resource tokens are bound to (saved by the MCP auth function on every deploy). */
@@ -159,16 +160,20 @@ async function grantRow(clientId: string, email: string): Promise<GrantRow | nul
 /** A grant made in the other mode (Workspaces mode switched on or off since) doesn't count: the person approves again. */
 const usable = (g: GrantRow | null): g is GrantRow => !!g && (workspacesOn() ? !g.all_projects && g.workspace_ids.length > 0 : g.all_projects);
 
+/** Whether `email` approves of client `clientId` at the moment (asked before its tokens are renewed). */
+export const isApproved = async (clientId: string, email: string): Promise<boolean> => usable(await grantRow(clientId, email));
+
 /** Whether a workspace's projects can be reached over MCP at all: its own switch and its plan. */
 async function workspaceAvailable(wid: string): Promise<boolean> {
   return (await workspaceMcpOn(wid)) && (await limitsOf(wid)).features.mcp !== false;
 }
 
 export function accessOf(g: GrantRow): McpAccess {
-  if (!workspacesOn()) return FULL_ACCESS;
+  const agent = agentName(g.client_name);
+  if (!workspacesOn()) return { ...FULL_ACCESS, agent };
   const ids = new Set(g.workspace_ids);
   const ok = async (wid: string | null) => !!wid && ids.has(wid) && (await workspaceAvailable(wid));
-  return { project: async (pid) => ok(await workspaceOfProject(pid)), workspace: ok };
+  return { project: async (pid) => ok(await workspaceOfProject(pid)), workspace: ok, agent };
 }
 
 // Approvals are cached for a minute per container, so revoking one takes up to a minute. A missing one isn't cached:
@@ -224,23 +229,29 @@ export async function authorizeInfo(email: string, raw: string): Promise<McpAuth
     redirectUri: req.redirectUri,
     redirectHost: hostOf(req.redirectUri),
     local: isLoopback(req.redirectUri),
-    // continue straight away only when the approval still reaches something
-    approved: !!ok && (!workspaces || workspaces.some((w) => w.granted && w.available)),
+    // Continue straight away only when the approval still reaches something, and only to a website. Anything running on
+    // the person's computer can listen on localhost or claim an app's scheme and pass for an assistant they approved
+    // (RFC 8252 8.6), so there they approve every time.
+    approved: !!ok && new URL(req.redirectUri).protocol === 'https:' && (!workspaces || workspaces.some((w) => w.granted && w.available)),
     workspaces,
   };
 }
 
-/** POST /api/mcp/consent: records the approval (or not) and says where the browser goes next. */
-export async function consent(email: string, body: Partial<McpConsentRequest>): Promise<{ redirect: string }> {
+/**
+ * POST /api/mcp/consent: records the approval (or not) and says where the browser goes next: back to the assistant,
+ * with its authorization code or access_denied. `username` is the caller's in the user pool.
+ */
+export async function consent(email: string, username: string, body: Partial<McpConsentRequest>): Promise<{ redirect: string }> {
   if (typeof body.query !== 'string' || body.query.length > 8192) throw bad('query must be the authorization request');
   const { req, client } = await checkedRequest(body.query);
-  if (body.allow !== true) {
-    const back = new URL(req.redirectUri);
-    back.searchParams.set('error', 'access_denied');
-    back.searchParams.set('error_description', 'The person did not approve this assistant');
-    if (req.state !== null) back.searchParams.set('state', req.state);
-    return { redirect: back.toString() };
-  }
+  const back = (params: Record<string, string>) => {
+    const to = new URL(req.redirectUri);
+    // iss (RFC 9207): the client can tell which server the answer is from
+    for (const [k, v] of Object.entries({ ...params, iss: new URL(req.resource).origin })) to.searchParams.set(k, v);
+    if (req.state !== null) to.searchParams.set('state', req.state);
+    return { redirect: to.toString() };
+  };
+  if (body.allow !== true) return back({ error: 'access_denied', error_description: 'The person did not approve this assistant' });
   let workspaceIds: string[] = [];
   if (workspacesOn()) {
     const picked = body.workspaceIds;
@@ -263,9 +274,7 @@ export async function consent(email: string, body: Partial<McpConsentRequest>): 
     [req.clientId, email, JSON.stringify(workspaceIds), !workspacesOn(), client.name, req.redirectUri],
   );
   grants.delete(`${req.clientId}|${email}`);
-  const domain = process.env.COGNITO_DOMAIN;
-  if (!domain) throw new HttpError(503, 'This WGO has no Cognito sign-in domain. Deploy it again');
-  return { redirect: `https://${domain}/oauth2/authorize?${req.params}` };
+  return back({ code: await issueCode({ clientId: req.clientId, email, username, resource: req.resource, redirectUri: req.redirectUri, challenge: req.challenge }) });
 }
 
 // ---------------------------------------------------------------- Connected apps
@@ -299,7 +308,8 @@ export async function listGrants(email: string, wid?: string): Promise<McpGrant[
 
 /**
  * Revokes your approval of a client, or (owners and admins, with `wid`) removes workspace `wid` from `who`'s. When no
- * approval of the client is left, the client itself is deleted from the user pool, which also ends its refresh tokens.
+ * approval of the client is left, the client itself is deleted (from the user pool too, if it registered there, which
+ * ends the refresh tokens Cognito gave it).
  */
 export async function revokeGrant(email: string, clientId: string, opts: { workspace?: string; who?: string } = {}): Promise<void> {
   const who = (opts.who ?? email).trim().toLowerCase();
@@ -312,10 +322,12 @@ export async function revokeGrant(email: string, clientId: string, opts: { works
   else await query('DELETE FROM mcp_grants WHERE client_id = $1 AND email = $2', [clientId, who]);
   grants.delete(`${clientId}|${who}`);
   if (rest.length) return;
+  await deleteTokens(clientId, who);
   const [left] = await query<{ n: number }>('SELECT count(*)::int AS n FROM mcp_grants WHERE client_id = $1', [clientId]);
   if (Number(left.n) > 0) return;
   try {
-    await invokeMcpAuth({ action: 'deleteClient', clientId });
+    const [client] = await query<{ source: string }>('SELECT source FROM mcp_clients WHERE client_id = $1', [clientId]);
+    if (client?.source !== 'own') await invokeMcpAuth({ action: 'deleteClient', clientId });
     await query('DELETE FROM mcp_clients WHERE client_id = $1', [clientId]);
   } catch (err) {
     // the approval is gone, which is what counts; the daily sweep deletes the client later

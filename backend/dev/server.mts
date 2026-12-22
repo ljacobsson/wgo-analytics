@@ -137,7 +137,7 @@ createServer(async (req, res) => {
     // Instant Demo: POST /demo/v1/runs {url}; the demo is then read with its kiosk token (open http://localhost:5173/#/demo/<token>)
     if (url.pathname.startsWith('/demo/') || url.pathname.startsWith('/r/') || url.pathname.startsWith('/s/')) return send(res, (await demo(toEvent(req, url, raw))) as APIGatewayProxyStructuredResultV2);
     // MCP server without OAuth: every call acts as DEV_EMAIL (`claude mcp add --transport http wgo-local http://localhost:8787/mcp`)
-    if (url.pathname === '/mcp') return sendFetch(res, await mcpFetch(toRequest(req, url, raw), { publicOrigin: `http://localhost:${PORT}`, auth: null, devEmail: DEV_EMAIL }));
+    if (url.pathname === '/mcp') return sendFetch(res, await mcpFetch(toRequest(req, url, raw), { publicOrigin: `http://localhost:${PORT}`, auth: null, devEmail: DEV_EMAIL, dashboardOrigin: 'http://localhost:5173' }));
 
     // runtime config for the dashboard (`npm run dev:local` in dashboard/)
     if (url.pathname === '/config.json') {
