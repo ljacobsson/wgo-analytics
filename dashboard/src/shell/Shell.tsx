@@ -1,6 +1,6 @@
 import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { ChevronsUpDown, Check, Plus, LayoutGrid, Search, RefreshCw, Sun, Moon, BookOpen, LogOut, PanelLeft, History, Menu, X, UserRound, ChevronDown, Users } from 'lucide-react';
+import { ChevronsUpDown, Check, Plus, LayoutGrid, Search, RefreshCw, Sun, Moon, NotebookPen, BookOpen, LogOut, PanelLeft, History, Menu, X, UserRound, ChevronDown, Users } from 'lucide-react';
 import { LogoLockup, LogoMark } from '../ui/Logo';
 import { NAV_GROUPS, PAGES, useProject } from '../lib/project';
 import { navigate, pageHref, useRoute } from '../lib/router';
@@ -76,6 +76,7 @@ function ProjectSwitcher({ collapsed }: { collapsed: boolean }) {
       {open && (
         <div className="anim-pop absolute left-0 top-12 z-40 w-60 rounded-xl border border-line bg-[var(--raised)] p-1.5 shadow-2xl">
           <button onClick={() => { setOpen(false); navigate(projectsHref(route.params)); }} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] text-muted hover:bg-[var(--hl)] hover:text-fg cursor-pointer"><LayoutGrid size={14} />All projects</button>
+          <button onClick={() => { setOpen(false); navigate('/scratchpad'); }} className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13px] text-muted hover:bg-[var(--hl)] hover:text-fg cursor-pointer"><NotebookPen size={14} />Scratchpad</button>
           <div className="my-1 border-t border-line" />
           {groups.map((g, i) => (
             <div key={g.id ?? 'none'}>
@@ -219,7 +220,7 @@ export function Shell({ page, children }: { page: string; children: ReactNode })
     window.addEventListener('keydown', h); return () => window.removeEventListener('keydown', h);
   }, [project.id, paramsKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const title = page === 'report' ? 'Website Experience Report' : page === 'settings' ? 'Settings' : page === 'get-started' ? 'Get started' : page === 'widget' ? 'Mobile widget' : page === 'kiosks' ? 'Kiosks' : page === 'costs' ? 'Costs' : page === 'usage' ? 'Usage' : page === 'fix-agent' ? 'GitHub Agent' : page === 'pull-requests' ? 'Pull requests' : page === 'agent-activity' ? 'Agent activity' : page === 'agent-workspace' ? 'Agent workspace' : page === 'mcp' ? 'AI assistants (MCP)' : page === 'workspaces' ? 'Workspaces' : PAGES.find((p) => p.id === page)?.label ?? '';
+  const title = page === 'report' ? 'Website Experience Report' : page === 'settings' ? 'Settings' : page === 'get-started' ? 'Get started' : page === 'widget' ? 'Mobile widget' : page === 'kiosks' ? 'Kiosks' : page === 'costs' ? 'Costs' : page === 'usage' ? 'Usage' : page === 'fix-agent' ? 'GitHub Agent' : page === 'pull-requests' ? 'Pull requests' : page === 'agent-activity' ? 'Agent activity' : page === 'agent-workspace' ? (route.segments[0] === 'scratchpad' ? 'Scratchpad' : 'Agent workspace') : page === 'mcp' ? 'AI assistants (MCP)' : page === 'workspaces' ? 'Workspaces' : PAGES.find((p) => p.id === page)?.label ?? '';
   // Pages outside PAGES that sit in the "Connect" section, after Triggers.
   const connectExtras: [string, string][] = [['mcp', 'AI assistants (MCP)'], ['kiosks', 'Kiosks'], ['widget', 'Mobile widget']];
   // The agents' pages, in their own section before Connect: the development sessions people and assistants share, and

@@ -102,7 +102,7 @@ function Consent({ info, email, busy, error, onAnswer }: {
 
       <p className="mt-4 text-[12.5px] leading-relaxed text-muted">
         Only approve if you started connecting this assistant yourself, just now. It can do what you can do in {ws ? 'the projects of the workspaces you pick' : 'your projects'}: read
-        their data and change settings such as goals, dashboards and flags.
+        their data and change settings such as goals, dashboards and flags. It can also read and add to your private Scratchpad.
       </p>
 
       {ws && (

@@ -1,5 +1,6 @@
 import { Bot, CircleCheck, CircleDashed, CircleDot, Archive, GitPullRequest, Lightbulb, type LucideIcon } from 'lucide-react';
 import type { DevAuthor, DevContributor, DevItem, DevReference, DevSessionStatus } from '../../api/contract';
+import { SCRATCHPAD } from '../../api/contract';
 import { cn } from '../../lib/format';
 import { PAGES } from '../../lib/project';
 import { httpUrl } from '../../ui/ExternalUrl';
@@ -14,7 +15,9 @@ export const STATUS: Record<DevSessionStatus, { label: string; hint: string; ico
   archived: { label: 'Archived', hint: 'Put away', icon: Archive, color: 'text-faint' },
 };
 
-export const sessionHref = (pid: string, id?: string) => `#/p/${pid}/agent-workspace${id ? `/${id}` : ''}`;
+/** `pid`: a project's, or the Scratchpad's. */
+export const sessionPath = (pid: string, id?: string) => `${pid === SCRATCHPAD.id ? '/scratchpad' : `/p/${pid}/agent-workspace`}${id ? `/${id}` : ''}`;
+export const sessionHref = (pid: string, id?: string) => `#${sessionPath(pid, id)}`;
 
 const person = (email: string | null, me: string) => (email === me ? 'You' : email ?? 'Someone');
 /** "ChatGPT", or the person when they wrote it here themselves. */
@@ -50,7 +53,7 @@ export function RichText({ text, className }: { text: string; className?: string
 const PAGE_IDS = new Set(PAGES.map((p) => p.id));
 /** Where a reference leads: a page of this dashboard, GitHub or the web; null when it can't be opened. */
 export function referenceHref(pid: string, r: DevReference): { href: string; external: boolean } | null {
-  const own = (path: string) => ({ href: `#/p/${pid}/${path}`, external: false });
+  const own = (path: string) => (pid === SCRATCHPAD.id ? null : { href: `#/p/${pid}/${path}`, external: false });
   const github = (path: string) => (r.repo ? { href: `https://github.com/${r.repo}/${path}`, external: true } : null);
   const enc = (s: string) => s.split('/').map(encodeURIComponent).join('/');
   switch (r.kind) {

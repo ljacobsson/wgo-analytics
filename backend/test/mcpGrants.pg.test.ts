@@ -75,13 +75,13 @@ d('MCP approvals (PostgreSQL)', async () => {
     const res = await mcpFetch(
       new Request(MCP_URL, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'mcp-protocol-version': '2025-11-25', authorization: `Bearer ${email}` },
+        headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'mcp-protocol-version': '2025-11-25', authorization: `Bearer wgo_at_${email}` },
         body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }),
       }),
       {
         publicOrigin: ORIGIN,
         auth: {
-          verifier: { verifyAccessToken: async (token) => ({ token, clientId, scopes: [readScope(MCP_URL)], expiresAt: Math.floor(Date.now() / 1000) + 3600, resource: new URL(MCP_URL), extra: { email: token } }) },
+          verifier: { verifyAccessToken: async (token) => ({ token, clientId, scopes: [readScope(MCP_URL)], expiresAt: Math.floor(Date.now() / 1000) + 3600, resource: new URL(MCP_URL), extra: { email: token.replace(/^wgo_at_/, '') } }) },
           resolveEmail: async (info: AuthInfo) => String(info.extra?.email),
           resolveAccess: (info, e) => MG.resolveAccess(info.clientId, e),
           registration: { allow: async () => true, register: async () => 'x' },

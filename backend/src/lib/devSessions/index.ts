@@ -3,6 +3,7 @@ import type {
   DevAuthor, DevContributor, DevEvent, DevEventKind, DevItem, DevItemState, DevItemType, DevPullRequest, DevReference, DevSession, DevSessionCreateInput,
   DevSessionList, DevSessionStatus, DevSessionSummary, DevSessionTimeline, DevSessionUpdateInput, FixRun,
 } from '../../contract';
+import { SCRATCHPAD } from '../../contract';
 import { execute, query, transaction, type TxQuery } from '../db';
 import * as FX from '../fixes';
 import { HttpError } from '../http';
@@ -24,6 +25,10 @@ import { entries, LIMITS, pullRequestOf, stateOf, statusOf, text, type NewEntry 
  * - A session is private to the person who created it until they share it with the project. The functions here that take a
  *   session's id act on any session: whoever calls them for a person checks `requireAccess` first. The ones that look
  *   through sessions take the person's email and leave out what they can't see.
+ *
+ * - A session that belongs to no project is in its creator's Scratchpad. In the tables that's a project id of its own,
+ *   made from the person's email (`scratchpad`), so everything here works on it like on a project's sessions. That id
+ *   never leaves the server: the API and MCP say `scratchpad`, and the callers swap it for the signed-in person's own.
  *
  * Starting the GitHub Agent on a session is devSessions/runs.ts; nothing here does.
  */
@@ -68,6 +73,12 @@ const idFrom = (...parts: string[]) => {
   const h = createHash('sha256').update(JSON.stringify(parts)).digest('hex');
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`;
 };
+
+/** Where `email`'s sessions without a project are. A version 5 UUID, so it's never a project's (those are random, version 4). */
+export const scratchpad = (email: string): { id: string; name: string } => ({ id: idFrom('scratchpad', email.toLowerCase()), name: SCRATCHPAD.name });
+const inScratchpad = (r: Pick<SessionRow, 'project_id' | 'created_by'>) => r.project_id === scratchpad(r.created_by).id;
+/** The project id callers get to see. */
+const placeOf = (r: SessionRow) => (inScratchpad(r) ? SCRATCHPAD.id : r.project_id);
 
 // ---------------------------------------------------------------- changing a session
 
@@ -185,9 +196,12 @@ function setSummary(c: Change, author: DevAuthor, summary: string): void {
 function setShared(c: Change, author: DevAuthor, shared: boolean): void {
   if ((c.row.visibility === 'project') === shared) return;
   if (c.row.created_by !== author.email) throw new HttpError(403, 'Only the person who created a session can share it or make it private');
+  if (inScratchpad(c.row)) throw new HttpError(400, NOT_SHARED);
   c.event({ kind: 'edited', text: shared ? 'project' : 'private', data: { field: 'visibility' } });
   c.set({ visibility: shared ? 'project' : 'private' });
 }
+
+const NOT_SHARED = 'Sessions in the Scratchpad are always private. Move it to a project to share it';
 
 const sharedOf = (v: unknown): boolean | undefined => {
   if (v !== undefined && typeof v !== 'boolean') throw new HttpError(400, 'shared must be true or false');
@@ -202,6 +216,7 @@ export async function createSession(pid: string, author: DevAuthor, body: DevSes
   const status = body.status === undefined ? 'idea' : statusOf(body.status);
   const list = entries(body, !author.agent);
   const shared = sharedOf(body.shared) ?? false;
+  if (shared && pid === scratchpad(author.email ?? '').id) throw new HttpError(400, NOT_SHARED);
   const now = Date.now();
   const slot = Math.floor(now / REPEAT_MS);
   const [id, before] = [slot, slot - 1].map((s) => idFrom(pid, author.email ?? '', author.agent ?? '', title, idea, String(s)));
@@ -279,12 +294,56 @@ export async function deleteSession(pid: string, id: string): Promise<void> {
   if (!isUuid(id)) throw notFound();
   // the row first: nobody can add to it any more
   if (!(await execute('DELETE FROM dev_sessions WHERE project_id = $1 AND id = $2', [pid, id]))) throw notFound();
+  await deleteContents(pid, id);
+}
+
+async function deleteContents(pid: string, id: string): Promise<void> {
   await execute('DELETE FROM dev_session_items WHERE project_id = $1 AND session_id = $2', [pid, id]);
   // DSQL changes at most 3,000 rows (indexes included) per transaction
   for (let n = 500; n === 500;) {
     n = await execute(
       'DELETE FROM dev_session_events WHERE project_id = $1 AND session_id = $2 AND seq IN (SELECT seq FROM dev_session_events WHERE project_id = $1 AND session_id = $2 LIMIT 500)', [pid, id]);
   }
+}
+
+/**
+ * Moves a session from `email`'s Scratchpad to a project they're a member of (the caller checks that). It keeps its id
+ * and stays private. A project's id is part of every key, so the rows are copied: the timeline first, in batches (a
+ * DSQL transaction changes at most 3,000 rows) and invisible without the session's row, then the rest in one
+ * transaction. Asking again, also after a request that died halfway, finishes the move.
+ */
+export async function moveToProject(id: string, author: DevAuthor & { email: string }, to: { id: string; name: string }): Promise<void> {
+  if (!isUuid(id)) throw notFound();
+  const from = scratchpad(author.email).id;
+  const [start] = await query<{ seq: number }>('SELECT seq FROM dev_sessions WHERE project_id = $1 AND id = $2', [from, id]);
+  if (!start) {
+    await requireAccess(to.id, id, author.email); // moved before: only what was left behind still has to go
+    return deleteContents(from, id);
+  }
+  const EVENT = 'session_id, seq, kind, text, speaker, item_id, data, author, agent, dedupe_key, created_at';
+  const ITEM = 'session_id, id, seq, type, text, detail, state, for_agent, reference, created_by, created_agent, created_at, updated_by, updated_agent, updated_at';
+  const copyEvents = (after: number, until: number) => [
+    `INSERT INTO dev_session_events (project_id, ${EVENT}) SELECT $1::uuid, ${EVENT} FROM dev_session_events
+      WHERE project_id = $2 AND session_id = $3 AND seq > $4 AND seq <= $5 ON CONFLICT (project_id, session_id, seq) DO NOTHING`, [to.id, from, id, after, until]] as const;
+  for (let n = 0; n < start.seq; n += 500) {
+    const [sql, params] = copyEvents(n, Math.min(n + 500, start.seq));
+    await execute(sql, [...params]);
+  }
+  await transaction(async (q) => {
+    // nobody adds to it from here on; what they added since the copy goes along
+    const [row] = await q<SessionRow>('UPDATE dev_sessions SET seq = seq WHERE project_id = $1 AND id = $2 RETURNING *', [from, id]);
+    if (!row) return; // another request just moved it
+    const [sql, params] = copyEvents(start.seq, row.seq);
+    await q(sql, [...params]);
+    await q(`INSERT INTO dev_session_items (project_id, ${ITEM}) SELECT $1::uuid, ${ITEM} FROM dev_session_items WHERE project_id = $2 AND session_id = $3`, [to.id, from, id]);
+    const cols = Object.keys(row).filter((c) => c !== 'project_id').join(', ');
+    await q(`INSERT INTO dev_sessions (project_id, ${cols}) SELECT $1::uuid, ${cols} FROM dev_sessions WHERE project_id = $2 AND id = $3`, [to.id, from, id]);
+    const now = new Date();
+    await insertEvents(q, to.id, id, author, [{ seq: row.seq + 1, kind: 'edited', text: to.name, data: { field: 'project', previous: SCRATCHPAD.name } }], now);
+    await q('UPDATE dev_sessions SET seq = $3, updated_at = $4, updated_by = $5, updated_agent = $6 WHERE project_id = $1 AND id = $2', [to.id, id, row.seq + 1, now, author.email, author.agent]);
+    await q('DELETE FROM dev_sessions WHERE project_id = $1 AND id = $2', [from, id]);
+  });
+  await deleteContents(from, id);
 }
 
 // ---------------------------------------------------------------- reading
@@ -349,7 +408,7 @@ function toSummary(r: SessionRow, projectName: string, items: Light[], runs: Fix
   const prs = pullRequests(runs, items);
   const questions = items.filter((i) => i.type === 'question' && i.state === 'open' && !i.for_agent).length;
   return {
-    id: r.id, shared: r.visibility === 'project', projectId: r.project_id, projectName, title: r.title, status: r.status, preview: clip(r.summary ?? r.idea, 280),
+    id: r.id, shared: r.visibility === 'project', projectId: placeOf(r), projectName, title: r.title, status: r.status, preview: clip(r.summary ?? r.idea, 280),
     createdBy: { email: r.created_by, agent: r.created_agent }, createdAt: r.created_at.toISOString(), updatedAt: r.updated_at.toISOString(),
     lastAuthor: { email: r.updated_by, agent: r.updated_agent }, contributors: r.contributors ?? [],
     counts: { requirements: n('requirement', 'open', 'done'), requirementsDone: n('requirement', 'done'), decisions: n('decision', 'active'), openQuestions: n('question', 'open') },

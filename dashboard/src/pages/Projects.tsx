@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowRight, LogOut, Moon, Plus, Search, Sun } from 'lucide-react';
+import { ArrowRight, LogOut, Moon, NotebookPen, Plus, Search, Sun } from 'lucide-react';
 import type { Project, StatsResponse, Totals } from '../api/contract';
 import { usePreviousTotals, useSite, useSiteImage, useStats } from '../api/hooks';
 import { signOut } from '../auth/cognito';
@@ -147,6 +147,7 @@ export function ProjectsPage({ projects, email }: { projects: Project[]; email: 
               </label>
             )}
             <Segmented value={preset} onChange={(v) => setParams({ range: v === '24h' ? null : v })} options={RANGES.map((r) => ({ value: r, label: `Last ${r}` }))} />
+            <Button size="sm" onClick={() => navigate('/scratchpad')} className="h-8"><NotebookPen size={14} />Scratchpad</Button>
             {ws ? <Button size="sm" onClick={() => navigate('/welcome')} className="h-8"><Plus size={14} />New workspace</Button>
               : <Button variant="primary" size="sm" onClick={() => navigate('/new')} className="h-8"><Plus size={14} />New project</Button>}
           </div>

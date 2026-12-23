@@ -333,6 +333,8 @@ and everything that was done, so nothing has to be explained twice. Any assistan
 - **Private until you share it:** only you and your assistants see a new session. Share it with the project when you're ready.
 - **Several assistants at once** never overwrite each other, and the timeline keeps who added what.
 
+- **Scratchpad:** a private place for ideas that belong to no project. Move one to a project when it becomes real work.
+
 [docs/agent-workspace.md](docs/agent-workspace.md) has the setup, example workflows and how it works.
 
 ### Site review: an agent that reviews your website (opt-in)
@@ -943,7 +945,7 @@ Use the dashboard's host (the `McpUrl` stack output). The raw API Gateway URL ha
 - **Tokens.** The client exchanges the code at `/mcp/token`. A code works once, within a minute, and only for its client, redirect URI and PKCE challenge. Access tokens last an hour. Refresh tokens last 30 days from their last use and are replaced on every use. A replaced one still works for a minute, for parallel sessions. After that, using it again ends the whole connection. WGO stores only SHA-256 hashes of codes and tokens. `/mcp/revoke` gives tokens up (RFC 7009).
 - **Every request.** The token must be bound to the MCP URL (RFC 8707), and its user must have approved its client. The user is looked up in Cognito, so a disabled or deleted account stops working within five minutes. The email allowlist applies here too. Otherwise `/mcp` answers `401`, and the client signs in again through the consent page.
 
-**Assistants connected before WGO issued the tokens** have tokens from Cognito. Those keep working until they run out. The assistant may then ask you to approve it again. The stack keeps the Cognito resource server and registration for them.
+**Assistants connected before WGO issued the tokens** have tokens from Cognito. Those keep working until they run out, if you approved the assistant. The assistant may then ask you to approve it again. If you never approved it, `/mcp` answers `403`: remove WGO from the assistant and add it again. Signing in again from the assistant doesn't help, because it may still go to Cognito, past the consent page. The stack keeps the Cognito resource server and registration for them.
 
 **Turning it off and disconnecting.**
 - **For the whole install:** the switch on the **AI assistants (MCP)** page turns registration off and cuts every assistant off at once.

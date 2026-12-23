@@ -516,6 +516,67 @@ d('development sessions (PostgreSQL)', async () => {
     expect(await n(new Date().toISOString())).toBe(0);
   });
 
+  it('keeps thoughts without a project in a private Scratchpad, and moves one to a project', async () => {
+    const url = '/api/projects/scratchpad/dev-sessions';
+    const made = (await chatgpt('create_development_session', { projectId: 'scratchpad', title: 'Slow software', idea: 'A newsletter', questions: [{ text: 'Who first?' }], requirements: [{ text: 'Four issues a year' }] })).json;
+    const sid = made.sessionId as string;
+    expect(made).toMatchObject({ project: 'Scratchpad', projectId: 'scratchpad', visibleTo: 'only the user', url: `https://wgo.example.com/#/scratchpad/${sid}` });
+    // found without saying where, by any of the person's assistants, and in the dashboard; not among the project's
+    expect((await claude('get_development_session', { query: 'newsletter' })).json).toMatchObject({ sessionId: sid, projectId: 'scratchpad' });
+    expect((await claude('get_development_session_updates', { since: '1h' })).json.sessions.map((s: { sessionId: string }) => s.sessionId)).toContain(sid);
+    expect((await call('GET', url)).body.sessions.map((s: { id: string }) => s.id)).toEqual([sid]);
+    expect((await call('GET', '/api/dev-sessions', undefined, { q: 'newsletter' })).body.sessions[0]).toMatchObject({ id: sid, projectId: 'scratchpad', projectName: 'Scratchpad' });
+    expect((await call('GET', `/api/projects/${pid}/dev-sessions`, undefined, { q: 'newsletter' })).body.sessions).toEqual([]);
+    // nobody else's: everyone's `scratchpad` is their own, and its internal id is no project
+    expect((await call('GET', url, undefined, undefined, MATE)).body.sessions).toEqual([]);
+    for (const [m, path] of [['GET', ''], ['PATCH', ''], ['DELETE', ''], ['GET', '/timeline'], ['POST', '/dispatch'], ['POST', '/move']] as const) {
+      expect((await call(m, `${url}/${sid}${path}`, m === 'GET' ? undefined : { projectId: pid }, undefined, MATE)).status, `${m} ${path}`).toBe(404);
+    }
+    expect((await claude('get_development_session', { sessionId: sid }, MATE)).isError).toBe(true);
+    const inner = DEV.scratchpad(LARS).id;
+    for (const who of [LARS, MATE]) expect((await call('GET', `/api/projects/${inner}/dev-sessions`, undefined, undefined, who)).status).toBe(404);
+    // no sharing and no agent there
+    expect((await call('PATCH', `${url}/${sid}`, { shared: true })).status).toBe(400);
+    expect((await call('POST', url, { title: 'x', idea: 'y', shared: true })).status).toBe(400);
+    expect((await call('POST', `${url}/${sid}/dispatch`, {})).status).toBe(409);
+    expect((await chatgpt('dispatch_development_session', { sessionId: sid })).text).toContain('Move it to a project first');
+    expect(invoked).toEqual([]);
+
+    // more entries than one batch copies
+    for (let i = 0; i < 6; i++) await call('PATCH', `${url}/${sid}`, { messages: Array.from({ length: 100 }, (_, n) => ({ text: `note ${i}-${n}` })) });
+    const before = (await call('GET', `${url}/${sid}`)).body as DevSession;
+    expect((await call('POST', `${url}/${sid}/move`, { projectId: other })).status).toBe(404); // not a project of theirs
+    expect((await claude('update_development_session', { sessionId: sid, moveToProject: other })).isError).toBe(true);
+    const moved = (await claude('update_development_session', { sessionId: sid, moveToProject: pid, messages: [{ text: 'It is about the shop after all' }] })).json;
+    expect(moved).toMatchObject({ sessionId: sid, projectId: pid, project: 'Shop', visibleTo: 'only the user', added: 1 });
+    const after = await session(sid);
+    expect(after).toMatchObject({ title: 'Slow software', idea: 'A newsletter', shared: false, createdBy: { email: LARS, agent: 'ChatGPT' }, lastSeq: before.lastSeq + 2 });
+    expect(after.items).toEqual(before.items);
+    const seqs: number[] = [];
+    for (let b: number | null = null; ;) { const t: DevSessionTimeline = await timeline(sid, b ? { before: String(b) } : {}); seqs.unshift(...t.events.map((e) => e.seq)); if (!(b = t.before)) break; }
+    expect(seqs).toEqual(Array.from({ length: after.lastSeq }, (_, i) => i + 1));
+    for (const t of ['dev_session_events', 'dev_session_items']) expect(await query(`SELECT 1 FROM ${t} WHERE project_id = $1 AND session_id = $2`, [inner, sid])).toEqual([]);
+    expect((await call('GET', `${url}/${sid}`)).status).toBe(404);
+    expect((await call('GET', `/api/projects/${pid}/dev-sessions/${sid}`, undefined, undefined, MATE)).status).toBe(404); // still private
+    // a retried move changes nothing, and one can't go on to another project
+    expect((await call('POST', `${url}/${sid}/move`, { projectId: pid })).body).toMatchObject({ id: sid, lastSeq: after.lastSeq });
+    expect((await claude('update_development_session', { sessionId: sid, moveToProject: 'scratchpad' })).isError).toBe(true);
+    expect((await call('DELETE', `/api/projects/${pid}/dev-sessions/${sid}`)).status).toBe(200);
+  });
+
+  it('works without any project, and takes what has no clear project', async () => {
+    const NEW = 'new@example.com';
+    const s = (await chatgpt('create_development_session', { title: 'First thought', idea: 'No project yet' }, NEW)).json;
+    expect(s).toMatchObject({ projectId: 'scratchpad' });
+    expect((await claude('get_development_session', {}, NEW)).json.sessionId).toBe(s.sessionId);
+    const add = await call('PATCH', `/api/projects/scratchpad/dev-sessions/${s.sessionId}`, { messages: [{ text: 'while it moves' }] }, undefined, NEW);
+    expect(add.status).toBe(200);
+    for (const name of ['One', 'Two']) await call('POST', '/api/projects', { name }, undefined, NEW);
+    const unclear = (await chatgpt('create_development_session', { title: 'Which one?', idea: 'Not said' }, NEW)).json;
+    expect(unclear).toMatchObject({ projectId: 'scratchpad', next: expect.stringContaining('no project was given') });
+    expect((await call('DELETE', `/api/projects/scratchpad/dev-sessions/${unclear.sessionId}`, undefined, undefined, NEW)).status).toBe(200);
+  });
+
   it('lets only owners delete, with everything in it, and goes with its project', async () => {
     await call('PATCH', `/api/projects/${pid}/dev-sessions/${id}`, { shared: true });
     expect((await call('DELETE', `/api/projects/${pid}/dev-sessions/${id}`, undefined, undefined, MATE)).status).toBe(403);

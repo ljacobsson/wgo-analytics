@@ -5109,6 +5109,10 @@ export interface ExperimentResults {
 // DELETE /api/projects/{pid}/dev-sessions/{id}                             -> { ok: true }  (a shared one: project owners; a private one: its creator; the whole history goes)
 // GET    /api/projects/{pid}/dev-sessions/{id}/timeline?before&after&kind&limit -> DevSessionTimeline
 // POST   /api/projects/{pid}/dev-sessions/{id}/dispatch  DevSessionDispatchInput -> DevSessionDispatchResult
+// The Scratchpad holds a person's sessions that belong to no project: always private, never dispatched. It takes the
+// place of a project ({pid} = scratchpad) in the paths above, and /api/dev-sessions includes it. Its sessions can move:
+// POST   /api/projects/scratchpad/dev-sessions/{id}/move  {projectId}      -> DevSession  (in that project, private as before, same id)
+export const SCRATCHPAD = { id: 'scratchpad', name: 'Scratchpad' } as const;
 export const DEV_SESSION_STATUSES = ['idea', 'ready', 'in_progress', 'in_review', 'done', 'archived'] as const;
 export type DevSessionStatus = (typeof DEV_SESSION_STATUSES)[number];
 export const DEV_ITEM_TYPES = ['requirement', 'decision', 'option', 'question', 'reference'] as const;
@@ -5163,7 +5167,7 @@ export interface DevPullRequest { url: string; number: number; repo: string; sta
 export interface DevSessionSummary {
   id: string;
   shared: boolean; // false (how it starts): only the person who created it sees it, through any of their assistants; true: every project member
-  projectId: string;
+  projectId: string; // SCRATCHPAD.id when it belongs to no project
   projectName: string;
   title: string;
   status: DevSessionStatus;

@@ -67,6 +67,7 @@ export function Onboarding({ first, onBack, project, setProject, onDone, workspa
               <input autoFocus className="field !py-2.5 text-[14px]" placeholder="e.g. Acme storefront" value={name} onChange={(e) => setName(e.target.value)} />
               <Button variant="primary" className="!px-5" disabled={!name.trim() || create.isPending}>{create.isPending ? 'Creating…' : 'Create project'}</Button>
             </form>
+            {first && <p className="mt-6 text-[13px] text-muted">No site yet? <a className="text-accent hover:underline" href="#/scratchpad">Open your Scratchpad</a> to keep ideas that don’t belong to a project.</p>}
             {create.isError && <p className="mt-3 text-[13px] text-bad">{(create.error as Error).message}</p>}
             </>}
           </div>

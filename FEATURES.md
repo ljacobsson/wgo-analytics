@@ -188,6 +188,8 @@ and add to.
   and adds to the same one when you send feedback. Nothing changes your code until you ask.
 - 📊 Link the evidence: the errors, recordings and funnel numbers that started the idea.
 - 🔒 Sessions are private to you until you share them with the project.
+- 📝 Ideas that belong to no project go in your private Scratchpad: "put this in my scratchpad". Move one to a project
+  when it becomes real work.
 - 👀 The Agent workspace page shows what each person and assistant added, what waits for your answer and which pull
   requests are open.
 

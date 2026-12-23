@@ -28,6 +28,7 @@ import * as AIAF from '../lib/aiSearch/autofill';
 import * as AICC from '../lib/aiSearch/competitorCrawl';
 import * as GH from '../lib/github';
 import * as CTX from '../lib/companyContext';
+import { SCRATCHPAD } from '../contract';
 import * as DEV from '../lib/devSessions';
 import { dispatchSession } from '../lib/devSessions/runs';
 import * as DB from '../lib/dashboards';
@@ -258,10 +259,10 @@ async function route(method: string, parts: string[], q: Q, email: string, event
     if (own && !projects.some((p) => p.id === own)) throw new HttpError(404, 'Project not found');
     return C.getCosts(own);
   }
-  // development sessions of every project the caller can open (the Agent workspace's "All projects")
+  // development sessions of every project the caller can open and their Scratchpad (the Agent workspace's "Everything")
   if (resource === 'dev-sessions' && !pid && method === 'GET') {
     const projects = await P.listProjects(email);
-    return DEV.listSessions(q.project ? projects.filter((p) => p.id === q.project) : projects, email, devQuery(q));
+    return DEV.listSessions(q.project ? projects.filter((p) => p.id === q.project) : [...projects, DEV.scratchpad(email)], email, devQuery(q));
   }
   if (resource !== 'projects') throw new HttpError(404, 'Not found');
 
@@ -668,10 +669,18 @@ async function route(method: string, parts: string[], q: Q, email: string, event
   // Agent workspace (lib/devSessions/): a private development session is its creator's alone; a shared one any member
   // reads, adds to and dispatches, and project owners delete
   if (sub === 'dev-sessions') {
-    const project = await P.getProject(email, pid); // authorization: caller must be a member
+    // authorization: caller must be a member; `scratchpad` is always the caller's own
+    const own = parts[2] === SCRATCHPAD.id;
+    const project = own ? { ...DEV.scratchpad(email), role: 'owner' } : await P.getProject(email, parts[2]);
+    const pid = project.id;
     const [id, action] = rest;
     const me = { email, agent: null };
     if (!id && method === 'GET') return DEV.listSessions([project], email, devQuery(q));
+    if (own && id && action === 'move' && method === 'POST') { // before the access check: asking again finishes a move
+      const to = await P.getProject(email, String(jsonBody<{ projectId?: unknown }>(event).projectId ?? ''));
+      await DEV.moveToProject(id, me, to);
+      return DEV.getSession(to.id, to.name, id);
+    }
     if (!id && method === 'POST') {
       const made = await DEV.createSession(pid, me, jsonBody(event));
       return DEV.getSession(pid, project.name, made.id);

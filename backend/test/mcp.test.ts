@@ -23,12 +23,12 @@ const reg = { allow: true, registered: [] as unknown[] };
 const tok = { calls: [] as unknown[], ok: true };
 const issued = () => (tok.ok ? { accessToken: 'wgo_at_1', refreshToken: 'wgo_rt_1', expiresIn: 3600 } : null);
 
-/** Fake tokens: `aud|scope1,scope2|username`, or `bad` for a signature failure. */
+/** Fake tokens: `aud|scope1,scope2|username` (from Cognito; WGO's own start with `wgo_at_`), or `bad` for a signature failure. */
 const auth: McpAuthConfig = {
   verifier: {
     async verifyAccessToken(token) {
       if (token === 'bad') throw new OAuthError(OAuthErrorCode.InvalidToken, 'Invalid signature');
-      const [aud, scope, username] = token.split('|');
+      const [aud, scope, username] = token.replace(/^wgo_at_/, '').split('|');
       return {
         token, clientId: 'dcr-client', scopes: scope.split(','), expiresAt: Math.floor(Date.now() / 1000) + 3600,
         resource: aud ? new URL(aud) : undefined, extra: { username },
@@ -271,11 +271,18 @@ describe('MCP bearer auth', () => {
   });
 
   it('answers 401 invalid_token when the person never approved the client, so it signs in again through the consent page', async () => {
-    const res = await listTools(`${RESOURCE}|${SCOPE}|bob`);
+    const res = await listTools(`wgo_at_${RESOURCE}|${SCOPE}|bob`);
     expect(res.status).toBe(401);
     const challenge = res.headers.get('www-authenticate')!;
     expect(challenge).toContain('invalid_token');
     expect(challenge).toContain(`resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource/mcp"`);
+  });
+
+  it('answers 403 without a challenge to an unapproved client with a Cognito token, which would sign in at Cognito forever', async () => {
+    const res = await listTools(`${RESOURCE}|${SCOPE}|bob`);
+    expect(res.status).toBe(403);
+    expect(res.headers.get('www-authenticate')).toBeNull();
+    expect((await res.json()).error).toContain('add it again');
   });
 
   it('enforces the email-domain allowlist', async () => {

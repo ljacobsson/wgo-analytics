@@ -195,6 +195,15 @@ export function handleApi(method: string, url: URL, body: unknown, email: string
     }
   }
   if (parts[0] === 'dev-sessions') return DEVS.allDevSessions(db.projects, url, email);
+  if (parts[0] === 'projects' && parts[1] === 'scratchpad' && parts[2] === 'dev-sessions') {
+    try {
+      if (parts[4] === 'move') return DEVS.moveDevSession(parts[3], db.projects.find((p) => p.id === (body as { projectId: string }).projectId), email);
+      return DEVS.devSessionsApi(method, DEVS.mockPad, parts.slice(3), url, body, email);
+    } catch (e) {
+      if (e instanceof DEVS.DevMockError) throw new MockHttpError(e.status, e.message);
+      throw e;
+    }
+  }
   if (parts[0] === 'destinations') return destinationsApi(db, null, email, method, parts[1], parts[2], body);
   if (parts[0] === 'fix-agent') {
     try {

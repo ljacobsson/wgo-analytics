@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from './client';
 import type { DevSession, DevSessionCreateInput, DevSessionDispatchInput, DevSessionDispatchResult, DevSessionList, DevSessionTimeline, DevSessionUpdateInput } from './contract';
+import { SCRATCHPAD } from './contract';
 
 // ---------- Agent workspace: development sessions ----------
 const base = (pid: string) => `/api/projects/${pid}/dev-sessions`;
@@ -9,7 +10,7 @@ const root = (pid: string) => ['dev-sessions', pid] as const;
 
 export interface DevSessionFilters { q?: string; status?: string; agent?: string; attention?: boolean; since?: string; all?: boolean }
 
-/** Sessions, in pages; `all`: of every project. Assistants add to them from outside, so it looks again now and then. */
+/** Sessions, in pages; `all`: of every project and the Scratchpad. Assistants add to them from outside, so it looks again now and then. */
 export const useDevSessions = (pid: string, f: DevSessionFilters) =>
   useInfiniteQuery({
     queryKey: [...root(pid), 'list', f] as const,
@@ -64,6 +65,17 @@ export function useDeleteDevSession(pid: string) {
   return useMutation({
     mutationFn: (id: string) => api<{ ok: true }>(`${base(pid)}/${id}`, { method: 'DELETE' }),
     onSuccess: () => void qc.invalidateQueries({ queryKey: [...root(pid), 'list'] }),
+  });
+}
+/** From the Scratchpad to a project: the same session, under that project from then on. */
+export function useMoveDevSession(id: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (projectId: string) => api<DevSession>(`${base(SCRATCHPAD.id)}/${id}/move`, { method: 'POST', body: { projectId } }),
+    onSuccess: (s) => {
+      qc.setQueryData([...root(s.projectId), 'one', s.id], s);
+      for (const pid of [SCRATCHPAD.id, s.projectId]) void qc.invalidateQueries({ queryKey: [...root(pid), 'list'] });
+    },
   });
 }
 export function useDispatchDevSession(pid: string, id: string) {

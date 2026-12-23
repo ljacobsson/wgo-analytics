@@ -26,7 +26,8 @@ import { buildMcpServer } from './tools';
  *
  * On every request the token must be bound to this server's URL (RFC 8707, the token's resource) with the read scope,
  * and its user must have approved its client (resolveAccess). Otherwise the client gets 401 and signs in again. Tokens
- * Cognito issued, before WGO did, are accepted on the same terms until they run out.
+ * Cognito issued, before WGO did, are accepted on the same terms until they run out, but get 403 when their client isn't
+ * approved: signing in again at Cognito can't change that.
  */
 
 export const MCP_PATH = '/mcp';
@@ -74,6 +75,9 @@ export interface McpFetchOptions {
   /** The caller's IP address, for rate-limiting registrations. */
   clientIp?: string;
 }
+
+/** What a client from before WGO issued the tokens is told when nobody approved it. */
+export const OLD_CONNECTION = 'This connection to WGO is from an older version and is not approved. Remove WGO from your assistant and add it again, then approve it in WGO. With the wgo command line, run wgo login';
 
 /** The OAuth scope: `<resource URL>/read`. */
 export const readScope = (resourceUrl: string) => `${resourceUrl}/read`;
@@ -291,9 +295,12 @@ export async function mcpFetch(request: Request, opts: McpFetchOptions): Promise
     const email = await auth.resolveEmail(authInfo);
     if (!email) return bearerAuthChallengeResponse(new OAuthError(OAuthErrorCode.InvalidToken, 'Unknown or disabled user'), bearer);
     if (!emailAllowed(email)) return jsonResponse(403, { error: allowlistMessage() });
-    // not approved on the consent page (an approval that was revoked, or a Cognito token from a sign-in that skipped
-    // the page): invalid_token makes the client sign in again, through the consent page
     const access = await auth.resolveAccess(authInfo, email);
+    // A Cognito token without an approval: its client keeps signing in at Cognito's endpoints, which it saved before WGO
+    // issued the tokens. That never opens the consent page, so a 401 would make it sign in over and over. A 403 without
+    // a challenge ends that and says what helps
+    if (!access && !isOwnToken(authInfo.token)) return jsonResponse(403, { error: OLD_CONNECTION });
+    // an approval that was revoked: invalid_token makes the client sign in again, through the consent page
     if (!access) return bearerAuthChallengeResponse(new OAuthError(OAuthErrorCode.InvalidToken, 'This assistant is not approved: sign in again to approve it'), bearer);
     // through CloudFront, the public origin is the dashboard's: tools link to its pages
     // and it also serves the SDK and ingest (the IngestUrl and SdkUrl stack outputs)

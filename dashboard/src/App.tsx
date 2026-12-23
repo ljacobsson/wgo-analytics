@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import type { Project } from './api/contract';
 import { useQueryClient } from '@tanstack/react-query';
 import { useAuth } from './auth/cognito';
@@ -51,7 +51,7 @@ import { UsagePage } from './pages/Usage';
 import { GithubAgentPage } from './pages/FixAgentAdmin';
 import { PullRequestsPage } from './pages/PullRequests';
 import { AgentActivityPage } from './pages/AgentActivity';
-import { AgentWorkspacePage } from './pages/AgentWorkspace';
+import { AgentWorkspacePage, ScratchpadAlone, ScratchpadPage } from './pages/AgentWorkspace';
 import { McpPage } from './pages/Mcp';
 import { GetStartedPage } from './pages/GetStarted';
 import { OtelDocs } from './docs/OtelDocs';
@@ -74,12 +74,16 @@ function Authed({ email }: { email: string }) {
   const [created, setCreated] = useState<Project | null>(null);
   const [seg0, pid, page = 'overview', sub] = route.segments;
   const projects = me.data?.projects ?? [];
-  const project = projects.find((p) => p.id === pid);
+  // the Scratchpad (#/scratchpad[/{session}]) belongs to no project: it keeps the menu of the last one opened
+  const pad = seg0 === 'scratchpad';
+  const lastPid = useRef<string>(undefined);
+  if (seg0 === 'p' && pid) lastPid.current = pid;
+  const project = pad ? projects.find((p) => p.id === lastPid.current) ?? projects[0] : projects.find((p) => p.id === pid);
 
   useEffect(() => {
     if (!me.data) return;
     if (seg0 === 'new' || created || !projects.length) return;
-    if (seg0 === 'projects' || seg0 === 'w' || seg0 === 'welcome' || seg0 === 'connect') return;
+    if (seg0 === 'projects' || seg0 === 'w' || seg0 === 'welcome' || seg0 === 'connect' || pad) return;
     // with several projects, land on the overview of all of them; with one, go straight in
     if (seg0 !== 'p' || !project) navigate(projects.length > 1 ? '/projects' : `/p/${projects[0].id}/overview`, true);
   }, [me.data, seg0, pid, project]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -88,12 +92,13 @@ function Authed({ email }: { email: string }) {
   if (seg0 === 'connect') return <ConnectPage query={route.params.toString()} email={email} />;
   if (me.isLoading) return <div className="bg-atmos h-full p-8"><Skeleton className="h-10 w-60" /><Skeleton className="mt-6 h-64" /></div>;
   if (me.isError) return <div className="bg-atmos h-full grid place-items-center"><ErrorState error={me.error} retry={() => me.refetch()} /></div>;
+  if (pad && !project) return <ScratchpadAlone sub={pid} email={email} />;
   // Workspaces mode: a workspace's settings, and someone without one creates one or joins one they're invited to
   if (workspacesMode()) {
     if (seg0 === 'w' && pid) return <WorkspacePage wid={pid} tab={page === 'overview' ? undefined : page} email={email} />;
     if (seg0 === 'welcome' || (!me.data?.workspaces?.length && !projects.length)) return <WelcomePage email={email} />;
   }
-  if (!projects.length || seg0 === 'new' || created) {
+  if (!projects.length || seg0 === 'new' || (created && !pad)) {
     return <Onboarding first={!projects.length} project={created} workspaceId={route.params.get('w')} setProject={setCreated} onBack={() => navigate(`/p/${projects[0].id}/overview`)}
       // a new signup's first project opens on Get started: what to set up next
       onDone={(p) => { setCreated(null); navigate(`/p/${p.id}/${projects.some((x) => x.id !== p.id) ? 'overview' : 'get-started'}`); }} />;
@@ -101,7 +106,7 @@ function Authed({ email }: { email: string }) {
   if (seg0 === 'projects') return <ProjectsPage projects={projects} email={email} />;
   if (!project) return null;
 
-  const body = (() => {
+  const body = pad ? <ScratchpadPage sub={pid} home={project} projects={projects} email={email} /> : (() => {
     switch (page) {
       case 'dashboards': return sub ? <DashboardPage id={sub} /> : <DashboardsPage />;
       case 'summaries': return <SummariesRoute sub={sub ?? null} />;
@@ -153,7 +158,7 @@ function Authed({ email }: { email: string }) {
   return (
     <ProjectCtx.Provider value={{ project, projects, email }}>
       <LiveProvider pid={project.id}>
-        <Shell page={page}><div key={project.id}>{body}</div></Shell>
+        <Shell page={pad ? 'agent-workspace' : page}><div key={project.id}>{body}</div></Shell>
       </LiveProvider>
     </ProjectCtx.Provider>
   );

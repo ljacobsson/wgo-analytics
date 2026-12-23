@@ -37,7 +37,7 @@ const atLeast = (r: WorkspaceRole, min: WorkspaceRole) => ['member', 'admin', 'o
 export const workspaceHref = (wid: string, tab?: string) => `/w/${wid}${tab && tab !== 'general' ? `/${tab}` : ''}`;
 
 /** The pages around the menu-less workspace screens: logo, theme, who's signed in. */
-function Frame({ email, back, children }: { email: string; back?: ReactNode; children: ReactNode }) {
+export function Frame({ email, back, children }: { email: string; back?: ReactNode; children: ReactNode }) {
   const [theme, toggleTheme] = useTheme();
   return (
     <div className="bg-atmos h-full overflow-y-auto">
@@ -108,6 +108,7 @@ export function WelcomePage({ email }: { email: string }) {
           </p>
         </div>
         <InvitesCard invites={invites} />
+        {!another && <p className="text-[13px] text-muted">Only want to keep some ideas for now? <a className="text-accent hover:underline" href="#/scratchpad">Open your Scratchpad</a>, it needs no workspace.</p>}
         <Card>
           <CardHeader title="Create a workspace" sub="You become its owner." />
           <form className="space-y-3 px-4 pb-4" onSubmit={(e) => { e.preventDefault(); if (ready) create.mutate({ name: name.trim(), acceptTerms: !!terms && agreed }, { onSuccess: () => navigate('/new', true) }); }}>

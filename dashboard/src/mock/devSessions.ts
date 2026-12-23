@@ -2,7 +2,7 @@ import type {
   DevAuthor, DevContribution, DevEvent, DevEventKind, DevItem, DevItemState, DevItemType, DevPullRequest, DevSession, DevSessionCreateInput, DevSessionDispatchInput, DevSessionDispatchResult,
   DevSessionList, DevSessionStatus, DevSessionSummary, DevSessionTimeline, DevSessionUpdateInput, FixRun, Project,
 } from '../api/contract';
-import { DEV_ITEM_STATES } from '../api/contract';
+import { DEV_ITEM_STATES, SCRATCHPAD } from '../api/contract';
 import * as FIX from './fixes';
 
 /**
@@ -21,7 +21,8 @@ function load(pid: string, email: string): Stored[] {
     const v = JSON.parse(localStorage.getItem(`${KEY}:${pid}`) ?? 'null') as Stored[] | null;
     if (v) return v;
   } catch { /* fall through */ }
-  const all = pid === 'prj_demo' && !new URLSearchParams(location.search).has('mock_nosessions') ? seed(email) : [];
+  const empty = new URLSearchParams(location.search).has('mock_nosessions');
+  const all = empty ? [] : pid === 'prj_demo' ? seed(email) : pid === SCRATCHPAD.id ? seedPad(email) : [];
   save(pid, all);
   return all;
 }
@@ -111,6 +112,16 @@ function seed(email: string): Stored[] {
   return [range, onboarding, footer, done];
 }
 
+function seedPad(email: string): Stored[] {
+  const at = new Date(Date.now() - 30 * 3600e3).toISOString();
+  const gpt: DevAuthor = { email, agent: 'ChatGPT' };
+  const s = create(gpt, 'A newsletter about slow software', 'Tools that do one thing for twenty years. Interview the people who still maintain them.', at);
+  contribute(s, gpt, { messages: [{ speaker: 'user', text: 'Four issues a year, no more. It should feel like getting a letter.' }], questions: [{ text: 'Who would be the first interview?' }] }, at);
+  return [s];
+}
+
+export const mockPad = { id: SCRATCHPAD.id, name: SCRATCHPAD.name } as Project;
+
 /** The GitHub Agent's finished runs, as the server writes them to the timeline. */
 function sync(pid: string, s: Stored): FixRun[] {
   const runs = FIX.sessionRuns(pid, s.id);
@@ -166,8 +177,18 @@ function filter(list: DevSessionSummary[], stored: Stored[], url: URL): DevSessi
 }
 
 export function allDevSessions(projects: Project[], url: URL, email: string): DevSessionList {
-  const all = projects.map((p) => ({ p, list: load(p.id, email) }));
+  const all = [...projects, mockPad].map((p) => ({ p, list: load(p.id, email) }));
   return filter(all.flatMap(({ p, list }) => list.map((s) => brief(p, s))), all.flatMap((x) => x.list), url);
+}
+
+/** From the Scratchpad to a project. */
+export function moveDevSession(id: string, to: Project | undefined, email: string): DevSession {
+  const pad = load(SCRATCHPAD.id, email), s = pad.find((x) => x.id === id);
+  if (!s || !to) throw new DevMockError(404, s ? 'Project not found' : 'Development session not found');
+  push(s, { email, agent: null }, 'edited', to.name, new Date().toISOString(), { data: { field: 'project', previous: SCRATCHPAD.name } });
+  save(to.id, [s, ...load(to.id, email)]);
+  save(SCRATCHPAD.id, pad.filter((x) => x !== s));
+  return full(to, s);
 }
 
 export function devSessionsApi(method: string, p: Project, [id, action]: string[], url: URL, body: unknown, email: string): unknown {

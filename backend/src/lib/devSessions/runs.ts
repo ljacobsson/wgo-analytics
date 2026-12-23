@@ -3,7 +3,7 @@ import type { DevAuthor, DevReference, DevSessionDispatchInput, DevSessionDispat
 import { query } from '../db';
 import * as FX from '../fixes';
 import { HttpError } from '../http';
-import { fingerprintOf, GITHUB_AGENT, mutate, sessionRow, type Change } from './index';
+import { fingerprintOf, GITHUB_AGENT, mutate, scratchpad, sessionRow, type Change } from './index';
 import { LIMITS, pullRequestOf, text } from './input';
 
 /**
@@ -112,6 +112,7 @@ async function pickRepo(pid: string, id: string, asked: string | undefined, runs
 export async function dispatchSession(pid: string, id: string, author: DevAuthor, input: DevSessionDispatchInput): Promise<DevSessionDispatchResult> {
   const instructions = input.instructions?.trim() ? text(input.instructions, LIMITS.instructions, 'instructions') : null;
   const row = await sessionRow(pid, id);
+  if (pid === scratchpad(row.created_by).id) throw new HttpError(409, 'This session is in the Scratchpad, which has no repository. Move it to a project first, then send it to the GitHub Agent');
   if (row.status === 'archived') throw new HttpError(409, 'This session is archived. Change its status before dispatching it');
   const runs = await FX.runsOf(pid, [fingerprintOf(id)]);
   const repo = await pickRepo(pid, id, input.repo || undefined, runs);

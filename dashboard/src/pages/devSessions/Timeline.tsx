@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import {
-  ArrowRight, Bot, CircleHelp, CircleCheck, FileText, GitCommitVertical, GitMerge, GitPullRequest, GitPullRequestClosed, Lightbulb, Link2, ListChecks, Lock, Pencil, Play, Scale, SendHorizontal, Sparkles, Users, type LucideIcon,
+  ArrowRight, Bot, CircleHelp, CircleCheck, FileText, FolderInput, GitCommitVertical, GitMerge, GitPullRequest, GitPullRequestClosed, Lightbulb, Link2, ListChecks, Lock, Pencil, Play, Scale, SendHorizontal, Sparkles, Users, type LucideIcon,
 } from 'lucide-react';
 import type { DevEvent, DevReferenceInput, DevSession, DevSessionStatus, DevSessionUpdateInput } from '../../api/contract';
 import { useDevTimeline, useUpdateDevSession } from '../../api/devSessions';
@@ -42,6 +42,7 @@ function describe(e: DevEvent): { icon: LucideIcon; verb: string; color?: string
     case 'summary': return { icon: FileText, verb: 'rewrote the summary', quiet: true };
     case 'edited':
       if (d?.field === 'visibility') return { icon: e.text === 'project' ? Users : Lock, verb: e.text === 'project' ? 'shared it with the project' : 'made it private' };
+      if (d?.field === 'project') return { icon: FolderInput, verb: `moved it from the Scratchpad to ${e.text}` };
       return { icon: Pencil, verb: `changed the ${d?.field === 'idea' ? 'idea' : 'title'}`, quiet: d?.field === 'idea' };
     case 'status': return { icon: ArrowRight, verb: `moved it from ${statusName(d?.from)} to ${statusName(d?.to)}` };
     case 'dispatch': return { icon: Play, verb: 'sent it to the GitHub Agent', color: 'text-accent' };
@@ -90,7 +91,7 @@ function Entry({ e }: { e: DevEvent }) {
   const x = describe(e);
   const Icon = x.icon;
   const note = e.data?.note;
-  const text = e.kind === 'status' || e.data?.field === 'visibility' || (e.kind === 'dispatch' && e.text === 'Dispatched to the GitHub Agent') || (e.kind === 'created') ? '' : e.text;
+  const text = e.kind === 'status' || e.data?.field === 'visibility' || e.data?.field === 'project' || (e.kind === 'dispatch' && e.text === 'Dispatched to the GitHub Agent') || (e.kind === 'created') ? '' : e.text;
   const detail = e.kind === 'created' ? '' : e.data?.detail;
   return (
     <li className="flex gap-3 py-1.5">

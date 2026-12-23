@@ -7,6 +7,7 @@ Each piece of work is a **development session**: every assistant connected to WG
 (under **Agents** in the menu).
 
 - [What a session holds](#what-a-session-holds)
+- [Scratchpad: thoughts without a project](#scratchpad-thoughts-without-a-project)
 - [Set it up](#set-it-up)
 - [Example workflows](#example-workflows)
 - [MCP tools](#mcp-tools)
@@ -33,6 +34,17 @@ add to it and dispatch it. Only you, who created it, can share it or make it pri
 
 A session's status is one of idea, ready, in progress, in review, done or archived. You and your assistants can set
 it, and it also follows the GitHub Agent's runs and the pull requests.
+
+## Scratchpad: thoughts without a project
+
+Not every idea is about a site or app you track. Your **Scratchpad** keeps the rest: say "put this in my scratchpad", or
+open it from the project menu (`#/scratchpad`). You don't need a project to use it.
+
+- It holds the same kind of sessions, but they're **always private**. Nobody else can see them, and there is no sharing.
+- Every assistant you approved can use it, also one you approved for some of your workspaces only. The consent page says so.
+- An assistant also saves there when you have several projects and it isn't clear which one you mean. It tells you.
+- When a thought becomes real work, **Move to a project** (or "move that to my shop project"). The session keeps its id
+  and history and stays private; from then on it can be shared and sent to the GitHub Agent. It can't move back.
 
 ## Set it up
 
@@ -118,7 +130,9 @@ commit to it instead of opening another one.
 | `update_development_session` | Add anything, answer questions, finish requirements, set the status, rewrite the summary |
 | `dispatch_development_session` | Have the GitHub Agent implement it. The only one that leads to code changes |
 
-`projectId` is optional: without it, sessions are looked for in every project the assistant may use.
+`projectId` is optional: without it, sessions are looked for in every project the assistant may use and in your
+Scratchpad. `scratchpad` as the `projectId` means only the Scratchpad, and `moveToProject` on `update_development_session`
+moves a session from there to a project.
 
 **Several assistants at once.** Adding never conflicts, and what assistants add at the same time is all kept, in
 order. Rewriting the title, idea or summary needs `expectedVersion`, the `version` that was read. If someone else
@@ -181,6 +195,7 @@ It runs on what WGO already has; there are no extra AWS resources, and an unused
 - **Aurora DSQL:** `dev_sessions` (one row per session), `dev_session_items` (requirements, decisions and so on, as they
   are now) and `dev_session_events` (the timeline, append-only). Every change is one transaction that updates the
   session's row, which is what puts concurrent writers in order: DSQL refuses the later of two, and WGO runs it again.
+  A Scratchpad's sessions are in the same tables, under an id made from the person's email instead of a project's.
 - **API and MCP functions:** `backend/src/lib/devSessions/` holds the rules, used by both
   `/api/projects/{pid}/dev-sessions` and the MCP tools (`backend/src/lib/mcp/devSessionTools.ts`).
 - **GitHub Agent:** a session's run is a GitHub Agent run of kind `session`, on the same function, model and settings. It

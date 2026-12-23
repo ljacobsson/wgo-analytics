@@ -1,14 +1,14 @@
 import { useState, type ReactNode } from 'react';
-import { ArrowLeft, Bot, Check, ChevronDown, ExternalLink, GitMerge, GitPullRequest, GitPullRequestClosed, Loader2, Lock, Pencil, Play, Trash2, Users } from 'lucide-react';
+import { ArrowLeft, Bot, Check, ChevronDown, ExternalLink, FolderInput, GitMerge, GitPullRequest, GitPullRequestClosed, Loader2, Lock, Pencil, Play, Trash2, Users } from 'lucide-react';
 import type { DevItem, DevSession, DevSessionStatus, DevSessionUpdateInput } from '../../api/contract';
-import { DEV_SESSION_STATUSES } from '../../api/contract';
-import { useDeleteDevSession, useDevSession, useDispatchDevSession, useUpdateDevSession } from '../../api/devSessions';
+import { DEV_SESSION_STATUSES, SCRATCHPAD } from '../../api/contract';
+import { useDeleteDevSession, useDevSession, useDispatchDevSession, useMoveDevSession, useUpdateDevSession } from '../../api/devSessions';
 import { useCancelFix, useFeatures, useFixSettings } from '../../api/hooks';
 import { cn, fmtDateTime, relTime } from '../../lib/format';
 import { useProject } from '../../lib/project';
 import { navigate } from '../../lib/router';
 import { Button, Card, CardHeader, CopyButton, Dialog, ErrorState, Field, Skeleton, useToast } from '../../ui/kit';
-import { authorName, contributorNames, itemsOf, REFERENCE_LABEL, referenceHref, RichText, sessionHref, STATUS } from './shared';
+import { authorName, contributorNames, itemsOf, REFERENCE_LABEL, referenceHref, RichText, sessionHref, sessionPath, STATUS } from './shared';
 import { Timeline } from './Timeline';
 
 type Update = (b: DevSessionUpdateInput, done?: () => void) => void;
@@ -19,7 +19,7 @@ export function SessionDetail({ id }: { id: string }) {
   const q = useDevSession(project.id, id);
   const save = useUpdateDevSession(project.id, id);
   const update: Update = (b, done) => save.mutate(b, { onSuccess: done, onError: (e) => toast({ title: 'Not saved', body: (e as Error).message.split(' The summary now:')[0], tone: 'bad' }) });
-  const back = <a href={sessionHref(project.id)} className="inline-flex items-center gap-1 text-[12.5px] text-muted hover:text-fg"><ArrowLeft size={14} />All sessions</a>;
+  const back = <a href={sessionHref(project.id)} className="inline-flex items-center gap-1 text-[12.5px] text-muted hover:text-fg"><ArrowLeft size={14} />{project.id === SCRATCHPAD.id ? SCRATCHPAD.name : 'All sessions'}</a>;
   if (q.isPending) return <div className="mx-auto max-w-[1300px] space-y-3">{back}<Skeleton className="h-12" /><Skeleton className="h-80" /></div>;
   if (!q.data) return <div className="mx-auto max-w-[1300px] space-y-3">{back}<Card><ErrorState error={q.error} retry={() => q.refetch()} /></Card></div>;
   const s = q.data;
@@ -43,11 +43,13 @@ export function SessionDetail({ id }: { id: string }) {
 }
 
 function Header({ s, update }: { s: DevSession; update: Update }) {
-  const { project, email } = useProject();
+  const { project, projects, email } = useProject();
+  const pad = project.id === SCRATCHPAD.id;
   const toast = useToast();
   const del = useDeleteDevSession(project.id);
   const [title, setTitle] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
+  const [moving, setMoving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const mine = s.createdBy.email === email;
   const [visibility, setVisibility] = useState(false);
@@ -65,12 +67,15 @@ function Header({ s, update }: { s: DevSession; update: Update }) {
           {DEV_SESSION_STATUSES.map((x) => <option key={x} value={x}>{STATUS[x].label}</option>)}
         </select>
         <CopyButton className="!h-8" label="Copy prompt" text={`Continue the WGO development session "${s.title}" (session ${s.id}).`} />
-        {mine && <Button size="sm" className="!h-8" onClick={() => setVisibility(true)}>{s.shared ? <><Lock size={13} />Make private</> : <><Users size={13} />Share</>}</Button>}
+        {mine && !pad && <Button size="sm" className="!h-8" onClick={() => setVisibility(true)}>{s.shared ? <><Lock size={13} />Make private</> : <><Users size={13} />Share</>}</Button>}
         {(project.role === 'owner' || (mine && !s.shared)) && <Button size="sm" variant="ghost" className="!h-8" aria-label="Delete session" title="Delete session" onClick={() => setDeleting(true)}><Trash2 size={14} /></Button>}
-        <Button size="sm" variant="primary" className="!h-8" disabled={s.agentWorking || s.status === 'archived'} onClick={() => setSending(true)}>
-          {s.agentWorking ? <><Loader2 size={13} className="animate-spin" />Agent working</> : <><Play size={13} />Send to GitHub Agent</>}
-        </Button>
+        {pad ? projects.length > 0 && <Button size="sm" variant="primary" className="!h-8" onClick={() => setMoving(true)}><FolderInput size={13} />Move to a project</Button> : (
+          <Button size="sm" variant="primary" className="!h-8" disabled={s.agentWorking || s.status === 'archived'} onClick={() => setSending(true)}>
+            {s.agentWorking ? <><Loader2 size={13} className="animate-spin" />Agent working</> : <><Play size={13} />Send to GitHub Agent</>}
+          </Button>
+        )}
       </div>
+      {moving && <Move s={s} onClose={() => setMoving(false)} />}
       {sending && <Dispatch s={s} onClose={() => setSending(false)} />}
       <Dialog open={visibility} onClose={() => setVisibility(false)} title={s.shared ? 'Make this session private?' : `Share with ${project.name}?`}
         footer={<><Button onClick={() => setVisibility(false)}>Cancel</Button><Button variant="primary" onClick={() => update({ shared: !s.shared }, () => setVisibility(false))}>{s.shared ? 'Make private' : 'Share'}</Button></>}>
@@ -79,10 +84,30 @@ function Header({ s, update }: { s: DevSession; update: Update }) {
           : 'Everyone in the project, and their assistants, can read all of it, including the whole conversation so far. They can also add to it, change it and send it to the GitHub Agent. You can make it private again.'}</p>
       </Dialog>
       <Dialog open={deleting} onClose={() => setDeleting(false)} title="Delete this session?"
-        footer={<><Button onClick={() => setDeleting(false)}>Cancel</Button><Button variant="danger" disabled={del.isPending} onClick={() => del.mutate(s.id, { onSuccess: () => navigate(`/p/${project.id}/agent-workspace`), onError: (e) => toast({ title: 'Could not delete it', body: (e as Error).message, tone: 'bad' }) })}>Delete session</Button></>}>
+        footer={<><Button onClick={() => setDeleting(false)}>Cancel</Button><Button variant="danger" disabled={del.isPending} onClick={() => del.mutate(s.id, { onSuccess: () => navigate(sessionPath(project.id)), onError: (e) => toast({ title: 'Could not delete it', body: (e as Error).message, tone: 'bad' }) })}>Delete session</Button></>}>
         <p className="text-[13px] text-muted">Everything in it goes{s.shared && ' for everyone'}: the conversation, decisions and history. Pull requests stay on GitHub. To only put it away, set its status to Archived.</p>
       </Dialog>
     </div>
+  );
+}
+
+function Move({ s, onClose }: { s: DevSession; onClose: () => void }) {
+  const { projects, home } = useProject();
+  const toast = useToast();
+  const move = useMoveDevSession(s.id);
+  const [pid, setPid] = useState(projects.length === 1 ? projects[0].id : home?.id ?? '');
+  const submit = () => move.mutate(pid, {
+    onSuccess: () => { onClose(); navigate(sessionPath(pid, s.id)); },
+    onError: (e) => toast({ title: 'Could not move it', body: (e as Error).message, tone: 'bad' }),
+  });
+  return (
+    <Dialog open onClose={onClose} title="Move to a project"
+      footer={<><Button onClick={onClose}>Cancel</Button><Button variant="primary" disabled={!pid || move.isPending} onClick={submit}>Move</Button></>}>
+      <div className="space-y-3 text-[13px] text-muted">
+        <Field label="Project"><select className="field" value={pid} onChange={(e) => setPid(e.target.value)}>{projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></Field>
+        <p>Everything in it goes along, and it stays private. In a project you can share it and send it to the GitHub Agent. It can’t move back.</p>
+      </div>
+    </Dialog>
   );
 }
 

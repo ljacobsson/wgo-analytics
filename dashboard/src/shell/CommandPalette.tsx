@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { Search, Clock, FolderKanban, LayoutGrid, Moon, LogOut, RefreshCw, Plus, Bookmark } from 'lucide-react';
+import { Search, Clock, FolderKanban, LayoutGrid, Moon, NotebookPen, LogOut, RefreshCw, Plus, Bookmark } from 'lucide-react';
 import { useDashboards, useViews } from '../api/hooks';
 import { viewHref } from '../ui/FilterBar';
 import { PAGES, useProject } from '../lib/project';
@@ -35,6 +35,7 @@ export function CommandPalette({ open, onClose, toggleTheme }: { open: boolean; 
     { id: 'p-kiosks', label: 'Kiosks: show the dashboard on a TV', group: 'Pages', icon: <PageIcon id="kiosks" size={15} />, run: () => navigate(pageHref(project.id, 'kiosks', route.params)) },
     { id: 'p-widget', label: 'Android widget: download & connect', group: 'Pages', icon: <PageIcon id="widget" size={15} />, run: () => navigate(pageHref(project.id, 'widget', route.params)) },
     { id: 'p-agent-workspace', label: 'Agent workspace: development sessions', group: 'Pages', icon: <PageIcon id="agent-workspace" size={15} />, run: () => navigate(pageHref(project.id, 'agent-workspace', route.params)) },
+    { id: 'p-scratchpad', label: 'Scratchpad: thoughts that belong to no project', group: 'Pages', icon: <NotebookPen size={15} />, run: () => navigate('/scratchpad') },
     { id: 'p-mcp', label: 'AI assistants: connect Claude, VS Code or Cursor over MCP', group: 'Pages', icon: <PageIcon id="mcp" size={15} />, run: () => navigate(pageHref(project.id, 'mcp', route.params)) },
     ...(dashboards.data ?? []).map((d) => ({ id: 'd-' + d.id, label: `Open dashboard: ${d.name}`, group: 'Dashboards', icon: <PageIcon id="dashboards" size={15} />, run: () => navigate(pageHref(project.id, `dashboards/${d.id}`, route.params)) })),
     ...(views.data ?? []).map((v) => ({ id: 'v-' + v.id, label: `Open view: ${v.name} · ${PAGES.find((p) => p.id === v.page)?.label ?? v.page}`, group: 'Saved views', icon: <Bookmark size={15} />, run: () => navigate(viewHref(project.id, v, route.params)) })),

@@ -1,7 +1,11 @@
 import { createContext, useContext } from 'react';
 import type { Project } from '../api/contract';
 
-export const ProjectCtx = createContext<{ project: Project; projects: Project[]; email: string }>(null as never);
+export const ProjectCtx = createContext<{
+  project: Project; projects: Project[]; email: string;
+  /** Only on the Scratchpad, where `project` stands for the Scratchpad: the project the menu shows (null: they have none). */
+  home?: Project | null;
+}>(null as never);
 export const useProject = () => useContext(ProjectCtx);
 
 /** Sidebar sections, in order. The first one has no heading. */
